@@ -19,6 +19,7 @@ from teamEvolver.config_runtime import ConfigRepository
 from teamEvolver.runtime import HandlerResult
 
 from .candidates import publication_gate
+from .evaluation import profile_evaluation
 from .publication import publish_candidate
 from .repository import ExecutionRepository
 
@@ -105,6 +106,9 @@ async def require_current_environment(conn, tx, tenant_id, saved):
     skills = await configs.read_tenant_module(conn, "skills", for_update=True)
     await configs.read_tenant_module(conn, "replay", for_update=True)
     replay = await load_replay_config(configs, conn)
+    repository = ExecutionRepository(tx)
+    profile = await repository.profile(conn, frozen["execution_profile_id"], for_update=True)
+    replay = profile_evaluation(replay, profile)
     if (skills.revision != payload["config_revision"]
             or {**DEFAULT_SKILLS_CONFIG, **skills.config} != payload["config"]
             or {"revision": replay.revision, "config": replay.config} != payload["replay_config"]):
@@ -113,8 +117,6 @@ async def require_current_environment(conn, tx, tenant_id, saved):
     binding = {key: adapter[key] for key in ("adapter_id", "revision", "source_hash")} if adapter else None
     if binding != payload.get("replay_adapter"):
         raise CandidateStateError("Replay adapter binding changed after the reviewed Replay")
-    repository = ExecutionRepository(tx)
-    profile = await repository.profile(conn, frozen["execution_profile_id"], for_update=True)
     release = await repository.release(conn, profile["current_release_id"])
     baseline = frozen["baseline_execution_plan"]
     if (profile["current_release_id"] != frozen["base_release_id"]

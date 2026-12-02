@@ -198,6 +198,8 @@ Details：[09-skills-admin.md](../api/09-skills-admin.md)
 | POST | `/api/skill-evolution/execution-profiles` |
 | POST | `/api/skill-evolution/execution-profiles/preview` |
 | GET | `/api/skill-evolution/execution-profiles/{profile_id}` |
+| GET | `/api/skill-evolution/execution-profiles/{profile_id}/evaluation` |
+| PUT | `/api/skill-evolution/execution-profiles/{profile_id}/evaluation` |
 | GET | `/api/skill-evolution/execution-profiles/{profile_id}/integration` |
 | GET | `/api/skill-evolution/execution-profiles/{profile_id}/releases/{release_id}` |
 | POST | `/api/skill-evolution/execution-profiles/{profile_id}/rollback` |
@@ -353,4 +355,4 @@ Details：[17-skill-mining.md](../api/17-skill-mining.md)
 | GET | `/api/mining/settings` |
 | POST | `/api/mining/settings` |
 
-Total: 264
+Total: 266

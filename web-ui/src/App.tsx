@@ -221,7 +221,7 @@ const STANDALONE_PAGES: StandalonePageConfig[] = [
     title: "进化链路",
     description: (
       <>
-        统一管理 Skills 自进化与团队 Memory 自进化（<Term term="memory-maintenance" />
+        统一管理 Skills、业务 Prompt 与团队 Memory 自进化（<Term term="memory-maintenance" />
         ）的 Prompt、模型、参数和运行状态。
       </>
     ),

@@ -178,6 +178,21 @@ The external Agent receives POST JSON with `schema_version` equal to `team-repla
 
 External mode uses means over the selected Cases to decide adoption while retaining efficiency displays and execution/loading verification. Settings are frozen when `skill.validate` or an A/B Replay task is accepted; historical results are not rewritten. The UI displays per-Case, per-Dataset and overall scores. See [True Replay](../concepts/06-true-replay.md).
 
+### Business Agent Evaluation Settings
+
+A tenant can register multiple business Agent execution profiles. Each `execution_profile` binds its own Prompt, context injection and evaluation policy. The tenant provides the permission and data-isolation boundary, while execution profiles distinguish business Agents. In "Prompt Self-Evolution", select an Agent and edit its "Business Agent Evaluation Settings".
+
+| Method | Path | Description |
+| --- | --- | --- |
+| GET | `/api/skill-evolution/execution-profiles/{profile_id}/evaluation` | Returns the effective evaluation configuration, `revision`, `execution_profile_id` and `source` for this Agent |
+| PUT | `/api/skill-evolution/execution-profiles/{profile_id}/evaluation` | A tenant administrator submits `{"expected_revision", "evaluation"}` to save an override or restore inheritance |
+
+`revision` is the business execution profile revision. `source="profile"` indicates a dedicated policy, while `source="tenant_default"` indicates inheritance from the tenant default returned by `GET /api/replay-evaluation`. The `evaluation` object uses the modes, external Agent settings, adapter references, Secret Refs and thresholds documented in this section. Saving compares `expected_revision` atomically and returns the new revision and effective configuration. Stale revisions return 409.
+
+To restore inheritance, submit the current profile revision with `evaluation:null`, for example `{"expected_revision":4,"evaluation":null}`. Explicitly saving `mode="checklist_efficiency"` creates a dedicated policy for that Agent. Evaluation configuration is stored independently of business Prompt release versions.
+
+Prompt Candidate validation and A/B Replay bound to an execution profile resolve that Agent's override or tenant default at acceptance, then freeze the complete effective configuration. The Worker evaluates with that snapshot. Later changes apply to subsequently accepted tasks. Publication review also compares the current effective policy with the reviewed Replay's frozen configuration. Evaluator adapter source versions are managed within the tenant, and business Agents can select different files, revisions and parameters.
+
 ### External evaluator adapter files
 
 Use a Python adapter when a scoring Agent has a different request, authentication or response contract. Direct HTTP and the default evaluation mode remain available. The adapter transforms scoring interactions; it does not create ground truth or change adoption rules.

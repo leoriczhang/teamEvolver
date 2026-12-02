@@ -1,4 +1,4 @@
-import { Brain,Sparkles } from "lucide-react";
+import { Brain, MessageSquareText, Sparkles } from "lucide-react";
 import { useEffect,useState } from "react";
 
 import type { UserProfile } from "@/features/admin/api/client";
@@ -6,10 +6,11 @@ import TeamMemoryView from "@/features/memory/TeamMemoryView";
 import PromptStudioView from "@/features/skills/PromptStudioView";
 import { cn } from "@/lib/utils";
 
-type EvolutionTab = "skills" | "memory";
+type EvolutionTab = "skills" | "prompt" | "memory";
 
 const TABS = [
   { key: "skills" as const, label: "Skills 自进化", icon: Sparkles },
+  { key: "prompt" as const, label: "Prompt 自进化", icon: MessageSquareText },
   { key: "memory" as const, label: "团队 Memory 自进化", icon: Brain },
 ];
 
@@ -58,11 +59,14 @@ export default function EvolutionWorkspaceView({
         </div>
       </div>
 
-      <div className={cn(tab !== "skills" && "hidden")}>
+      <div hidden={tab !== "skills"}>
         <PromptStudioView active={active && tab === "skills"} user={user} />
       </div>
+      <div hidden={tab !== "prompt"}>
+        <PromptStudioView mode="prompt" active={active && tab === "prompt"} user={user} />
+      </div>
       {openVikingConfigured && (
-        <div className={cn(tab !== "memory" && "hidden")}>
+        <div hidden={tab !== "memory"}>
           <TeamMemoryView active={active && tab === "memory"} user={user} />
         </div>
       )}

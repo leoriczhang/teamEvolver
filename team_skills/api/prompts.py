@@ -27,20 +27,24 @@ def create_router(services):
         async with tx.tenant_tx(current_tenant_id()) as conn:
             return await configs.read_tenant_module(conn, "skills")
 
-    async def show(stage_id=None, graph=False):
+    async def show(stage_id=None, graph=False, module="skill"):
+        try:
+            studio.module_prompt_ids(module)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
         row = await read()
         with prompt_context(row.config):
             if graph:
-                return studio.pipeline_graph()
-            return studio.get_prompt(stage_id) if stage_id else {"prompts": studio.list_prompts()}
+                return studio.pipeline_graph(module=module)
+            return studio.get_prompt(stage_id) if stage_id else {"prompts": studio.list_prompts(module=module)}
 
     @router.get("/api/skill-evolution/pipeline")
-    async def pipeline():
-        return await show(graph=True)
+    async def pipeline(module: str = "skill"):
+        return await show(graph=True, module=module)
 
     @router.get("/api/skill-evolution/prompts")
-    async def prompts():
-        return await show()
+    async def prompts(module: str = "skill"):
+        return await show(module=module)
 
     @router.get("/api/skill-evolution/prompts/{stage_id}")
     async def detail(stage_id: str):
@@ -209,14 +213,44 @@ def create_router(services):
     async def test(stage_id: str, request: Request):
         reviewer = actor(request)
         raw = await read_json(request)
-        if set(raw) - {"session_id", "prompt"} or stage_id not in studio._STAGE_CATALOG:
+        if set(raw) - {"session_id", "prompt", "execution_profile_id"} or stage_id not in studio._STAGE_CATALOG:
             raise HTTPException(400, "expected Session and current Prompt stage")
+        profile_id = raw.get("execution_profile_id", "")
+        if not isinstance(profile_id, str):
+            raise HTTPException(400, "execution_profile_id must be a string")
+        if stage_id in {"evolve_prompt", "prompt_dataset_synthesis"} and not profile_id:
+            raise HTTPException(400, "select a business Agent before testing this Prompt stage")
         async with tx.tenant_tx(current_tenant_id()) as conn:
             row = await configs.read_tenant_module(conn, "skills")
             session = await SessionQueries(tx).get_session(conn, session_id=raw.get("session_id", ""))
             if not session:
                 raise HTTPException(404, "Session not found")
             snapshot = await asyncio.to_thread(services.extras["session_payloads"].get_session, session["content_ref"])
+            evolution_context = None
+            if profile_id:
+                from session_ingestion.schemas import session_payload_hash
+                from team_skills.evolution.session_processing import project_prompt_session
+                from team_skills.execution.repository import ExecutionRepository
+                from team_skills.library.repository import SkillNotFound
+
+                try:
+                    profile, release = await ExecutionRepository(tx).current(conn, profile_id)
+                except SkillNotFound as exc:
+                    raise HTTPException(404, str(exc)) from exc
+                baseline = release["document"]["execution_plan"]
+                if session_payload_hash(snapshot) != session["content_hash"]:
+                    raise HTTPException(409, "archived Session content changed")
+                snapshot = {**snapshot, "session_id": session["session_id"]}
+                snapshot = project_prompt_session(snapshot, baseline)
+                if snapshot is None:
+                    raise HTTPException(400, "Session does not match the selected business Agent")
+                for key in ("_skills_referenced", "_skills_injected"):
+                    if isinstance(snapshot.get(key), set):
+                        snapshot[key] = sorted(snapshot[key])
+                evolution_context = {"execution_profile_id": profile["profile_id"],
+                                     "base_release_id": release["release_id"],
+                                     "baseline_execution_plan": copy.deepcopy(baseline),
+                                     "allowed_modules": ["prompt"]}
             command, _ = await enqueue_command(
                 conn,
                 services,
@@ -228,9 +262,11 @@ def create_router(services):
                     "operation": "prompt_test",
                     "config_revision": row.revision,
                     "config": row.config,
+                    "model": copy.deepcopy(row.config.get("model", {})),
                     "stage_id": stage_id,
                     "session": snapshot,
                     "prompt": raw.get("prompt"),
+                    "evolution_context": evolution_context,
                     "actor": reviewer,
                 },
             )

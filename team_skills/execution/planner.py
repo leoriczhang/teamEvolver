@@ -126,10 +126,12 @@ def prompt_editor_input(sessions, context):
     scope = (baseline["environment"].get("evolution") or {}).get("editable_component_ids")
     if scope is not None:
         payload["editable_component_ids"] = copy.deepcopy(scope)
-    return SYSTEM + context_note + EDITOR_PROTOCOL, payload
+    from team_skills.evolution.prompt_studio import effective_prompt
+
+    return effective_prompt("evolve_prompt", SYSTEM) + context_note + EDITOR_PROTOCOL, payload
 
 
-async def propose_prompt(llm, *, sessions, context, json_mode=False, max_rounds=None):
+async def propose_prompt(llm, *, sessions, context, json_mode=False, max_rounds=None, round_log=None):
     if type(json_mode) is not bool:
         raise SkillLibraryError("prompt_editor_json_mode must be a boolean")
     if max_rounds is not None and (type(max_rounds) is not int or not 2 <= max_rounds <= 64):
@@ -137,6 +139,7 @@ async def propose_prompt(llm, *, sessions, context, json_mode=False, max_rounds=
     if not context.get("baseline_execution_plan"):
         return {"action": DecisionAction.SKIP, "rationale": "execution_profile_missing"}
     system, payload = prompt_editor_input(sessions, context)
+    from team_skills.evolution.prompt_studio import stage_call_options
     from team_skills.evolution.stages.execute import _agent_limits
 
     limits = _agent_limits()
@@ -149,8 +152,9 @@ async def propose_prompt(llm, *, sessions, context, json_mode=False, max_rounds=
         result = await run_editor_loop(
             bounded, adapter=adapter, system=messages[0]["content"], first_user=messages[1]["content"],
             max_rounds=limits["max_rounds"] if max_rounds is None else max_rounds, append_assistant=True,
-            call_options={"max_tokens": 16384, "temperature": 0.2,
+            call_options={**stage_call_options("evolve_prompt"),
                           **({"response_format": {"type": "json_object"}} if json_mode else {})},
+            round_log=round_log,
             trace_kwargs={
                 "trace_name": "team-skill-evolver:prompt_edit",
                 "trace_tags": ["prompt-editor", "asset-evolution"],

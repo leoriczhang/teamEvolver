@@ -595,7 +595,7 @@ export interface PipelineNode {
   conditional?: boolean;
   join?: "all";
   parallel_group?: string;
-  branch?: "skill" | "dataset";
+  branch?: "skill" | "prompt" | "dataset";
 }
 
 export interface PipelineEdge {

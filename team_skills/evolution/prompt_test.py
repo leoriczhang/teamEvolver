@@ -19,6 +19,7 @@ async def run_stage_test(
     system_prompt: Optional[str],
     llm_factory: Callable[[], Any],
     config: Any = None,
+    evolution_context: dict | None = None,
 ) -> dict[str, Any]:
     """Run one stage against a session and return system + user + model output.
 
@@ -37,6 +38,12 @@ async def run_stage_test(
     else:
         resolved_system = effective_prompt(stage_id, config=config)
 
+    if stage_id == "evolve_prompt":
+        return await _run_prompt_stage_test(
+            session, resolved_system=resolved_system, llm=llm_factory(),
+            config=config, evolution_context=evolution_context,
+        )
+
     if stage_id in {"evolve_skill", "create_skill", "merge"}:
         return await _run_agent_stage_test(
             stage_id,
@@ -46,7 +53,8 @@ async def run_stage_test(
             config=config,
         )
 
-    messages = build_stage_messages(stage_id, session, system_prompt=resolved_system)
+    messages = build_stage_messages(stage_id, session, system_prompt=resolved_system,
+                                    evolution_context=evolution_context)
     llm = llm_factory()
     output = await llm.chat(
         messages,
@@ -62,10 +70,37 @@ async def run_stage_test(
     )
     return {
         "stage_id": stage_id,
+        "probe_only": True,
         "system_prompt": messages[0]["content"],
         "user_message": messages[1]["content"],
         "output": output,
     }
+
+
+async def _run_prompt_stage_test(session, *, resolved_system, llm, config, evolution_context):
+    import copy
+    import json
+
+    from team_skills.execution.planner import prompt_editor_input, propose_prompt
+    from team_skills.library.repository import SkillLibraryError
+
+    from .prompt_context import prompt_context, settings
+
+    if not evolution_context or not evolution_context.get("baseline_execution_plan"):
+        raise SkillLibraryError("business Agent context is required for the Prompt editor test")
+    test_config = copy.deepcopy(config if config is not None else settings() or {})
+    test_config.setdefault("prompt_overrides", {})["evolve_prompt"] = resolved_system
+    rounds = []
+    with prompt_context(test_config):
+        system, payload = prompt_editor_input([session], evolution_context)
+        result = await propose_prompt(
+            llm, sessions=[session], context=evolution_context,
+            json_mode=test_config.get("prompt_editor_json_mode", False),
+            max_rounds=test_config.get("prompt_editor_max_rounds"), round_log=rounds,
+        )
+    return {"stage_id": "evolve_prompt", "system_prompt": system,
+            "user_message": json.dumps(payload, ensure_ascii=False),
+            "output": json.dumps(result, ensure_ascii=False), "rounds": rounds}
 
 
 async def _run_agent_stage_test(

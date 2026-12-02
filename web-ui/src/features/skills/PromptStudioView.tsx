@@ -2,29 +2,15 @@ import { api } from "@/api/client";
 import { runSkillCommand } from "@/features/skills/api/skillJobs";
 import EvolutionModulePicker, { evolutionModules } from "@/features/skills/EvolutionModulePicker";
 import ExecutionProfilePanel from "@/features/skills/ExecutionProfilePanel";
+import PipelineChain, { KIND_LABEL, KIND_TONE } from "./EvolutionPipelineChain";
 import ReplayEvaluationSettings from "@/features/replay/ReplayEvaluationSettings";
-import { Empty,Panel,Pill,Term,type PillTone } from "@/components/common";
+import { Empty,Panel,Pill,Term } from "@/components/common";
 import { Button } from "@/components/ui/button";
 import { type UserProfile } from "@/features/admin/api/client";
-import { type EvolutionModule,type EvolveProcessSettings,type PipelineGraph,type PipelineNode,type PromptDetail,type PromptStudioSession,type PromptSummary,type PromptTestResult } from "@/features/skills/api/client";
-import { GLOSSARY } from "@/lib/glossary";
+import { type EvolutionModule,type EvolveProcessSettings,type PipelineGraph,type PromptDetail,type PromptStudioSession,type PromptSummary,type PromptTestResult } from "@/features/skills/api/client";
 import { toastErr,toastOk } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { useCallback,useEffect,useRef,useState } from "react";
-
-const KIND_TONE: Record<PipelineNode["kind"], PillTone> = {
-  io: "gray",
-  llm: "blue",
-  logic: "purple",
-  gate: "amber",
-};
-
-const KIND_LABEL: Record<PipelineNode["kind"], string> = {
-  io: "输入/输出",
-  llm: "LLM 阶段",
-  logic: "逻辑",
-  gate: "校验门禁",
-};
 
 interface StageRuntimeDraft {
   base_url: string;
@@ -38,11 +24,16 @@ interface StageRuntimeDraft {
 export default function PromptStudioView({
   active,
   user,
+  mode = "skill",
 }: {
   active: boolean;
   user?: UserProfile | null;
+  mode?: "skill" | "prompt";
 }) {
   const isAdmin = user?.role === "admin";
+  const promptMode = mode === "prompt";
+  const pipelinePath = `/api/skill-evolution/pipeline${promptMode ? "?module=prompt" : ""}`;
+  const promptsPath = `/api/skill-evolution/prompts${promptMode ? "?module=prompt" : ""}`;
   const [graph, setGraph] = useState<PipelineGraph | null>(null);
   const [prompts, setPrompts] = useState<PromptSummary[]>([]);
   const [selectedId, setSelectedId] = useState<string>("");
@@ -66,7 +57,7 @@ export default function PromptStudioView({
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [triggering, setTriggering] = useState(false);
-  const [allowedModules, setAllowedModules] = useState<EvolutionModule[]>(["skill"]);
+  const [allowedModules, setAllowedModules] = useState<EvolutionModule[]>(promptMode ? ["prompt"] : ["skill"]);
   const [savingScope, setSavingScope] = useState(false);
   const [executionProfileId, setExecutionProfileId] = useState("");
   const [planModules, setPlanModules] = useState<EvolutionModule[]>(["skill"]);
@@ -74,10 +65,18 @@ export default function PromptStudioView({
   const scopeLoaded = useRef(false);
   const [showDefault, setShowDefault] = useState(false);
   const loaded = useRef(false);
+  const detailSequence = useRef(0);
+  const testSequence = useRef(0);
+
+  useEffect(() => () => { detailSequence.current++; }, []);
 
   const loadDetail = useCallback(async (stageId: string) => {
+    const sequence = ++detailSequence.current;
+    setDetail(null);
+    setTestResult(null);
     try {
       const d = await api<PromptDetail>(`/api/skill-evolution/prompts/${stageId}`);
+      if (sequence !== detailSequence.current) return;
       setDetail(d);
       setDraft(d.effective_prompt);
       setRuntimeDraft({
@@ -90,7 +89,7 @@ export default function PromptStudioView({
       });
       setTestResult(null);
     } catch (e: any) {
-      toastErr("加载 prompt 详情失败", e.message);
+      if (sequence === detailSequence.current) toastErr("加载 prompt 详情失败", e.message);
     }
   }, []);
 
@@ -99,8 +98,8 @@ export default function PromptStudioView({
     setGraphError("");
     try {
       const [graphResult, promptsResult, sessionsResult, processResult] = await Promise.allSettled([
-        api<PipelineGraph>("/api/skill-evolution/pipeline"),
-        api<{ prompts: PromptSummary[] }>("/api/skill-evolution/prompts"),
+        api<PipelineGraph>(pipelinePath),
+        api<{ prompts: PromptSummary[] }>(promptsPath),
         api<{ sessions: PromptStudioSession[] }>("/api/skill-evolution/session-samples?limit=50"),
         api<EvolveProcessSettings>("/api/skill-evolution/settings"),
       ]);
@@ -127,7 +126,7 @@ export default function PromptStudioView({
 
       if (sessionsResult.status === "fulfilled") {
         setSessions(sessionsResult.value.sessions || []);
-        if (!testSession && sessionsResult.value.sessions?.length) {
+        if (!promptMode && !testSession && sessionsResult.value.sessions?.length) {
           setTestSession(sessionsResult.value.sessions[0].session_id);
         }
       } else {
@@ -141,10 +140,10 @@ export default function PromptStudioView({
       if (processResult.status === "fulfilled") {
         setProcessSettings(processResult.value);
         setSavedProcessSettings(JSON.stringify(processResult.value));
-        setPlanModules(evolutionModules(processResult.value.evolve?.evolution_allowed_modules));
+        setPlanModules(promptMode ? ["prompt"] : evolutionModules(processResult.value.evolve?.evolution_allowed_modules));
         setPlanProfileId(String(processResult.value.evolve?.evolution_execution_profile_id || ""));
         if (!scopeLoaded.current) {
-          setAllowedModules(evolutionModules(processResult.value.evolve?.evolution_allowed_modules));
+          setAllowedModules(promptMode ? ["prompt"] : evolutionModules(processResult.value.evolve?.evolution_allowed_modules));
           setExecutionProfileId(String(processResult.value.evolve?.evolution_execution_profile_id || ""));
           scopeLoaded.current = true;
         }
@@ -165,7 +164,7 @@ export default function PromptStudioView({
     } finally {
       setLoading(false);
     }
-  }, [selectedId, testSession, loadDetail]);
+  }, [selectedId, testSession, loadDetail, pipelinePath, promptsPath, promptMode]);
 
   useEffect(() => {
     if (active && !loaded.current) {
@@ -182,6 +181,7 @@ export default function PromptStudioView({
 
   async function save() {
     if (!isAdmin || !detail) return;
+    const sequence = detailSequence.current;
     setSaving(true);
     try {
       const d = await api<PromptDetail>(`/api/skill-evolution/prompts/${detail.id}`, {
@@ -202,21 +202,23 @@ export default function PromptStudioView({
         setProcessSettings(savedProcess);
         setSavedProcessSettings(JSON.stringify(savedProcess));
       }
-      setDetail(d);
-      setDraft(d.effective_prompt);
-      setRuntimeDraft({
-        base_url: d.base_url || "",
-        model: d.model || "",
-        api_key: "",
-        clear_api_key: false,
-        temperature: Number(d.temperature ?? d.default_temperature ?? 0.3),
-        max_tokens: Number(d.max_tokens || d.default_max_tokens || 8192),
-      });
+      if (sequence === detailSequence.current) {
+        setDetail(d);
+        setDraft(d.effective_prompt);
+        setRuntimeDraft({
+          base_url: d.base_url || "",
+          model: d.model || "",
+          api_key: "",
+          clear_api_key: false,
+          temperature: Number(d.temperature ?? d.default_temperature ?? 0.3),
+          max_tokens: Number(d.max_tokens || d.default_max_tokens || 8192),
+        });
+      }
       toastOk("阶段配置已保存并生效", "Prompt、模型和过程参数已同步更新");
       // Refresh list so the override badge updates.
-      const p = await api<{ prompts: PromptSummary[] }>("/api/skill-evolution/prompts");
+      const p = await api<{ prompts: PromptSummary[] }>(promptsPath);
       setPrompts(p.prompts || []);
-      const g = await api<PipelineGraph>("/api/skill-evolution/pipeline");
+      const g = await api<PipelineGraph>(pipelinePath);
       setGraph(g);
     } catch (e: any) {
       toastErr("保存 prompt 失败", e.message);
@@ -227,25 +229,28 @@ export default function PromptStudioView({
 
   async function reset() {
     if (!isAdmin || !detail) return;
+    const sequence = detailSequence.current;
     setSaving(true);
     try {
       const d = await api<PromptDetail>(`/api/skill-evolution/prompts/${detail.id}/reset`, {
         method: "POST",
       });
-      setDetail(d);
-      setDraft(d.effective_prompt);
-      setRuntimeDraft({
-        base_url: d.base_url || "",
-        model: d.model || "",
-        api_key: "",
-        clear_api_key: false,
-        temperature: Number(d.temperature ?? d.default_temperature ?? 0.3),
-        max_tokens: Number(d.max_tokens || d.default_max_tokens || 8192),
-      });
+      if (sequence === detailSequence.current) {
+        setDetail(d);
+        setDraft(d.effective_prompt);
+        setRuntimeDraft({
+          base_url: d.base_url || "",
+          model: d.model || "",
+          api_key: "",
+          clear_api_key: false,
+          temperature: Number(d.temperature ?? d.default_temperature ?? 0.3),
+          max_tokens: Number(d.max_tokens || d.default_max_tokens || 8192),
+        });
+      }
       toastOk("已恢复阶段默认配置", detail.label);
-      const p = await api<{ prompts: PromptSummary[] }>("/api/skill-evolution/prompts");
+      const p = await api<{ prompts: PromptSummary[] }>(promptsPath);
       setPrompts(p.prompts || []);
-      const g = await api<PipelineGraph>("/api/skill-evolution/pipeline");
+      const g = await api<PipelineGraph>(pipelinePath);
       setGraph(g);
     } catch (e: any) {
       toastErr("恢复默认失败", e.message);
@@ -262,12 +267,16 @@ export default function PromptStudioView({
     }
     setTesting(true);
     setTestResult(null);
+    const sequence = detailSequence.current;
+    const test = ++testSequence.current;
     try {
       const result = await runSkillCommand<PromptTestResult>(`/api/skill-evolution/prompts/${detail.id}/test`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ session_id: testSession, prompt: draft }),
+        body: JSON.stringify({ session_id: testSession, prompt: draft,
+          ...(promptMode ? { execution_profile_id: executionProfileId } : {}) }),
       });
+      if (sequence !== detailSequence.current || test !== testSequence.current) return;
       setTestResult(result);
       toastOk("测试完成", "已返回真实的 system / user / 输出");
     } catch (e: any) {
@@ -311,7 +320,7 @@ export default function PromptStudioView({
       });
       setProcessSettings(saved);
       setSavedProcessSettings(JSON.stringify(saved));
-      setPlanModules(evolutionModules(saved.evolve?.evolution_allowed_modules));
+      setPlanModules(promptMode ? ["prompt"] : evolutionModules(saved.evolve?.evolution_allowed_modules));
       setPlanProfileId(String(saved.evolve?.evolution_execution_profile_id || ""));
       toastOk("默认修改范围已保存", "仅对后续新任务生效，已有任务和重试沿用原范围");
     } catch (e: any) {
@@ -336,7 +345,7 @@ export default function PromptStudioView({
     <div className="mx-auto max-w-[1280px] px-[22px] py-[22px]">
       {/* ---- Pipeline chain visualization ---- */}
       <Panel
-        title="Skills 自进化链路"
+        title={promptMode ? "Prompt 自进化链路" : "Skills 自进化链路"}
         extra={
           <div className="flex items-center gap-2">
             <Button size="sm" onClick={triggerEvolution} disabled={!isAdmin || triggering || loading || !allowedModules.length
@@ -349,21 +358,30 @@ export default function PromptStudioView({
       >
         <div className="p-4">
           <div className="mb-4 space-y-3 rounded-lg border border-border p-3">
-            <EvolutionModulePicker
+            {!promptMode && <EvolutionModulePicker
               legend="本次允许修改的模块"
               value={allowedModules}
               onChange={setAllowedModules}
               disabled={!isAdmin || loading || triggering}
-            />
-            <p className="text-[11px] text-muted-foreground">
+            />}
+            {promptMode ? <p className="text-xs text-muted-foreground">
+              选择业务 Agent，查看其会话分析、Prompt 与上下文候选生成、测试集生成、验证和发布流程。
+            </p> : <p className="text-[11px] text-muted-foreground">
               此选择仅用于「立即进化」，不会自动保存。未选模块保持不变，仍可参与诊断和必要回归。
               Prompt 指业务 Agent 的提示词与受管理的上下文注入，不包含 TE 进化引擎、裁判或原始资料。
               选中业务 Prompt 时，沿用同一条候选生成与验证路径，可只修改业务 Prompt／上下文组件。
               仅修改业务组件时，Skill 内容与版本保持不变。
               纯 Prompt Agent 可登记 0 Skill 依赖的执行配置，不会创建占位 Skill。
-            </p>
+            </p>}
             <ExecutionProfilePanel active={active} isAdmin={isAdmin} profileId={executionProfileId}
-              onChange={setExecutionProfileId} />
+              onChange={profileId => {
+                setExecutionProfileId(profileId);
+                if (promptMode) {
+                  testSequence.current++;
+                  setTestSession("");
+                  setTestResult(null);
+                }
+              }} />
             {allowedModules.includes("prompt") && !executionProfileId && (
               <p role="alert" className="text-xs text-destructive">修改业务 Prompt 前，请选择或登记业务 Agent 执行配置。</p>
             )}
@@ -371,12 +389,12 @@ export default function PromptStudioView({
               <details className="border-t border-border pt-3">
                 <summary className="cursor-pointer text-xs font-semibold">默认修改范围（含自动计划）</summary>
                 <div className="mt-3 space-y-3">
-                  <EvolutionModulePicker
+                  {!promptMode && <EvolutionModulePicker
                     legend="后续任务默认允许修改的模块"
                     value={planModules}
                     disabled={!isAdmin || savingScope}
                     onChange={setPlanModules}
-                  />
+                  />}
                   <label className="block text-xs font-semibold">后续任务默认执行配置 ID
                     <input className="mt-1 block w-full rounded-md border border-border bg-background px-2 py-1.5"
                       disabled={!isAdmin || savingScope}
@@ -387,7 +405,9 @@ export default function PromptStudioView({
                     disabled={!isAdmin || savingScope || !planModules.length}>
                     {savingScope ? "保存中…" : "保存默认修改范围"}
                   </Button>
-                  <p className="text-[11px] text-muted-foreground">须显式保存；已有任务与重试保留原范围，旧计划默认只修改 Skill。</p>
+                  <p className="text-[11px] text-muted-foreground">{promptMode
+                    ? "保存后，后续计划使用指定业务 Agent 的 Prompt 与上下文配置。"
+                    : "须显式保存；已有任务与重试保留原范围，旧计划默认只修改 Skill。"}</p>
                 </div>
               </details>
             )}
@@ -410,7 +430,7 @@ export default function PromptStudioView({
         </div>
       </Panel>
 
-      <ReplayEvaluationSettings active={active} isAdmin={isAdmin} />
+      {!promptMode && <ReplayEvaluationSettings active={active} isAdmin={isAdmin} />}
 
       <div className="grid gap-6 lg:grid-cols-[260px_1fr]">
         {/* ---- Prompt list ---- */}
@@ -435,6 +455,7 @@ export default function PromptStudioView({
           <div className="border-t border-line p-3">
             <div className="mb-2 text-xs font-bold text-muted-foreground">测试数据源</div>
             <select
+              aria-label="阶段测试 Session"
               value={testSession}
               onChange={(event) => setTestSession(event.target.value)}
               className="h-9 w-full rounded-lg border border-border bg-background px-2 text-xs outline-none"
@@ -448,7 +469,8 @@ export default function PromptStudioView({
             </select>
             {testSession && (
               <div className="mt-2 rounded-md bg-muted p-2 text-[10px] leading-4 text-muted-foreground">
-                当前阶段测试会使用该 Session 构造真实 User Message。
+                {promptMode ? "请选择属于当前业务 Agent 的 Session，测试时会核对匹配关系。"
+                  : "当前阶段测试会使用该 Session 构造真实 User Message。"}
               </div>
             )}
           </div>
@@ -623,6 +645,7 @@ export default function PromptStudioView({
                     <div>
                       <div className="mb-1.5 text-xs font-semibold text-muted-foreground">当前 System Prompt（可编辑）</div>
                       <textarea
+                        aria-label="当前阶段 System Prompt"
                         value={draft}
                         disabled={!isAdmin}
                         onChange={(e) => setDraft(e.target.value)}
@@ -664,7 +687,8 @@ export default function PromptStudioView({
                     <Pill tone={testSession ? "blue" : "gray"}>
                       {testSession ? "已从左侧选择测试数据" : "请在左侧选择测试数据"}
                     </Pill>
-                    <Button size="sm" onClick={runTest} disabled={!isAdmin || testing || !testSession}>
+                    <Button size="sm" onClick={runTest} disabled={!isAdmin || testing || !testSession
+                      || (promptMode && !executionProfileId)}>
                       {testing ? "运行中…" : "用当前编辑内容测试"}
                     </Button>
                     <span className="ml-auto text-[11px] text-muted-foreground">
@@ -707,143 +731,6 @@ export default function PromptStudioView({
   );
 }
 
-function PipelineChain({
-  graph,
-  selectedPrompt,
-  onPick,
-  loading,
-  error,
-}: {
-  graph: PipelineGraph | null;
-  selectedPrompt: string;
-  onPick: (stageId: string) => void;
-  loading: boolean;
-  error: string;
-}) {
-  if (loading && !graph) {
-    return <Empty>链路加载中…</Empty>;
-  }
-  if (error && !graph) {
-    return <Empty>链路加载失败：{error}</Empty>;
-  }
-  if (!graph?.nodes?.length) {
-    return <Empty>暂无链路节点。</Empty>;
-  }
-  // Derive columns from dependencies; explicit metadata distinguishes
-  // concurrent work, alternative Skill paths and the validation join.
-  const predecessors = new Map<string, string[]>();
-  for (const edge of graph.edges) {
-    predecessors.set(edge.to, [...(predecessors.get(edge.to) || []), edge.from]);
-  }
-  const levelOf = new Map<string, number>();
-  const computeLevel = (id: string, seen: Set<string>): number => {
-    const cached = levelOf.get(id);
-    if (cached !== undefined) return cached;
-    // Guard against cycles (the graph is a DAG, but stay defensive).
-    if (seen.has(id)) return 0;
-    seen.add(id);
-    const preds = predecessors.get(id) || [];
-    const level = preds.length
-      ? Math.max(...preds.map((p) => computeLevel(p, new Set(seen)))) + 1
-      : 0;
-    levelOf.set(id, level);
-    return level;
-  };
-  for (const node of graph.nodes) computeLevel(node.id, new Set());
-
-  const columns: PipelineNode[][] = [];
-  for (const node of graph.nodes) {
-    const level = levelOf.get(node.id) ?? 0;
-    (columns[level] ||= []).push(node);
-  }
-  const filledColumns = columns.filter(Boolean);
-
-  return (
-    <div className="space-y-3">
-      {graph.nodes.some((node) => node.parallel_group) && (
-        <div className="rounded-lg border border-blue-200 bg-blue-50/40 px-3 py-2 text-xs text-muted-foreground">
-          <span className="font-semibold text-foreground">候选生成与测试集生成并行。</span>
-          {" "}两者使用同一批 Session 证据，测试集独立生成；Skill 或业务 Prompt 候选和测试集均完成后汇合验证。
-        </div>
-      )}
-    <div className="flex items-stretch gap-1.5 overflow-x-auto pb-1">
-      {filledColumns.map((column, colIndex) => (
-        <div key={colIndex} className="flex items-stretch gap-1.5">
-          <div
-            role={column.some((node) => node.parallel_group) ? "group" : undefined}
-            aria-label={column.some((node) => node.parallel_group) ? "候选生成与测试集并行" : undefined}
-            className={cn(
-              "flex flex-col justify-center gap-2",
-              column.some((node) => node.parallel_group) && "rounded-xl border border-blue-200 bg-blue-50/20 p-2",
-            )}
-          >
-            {column.map((node, nodeIndex) => {
-              const isLlm = node.kind === "llm";
-              const clickable = isLlm && !!node.prompt_id;
-              const selected = clickable && node.prompt_id === selectedPrompt;
-              const conditional = node.conditional === true;
-              // Internal English stage names are explained in the card tooltip
-              // (an info button inside the card button would nest controls).
-              const glossaryEntry = GLOSSARY[NODE_TERMS[node.id]];
-              return (
-                <div key={node.id} className="space-y-1.5">
-                  {node.branch && node.branch !== column[nodeIndex - 1]?.branch && (
-                    <div className="px-1 text-[10px] font-semibold text-muted-foreground">
-                      {node.branch === "skill" ? "候选生成 · 按分组选择路径" : "测试集 · 独立生成"}
-                    </div>
-                  )}
-                <button
-                  type="button"
-                  disabled={!clickable}
-                  onClick={() => clickable && node.prompt_id && onPick(node.prompt_id)}
-                  title={[
-                    conditional
-                      ? `${node.description || node.label}（条件触发：仅在满足前置条件时执行）`
-                      : node.description,
-                    glossaryEntry ? `${glossaryEntry.label}：${glossaryEntry.desc}` : "",
-                  ].filter(Boolean).join("\n")}
-                  className={cn(
-                    "flex w-[150px] flex-col gap-1 rounded-lg border p-2.5 text-left transition-colors",
-                    selected
-                      ? "border-sidebar-primary bg-accent-soft"
-                      : clickable
-                        ? "border-blue-300 bg-blue-50/40 hover:border-sidebar-primary"
-                        : "border-border bg-surface-subtle",
-                    conditional && "border-dashed",
-                    !clickable && "cursor-default"
-                  )}
-                >
-                  <span className="flex flex-wrap items-center justify-between gap-1">
-                    <Pill tone={KIND_TONE[node.kind]}>{KIND_LABEL[node.kind]}</Pill>
-                    <span className="flex items-center gap-1">
-                      {conditional && <Pill tone="gray">条件</Pill>}
-                      {node.join === "all" && <Pill tone="blue">汇合</Pill>}
-                      {node.overridden && <Pill tone="amber">改</Pill>}
-                    </span>
-                  </span>
-                  <span className="text-[12.5px] font-semibold leading-tight">{node.label}</span>
-                  <span className="line-clamp-3 text-[10.5px] leading-snug text-muted-foreground">
-                    {node.description}
-                  </span>
-                </button>
-                </div>
-              );
-            })}
-            {column.length > 1 && (
-              <span className="text-center text-[10px] font-semibold text-muted-soft">
-                {column.some((node) => node.parallel_group) ? "同时启动 · 完成后汇合" : "分支"}
-              </span>
-            )}
-          </div>
-          {colIndex < filledColumns.length - 1 && (
-            <span className="flex items-center text-muted-soft">→</span>
-          )}
-        </div>
-      ))}
-    </div>
-    </div>
-  );
-}
 
 function IoBlock({ title, body, highlight }: { title: string; body: string; highlight?: boolean }) {
   return (
@@ -887,6 +774,11 @@ const STAGE_PROCESS_PARAMS: Record<string, StageParam[]> = {
     { group: "evolve", key: "bundle_prompt_max_bytes", label: "Prompt 总预算", kind: "number" },
     { group: "evolve", key: "bundle_edit_max_bytes", label: "单文件编辑上限", kind: "number" },
   ],
+  evolve_prompt: [
+    { group: "evolve", key: "evolution_max_sessions", label: "每轮会话上限", kind: "number" },
+    { group: "evolve", key: "min_group_sessions", label: "最少会话数", kind: "number" },
+    { group: "evolve", key: "min_group_users", label: "最少用户数", kind: "number" },
+  ],
   replay_checklist: [
     { group: "validation", key: "auto_evaluate", label: "自动提交验证", kind: "boolean" },
     { group: "validation", key: "publish_mode", label: "验证通过后", kind: "select", options: [
@@ -895,20 +787,6 @@ const STAGE_PROCESS_PARAMS: Record<string, StageParam[]> = {
   ],
 };
 
-// Pipeline node id -> glossary key, so the English stage names in node labels
-// are explained where they are rendered.
-const NODE_TERMS: Record<string, string> = {
-  ingest: "ingest",
-  analyze_session: "analyze",
-  group: "group",
-  evolve_skill: "evolve",
-  create_skill: "create",
-  merge: "merge",
-  dataset_synthesis: "dataset",
-  validate: "validate",
-  replay_checklist: "checklist",
-  publish: "publish",
-};
 
 function StageProcessSettings({
   stageId,

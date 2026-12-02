@@ -61,10 +61,13 @@ async def evolve(task, services):
                 await EvolutionRepository(services.tx).finish(conn, task.task_id, {"openviking_dirs": result})
             return HandlerResult.succeed(task.task_id)
         if operation in {"prompt_test", "model_test"}:
-            llm = await model_for(services, task.tenant_id, payload.get("model"))
+            llm = await model_for(services, task.tenant_id,
+                                  payload.get("model", payload.get("config", {}).get("model", {})))
             if operation == "prompt_test":
                 result = await run_stage_test(payload["stage_id"], payload["session"],
-                                              system_prompt=payload["prompt"], llm_factory=lambda: llm)
+                                              system_prompt=payload["prompt"], llm_factory=lambda: llm,
+                                              config=payload.get("config"),
+                                              evolution_context=payload.get("evolution_context"))
             else:
                 import time
                 started = time.monotonic()

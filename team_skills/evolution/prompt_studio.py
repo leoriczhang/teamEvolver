@@ -326,6 +326,20 @@ _STAGE_CATALOG: dict[str, dict[str, Any]] = {
     },
 }
 
+from .prompt_pipeline import GRAPH as PROMPT_PIPELINE_STAGES  # noqa: E402
+from .prompt_pipeline import PROMPT_IDS, STAGES  # noqa: E402
+
+SKILL_PROMPT_IDS = tuple(_STAGE_CATALOG)
+_STAGE_CATALOG.update(STAGES)
+
+
+def module_prompt_ids(module):
+    if module == "skill":
+        return SKILL_PROMPT_IDS
+    if module == "prompt":
+        return PROMPT_IDS
+    raise ValueError("module must be skill or prompt")
+
 def _default_prompt(stage_id: str) -> str:
     entry = _STAGE_CATALOG.get(stage_id)
     if not entry:
@@ -342,14 +356,16 @@ def _default_prompt(stage_id: str) -> str:
 # ------------------------------------------------------------------ #
 def _load_overrides(config=None):
     from .prompt_context import settings
-    return dict((settings() or {}).get("prompt_overrides", {}))
+    pinned = settings()
+    return dict((pinned if pinned is not None else config or {}).get("prompt_overrides", {}))
 
 
 
 
 def _load_stage_settings(config=None):
     from .prompt_context import settings
-    return dict((settings() or {}).get("stage_settings", {}))
+    pinned = settings()
+    return dict((pinned if pinned is not None else config or {}).get("stage_settings", {}))
 
 
 
@@ -369,9 +385,12 @@ def stage_call_options(stage_id: str, config: Any = None) -> dict[str, Any]:
     entry = _STAGE_CATALOG.get(stage_id)
     if not entry:
         raise KeyError(f"unknown prompt stage: {stage_id}")
-    override = _load_stage_settings(config).get(stage_id, {})
+    stage_settings = _load_stage_settings(config)
+    source_id = ("dataset_synthesis" if stage_id == "prompt_dataset_synthesis" and stage_id not in stage_settings
+                 else stage_id)
+    override = stage_settings.get(source_id, {})
     options: dict[str, Any] = {
-        "stage_id": stage_id,
+        "stage_id": source_id,
         "temperature": float(
             override.get("temperature", entry["temperature"])
         ),
@@ -398,6 +417,8 @@ def _raw_effective(stage_id: str, config: Any = None) -> tuple[str, bool]:
     overrides = _load_overrides(config)
     if stage_id in overrides and overrides[stage_id].strip():
         return overrides[stage_id], True
+    if stage_id == "prompt_dataset_synthesis" and overrides.get("dataset_synthesis", "").strip():
+        return overrides["dataset_synthesis"], False
     return _default_prompt(stage_id), False
 
 
@@ -444,15 +465,14 @@ def _shared_blocks() -> dict[str, str]:
     }
 
 
-def list_prompts(config: Any = None) -> list[dict[str, Any]]:
+def list_prompts(config: Any = None, *, module: str = "skill") -> list[dict[str, Any]]:
     """Summary of every editable stage prompt (no full bodies)."""
-    overrides = _load_overrides(config)
     stage_settings = _load_stage_settings(config)
     items: list[dict[str, Any]] = []
-    for stage_id, entry in _STAGE_CATALOG.items():
+    for stage_id in module_prompt_ids(module):
+        entry = _STAGE_CATALOG[stage_id]
         default = _default_prompt(stage_id)
-        overridden = stage_id in overrides and overrides[stage_id].strip() != ""
-        raw = overrides[stage_id] if overridden else default
+        raw, overridden = _raw_effective(stage_id, config)
         runtime = stage_call_options(stage_id, config)
         items.append(
             {
@@ -465,7 +485,7 @@ def list_prompts(config: Any = None) -> list[dict[str, Any]]:
                 "max_tokens": runtime["max_tokens"],
                 "model": runtime.get("model", ""),
                 "base_url": runtime.get("base_url", ""),
-                "api_key_present": bool(stage_settings.get(stage_id, {}).get("secret_ref")),
+                "api_key_present": bool(stage_settings.get(runtime["stage_id"], {}).get("secret_ref")),
                 "settings_overridden": stage_id in stage_settings,
                 "injects_shared_blocks": entry["injects_shared_blocks"],
                 "overridden": overridden,
@@ -496,7 +516,7 @@ def get_prompt(stage_id: str, config: Any = None) -> dict[str, Any]:
         "max_tokens": runtime["max_tokens"],
         "model": runtime.get("model", ""),
         "base_url": runtime.get("base_url", ""),
-        "api_key_present": bool(stage_settings.get(stage_id, {}).get("secret_ref")),
+        "api_key_present": bool(stage_settings.get(runtime["stage_id"], {}).get("secret_ref")),
         "default_temperature": float(entry["temperature"]),
         "default_max_tokens": int(entry["max_tokens"]),
         "settings_overridden": stage_id in stage_settings,
@@ -512,25 +532,28 @@ def get_prompt(stage_id: str, config: Any = None) -> dict[str, Any]:
     return payload
 
 
-def pipeline_graph(config: Any = None) -> dict[str, Any]:
+def pipeline_graph(config: Any = None, *, module: str = "skill") -> dict[str, Any]:
     """Chain graph annotated with which nodes have editable prompts + override flags."""
+    module_prompt_ids(module)
+    graph = PROMPT_PIPELINE_STAGES if module == "prompt" else PIPELINE_STAGES
     overrides = _load_overrides(config)
     settings = _load_stage_settings(config)
     nodes = []
-    for node in PIPELINE_STAGES["nodes"]:
+    for node in graph["nodes"]:
         item = dict(node)
         prompt_id = item.get("prompt_id")
         if prompt_id and prompt_id in _STAGE_CATALOG:
             item["overridden"] = prompt_id in overrides and overrides[prompt_id].strip() != ""
             item["settings_overridden"] = prompt_id in settings
         nodes.append(item)
-    return {"nodes": nodes, "edges": list(PIPELINE_STAGES["edges"])}
+    return {"nodes": nodes, "edges": list(graph["edges"])}
 
 
 # ------------------------------------------------------------------ #
 # Test runner                                                         #
 # ------------------------------------------------------------------ #
-def build_stage_messages(stage_id: str, session: dict[str, Any], *, system_prompt: str) -> list[dict[str, str]]:
+def build_stage_messages(stage_id: str, session: dict[str, Any], *, system_prompt: str,
+                         evolution_context=None) -> list[dict[str, str]]:
     """Build the exact [system, user] messages a stage would send for a session.
 
     ``system_prompt`` is used verbatim (already the edited/effective text). The
@@ -540,6 +563,17 @@ def build_stage_messages(stage_id: str, session: dict[str, Any], *, system_promp
     """
     if stage_id not in _STAGE_CATALOG:
         raise KeyError(f"unknown prompt stage: {stage_id}")
+
+    if stage_id == "prompt_dataset_synthesis":
+        from team_replay.datasets import synthesis
+
+        context = evolution_context or {}
+        prepared = synthesis.evolution_synthesis_input(
+            skill_name="__prompt__", sessions=[session], evidence_context=context,
+            case_count=2, min_requirements=6, max_requirements=8, min_source_sessions=1,
+            system_prompt=system_prompt,
+        )
+        return prepared["messages"]
 
     if stage_id == "analyze_session":
         from team_skills.evolution.stages.analyze import build_analysis_payload

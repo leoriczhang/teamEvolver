@@ -1,6 +1,6 @@
 # Prompt Studio 指南
 
-Prompt Studio 是控制台「进化链路 → Skills 自进化」页面，用于查看 Skill 进化流水线、编辑各 LLM 阶段的 System Prompt 与模型参数，并用真实 Session 测试阶段输出。所有设置按租户保存在 `skills` 模块配置中，Worker 执行任务时使用受理时固定的配置 revision。
+Prompt Studio 位于控制台「进化链路」，分别提供「Skills 自进化」和「Prompt 自进化」页面，用于查看流水线、编辑各 LLM 阶段的 System Prompt 与模型参数，并用真实 Session 测试阶段输出。所有阶段设置按租户保存在 `skills` 模块配置中，Worker 执行任务时使用受理时固定的配置 revision。
 
 代码入口：`team_skills/api/prompts.py:create_router`（接口）、`team_skills/evolution/prompt_studio.py`（阶段目录与 Prompt 解析）、`team_skills/evolution/prompt_test.py`（阶段测试）、`web-ui/src/features/skills/PromptStudioView.tsx`（页面）。
 
@@ -33,6 +33,27 @@ analyze_session → analyze_trace_badcase
 
 进化流程见 [进化闭环](../concepts/02-evolution-loop.md)，门禁规则见 [Checklist](../concepts/07-checklist.md)。
 
+## Prompt 进化链路
+
+在「Prompt 自进化」选择业务 Agent 执行配置，查看其真实 Prompt、上下文组件和评判配置。一个租户可以管理多个业务 Agent，每个执行配置对应自己的业务基线与评判策略。Session 在租户内依据 Agent 身份及实际使用的 Prompt、变量和上下文匹配到执行配置。
+
+```text
+ingest → analyze_session → group
+                           ├─ evolve_prompt ───────────────┐
+                           └─ prompt_dataset_synthesis ────┤
+                                                           ▼
+                    validate → [replay_checklist | evaluate] → publish
+analyze_session → analyze_trace_badcase
+```
+
+`group` 核对所选业务 Agent 的执行基线与来源 Evidence。`evolve_prompt` 编辑业务 Prompt 和上下文候选，`prompt_dataset_synthesis` 从同批原始 Evidence 独立生成 Replay Case。候选与测试集齐备后执行 True Replay，随后按所选业务 Agent 的评判策略进行比较和审阅。
+
+两个专用阶段的 Prompt、模型与采样参数分别保存，并在实际候选编辑和测试集生成中使用。`analyze_session`、`analyze_trace_badcase`、`replay_checklist` 为租户内两条链路共用的阶段，编辑时会影响后续使用这些阶段的任务。默认 `evolve_prompt` 的 temperature 为 0.2、max_tokens 为 16384，`prompt_dataset_synthesis` 分别为 0.3 和 16384。
+
+链路图和阶段列表通过 `GET /api/skill-evolution/pipeline?module=prompt`、`GET /api/skill-evolution/prompts?module=prompt` 查询。省略 `module` 或传 `module=skill` 时返回 Skill 链路。阶段详情、保存、重置和测试继续使用各自的 `stage_id`。
+
+所选业务 Agent 下的「业务 Agent 评判配置」可保存独立策略或恢复继承租户默认策略，接口及冻结规则见 [回放评价配置](../api/05-replay-branch.md#业务-agent-专属评判配置)。
+
 ## 可编辑阶段
 
 | 阶段 ID | 默认 temperature | 默认 max_tokens |
@@ -43,9 +64,13 @@ analyze_session → analyze_trace_badcase
 | `create_skill` | 0.4 | 16384 |
 | `merge` | 0.3 | 8192 |
 | `dataset_synthesis` | 0.3 | 16384 |
+| `evolve_prompt` | 0.2 | 16384 |
+| `prompt_dataset_synthesis` | 0.3 | 16384 |
 | `replay_checklist` | 0.0 | 8192 |
 
 `evolve_skill`、`create_skill` 与 `merge` 以 Agent 循环运行：模型先规划，再按需调用工具加载证据，最后提交结果。
+
+未保存专用测试集阶段设置时，Prompt 链路继承既有 `dataset_synthesis` 覆盖。显式保存后独立生效。未显式保存输出上限时，完整离线请求锚点默认使用 32768，其他输入使用 16384。单 Session 阶段试跑按一条来源组织输入，正式跨 Session 生成仍至少需要两条独立来源。
 
 ### 共享块
 
@@ -97,19 +122,21 @@ analyze_session → analyze_trace_badcase
 
 测试使用真实模型，不写入 Candidate，也不修改 Skill。启用链路观测时，测试调用以 `team_skills.evolution.prompt_test.<stage_id>` 上报。
 
+测试 `evolve_prompt` 或 `prompt_dataset_synthesis` 时，先选择业务 Agent，再选择与其当前执行基线匹配的真实 Session。请求须包含 `execution_profile_id`，服务会冻结该配置的 Prompt、上下文和发布版本作为阶段测试输入。未选择配置或 Session 不匹配时返回 400。`evolve_prompt` 使用候选编辑循环进行测试，返回逐轮记录。
+
 ## 接口
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| GET | `/api/skill-evolution/pipeline` | 流水线节点与边 |
-| GET | `/api/skill-evolution/prompts` | 所有阶段摘要，含是否覆盖、当前模型参数 |
+| GET | `/api/skill-evolution/pipeline` | 流水线节点与边，`module=skill`（默认）或 `prompt` |
+| GET | `/api/skill-evolution/prompts` | 指定 `module` 的阶段摘要，含是否覆盖、当前模型参数 |
 | GET | `/api/skill-evolution/prompts/{stage_id}` | 阶段详情：默认模板、当前模板、展开后文本、变量 |
 | PUT | `/api/skill-evolution/prompts/{stage_id}` | 保存阶段设置，可带 `expected_revision` |
 | POST | `/api/skill-evolution/prompts/{stage_id}/reset` | 恢复默认 |
 | GET | `/api/skill-evolution/settings` | 过程参数与 `revision` |
 | PUT | `/api/skill-evolution/settings` | `{"evolve": {...}, "revision"}` 保存过程参数 |
 | GET | `/api/skill-evolution/session-samples?limit=` | 可用于测试的 Session（1–200） |
-| POST | `/api/skill-evolution/prompts/{stage_id}/test` | `{"session_id", "prompt"?}` 受理测试，返回 202 |
+| POST | `/api/skill-evolution/prompts/{stage_id}/test` | `{"session_id", "prompt"?, "execution_profile_id"?}` 受理测试，两个 Prompt 专用阶段必须指定执行配置，返回 202 |
 
 写操作要求租户管理员。配置写入使用 revision 比较，并发修改返回冲突，需刷新后重试。未知阶段返回 404，不支持的字段返回 400。
 

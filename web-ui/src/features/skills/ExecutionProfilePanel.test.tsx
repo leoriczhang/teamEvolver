@@ -35,6 +35,26 @@ function fillBaseline(environment = "") {
 }
 
 describe("ExecutionProfilePanel", () => {
+  it("edits the evaluator of the selected business Agent and refreshes its revision", async () => {
+    const base = "/api/skill-evolution/execution-profiles";
+    const endpoint = `${base}/${profile.profile_id}/evaluation`;
+    vi.mocked(api).mockImplementation(async (path, options) => {
+      if (path === endpoint) return { revision: options?.method === "PUT" ? 3 : 2,
+        evaluation: options?.method === "PUT" ? JSON.parse(options.body as string).evaluation : { mode: "checklist_efficiency" },
+        source: options?.method === "PUT" ? "profile" : "tenant_default", execution_profile_id: profile.profile_id };
+      return { profiles: [profile] };
+    });
+    render(<ExecutionProfilePanel active isAdmin profileId={profile.profile_id} onChange={vi.fn()} />);
+    fireEvent.click(await screen.findByText("业务 Agent 评判配置"));
+    fireEvent.change(await screen.findByLabelText("评价方式"), { target: { value: "external_agent" } });
+    fireEvent.change(screen.getByLabelText("评价 Agent HTTP URL"), { target: { value: "https://agent-one-judge.example.com" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存此 Agent 评判配置" }));
+    await waitFor(() => expect(api).toHaveBeenCalledWith(endpoint, expect.objectContaining({ method: "PUT" })));
+    await waitFor(() => expect(vi.mocked(api).mock.calls.filter(([path]) => path === base)).toHaveLength(2));
+    expect(screen.getByRole("status")).toHaveTextContent("当前使用此业务 Agent 的独立评判配置");
+    expect(vi.mocked(api).mock.calls.some(([path]) => path === "/api/replay-evaluation")).toBe(false);
+  });
+
   it("requires a real business Prompt when onboarding context components", () => {
     vi.mocked(api).mockResolvedValue({ profiles: [] });
     render(<ExecutionProfilePanel active isAdmin profileId="" onChange={vi.fn()} />);

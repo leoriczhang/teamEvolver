@@ -188,20 +188,21 @@ _PROMPT_PROVIDER: Any = None
 _OPTIONS_PROVIDER: Any = None
 
 
-def _effective_synthesize_system() -> str:
+def _effective_synthesize_system(stage_id: str = "dataset_synthesis") -> str:
     if _PROMPT_PROVIDER is not None:
         try:
-            return _PROMPT_PROVIDER("dataset_synthesis", _SYNTHESIZE_SYSTEM)
+            return _PROMPT_PROVIDER(stage_id, _SYNTHESIZE_SYSTEM)
         except Exception:  # noqa: BLE001 - retain built-in default on any failure
             return _SYNTHESIZE_SYSTEM
     return _SYNTHESIZE_SYSTEM
 
 
-def _synthesis_call_options(*, recorded_anchor_enabled: bool = False) -> dict[str, Any]:
+def _synthesis_call_options(*, recorded_anchor_enabled: bool = False,
+                            stage_id: str = "dataset_synthesis") -> dict[str, Any]:
     defaults = {"max_tokens": 32_768 if recorded_anchor_enabled else 16_384, "temperature": 0.3}
     if _OPTIONS_PROVIDER is not None:
         try:
-            return _OPTIONS_PROVIDER("dataset_synthesis")
+            return _OPTIONS_PROVIDER(stage_id)
         except Exception:  # noqa: BLE001 - retain stable stage defaults
             return defaults
     return defaults
@@ -661,6 +662,7 @@ def evolution_synthesis_input(
     max_requirements: int = 24,
     batch_size: int = 4,
     min_source_sessions: int = 1,
+    system_prompt: str | None = None,
 ) -> dict[str, Any]:
     """Assemble the original complete synthesis request without a model call."""
     case_count = max(1, min(6, int(case_count or 2)))
@@ -695,8 +697,10 @@ def evolution_synthesis_input(
         }
     prompt_bound = bool(source_context.get("execution_profile_id") or source_context.get("baseline_execution_plan")
                         or "prompt" in source_context.get("allowed_modules", []))
+    stage_id = "prompt_dataset_synthesis" if prompt_bound else "dataset_synthesis"
     system = render_synthesis_prompt(
-        _effective_synthesize_system(), case_count=case_count, min_requirements=min_requirements,
+        system_prompt if system_prompt is not None else _effective_synthesize_system(stage_id),
+        case_count=case_count, min_requirements=min_requirements,
         max_requirements=max_requirements, min_source_sessions=min_source_sessions,
     )
     if evidence is not None:
@@ -721,7 +725,8 @@ def evolution_synthesis_input(
         }
 
     messages = _synthesis_messages(system, payload, has_evidence=evidence is not None)
-    return {"messages": messages, "input_bytes": synthesis_input_bytes(messages), "evidence": evidence,
+    return {"messages": messages, "stage_id": stage_id,
+            "input_bytes": synthesis_input_bytes(messages), "evidence": evidence,
             "compact_sessions": compact_sessions, "source_materials": source_materials,
             "recorded_anchor_enabled": recorded_anchor_enabled, "online_prompt": online_prompt,
             "case_count": case_count, "min_requirements": min_requirements, "max_requirements": max_requirements,
@@ -741,6 +746,8 @@ async def synthesize_evolution_datasets(
     max_requirements: int = 24,
     batch_size: int = 4,
     min_source_sessions: int = 1,
+    system_prompt: str | None = None,
+    call_options: dict | None = None,
 ) -> list[dict[str, Any]]:
     """Create test datasets from the exact evidence used for Skill evolution."""
     prepared = evolution_synthesis_input(
@@ -748,6 +755,7 @@ async def synthesize_evolution_datasets(
         evidence_context=evidence_context, replay_windows=replay_windows, case_count=case_count,
         min_requirements=min_requirements, max_requirements=max_requirements,
         batch_size=batch_size, min_source_sessions=min_source_sessions,
+        system_prompt=system_prompt,
     )
     messages, evidence = prepared["messages"], prepared["evidence"]
     compact_sessions, source_materials = prepared["compact_sessions"], prepared["source_materials"]
@@ -759,7 +767,9 @@ async def synthesize_evolution_datasets(
     parsed: Optional[dict[str, Any]] = None
     try:
         raw = await llm.chat(
-            messages, **_synthesis_call_options(recorded_anchor_enabled=recorded_anchor_enabled),
+            messages, **({"max_tokens": 32768 if recorded_anchor_enabled else 16384, "temperature": 0.3,
+                          **call_options} if call_options is not None else _synthesis_call_options(
+                recorded_anchor_enabled=recorded_anchor_enabled, stage_id=prepared["stage_id"])),
             trace_name=f"team-skill-evolver:dataset_synthesis:{skill_name}",
             trace_tags=["team-skill-evolver", "dataset-synthesis", f"skill:{skill_name}"],
             trace_metadata={"skill_name": skill_name, "session_count": len(compact_sessions),

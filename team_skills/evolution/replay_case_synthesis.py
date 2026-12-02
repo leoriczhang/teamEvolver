@@ -35,9 +35,17 @@ def cross_session_synthesis_input(*, skill_name, sessions, candidate_skill, evid
     count = (context.get("replay_case_counts") or {}).get("current", CURRENT_CASE_COUNT)
     if type(count) is not int or not 1 <= count <= 6:
         raise CrossSessionCaseSynthesisError("current Replay Case count must be an integer in 1..6")
+    from team_replay.datasets.synthesis import _SYNTHESIZE_SYSTEM
+
+    from .prompt_studio import effective_prompt
+
+    prompt_bound = bool(context.get("execution_profile_id") or context.get("baseline_execution_plan")
+                        or "prompt" in context.get("allowed_modules", []))
+    stage = "prompt_dataset_synthesis" if prompt_bound else "dataset_synthesis"
     return {"skill_name": skill_name, "sessions": sessions, "candidate_skill": candidate_skill,
             "evidence_context": context, "case_count": count, "min_requirements": MIN_CHECKS,
-            "max_requirements": MAX_CHECKS, "min_source_sessions": MIN_SOURCE_SESSIONS, "batch_size": 2}
+            "max_requirements": MAX_CHECKS, "min_source_sessions": MIN_SOURCE_SESSIONS, "batch_size": 2,
+            "system_prompt": effective_prompt(stage, effective_prompt("dataset_synthesis", _SYNTHESIZE_SYSTEM))}
 
 
 class LLMCrossSessionCaseSynthesizer:
@@ -54,7 +62,19 @@ class LLMCrossSessionCaseSynthesizer:
             raise CrossSessionCaseSynthesisError(
                 "cross-Session synthesis requires at least two independent source Sessions",
             )
-        generated = await synthesize_evolution_datasets(self.llm, **inputs)
+        from .prompt_context import settings
+        from .prompt_studio import stage_call_options
+
+        stage = ("prompt_dataset_synthesis" if evidence_context.get("execution_profile_id")
+                 or evidence_context.get("baseline_execution_plan")
+                 or "prompt" in evidence_context.get("allowed_modules", []) else "dataset_synthesis")
+        configured = (settings() or {}).get("stage_settings", {})
+        if stage == "prompt_dataset_synthesis" and stage not in configured:
+            stage = "dataset_synthesis"
+        options = stage_call_options(stage)
+        if "max_tokens" not in configured.get(stage, {}):
+            options.pop("max_tokens", None)
+        generated = await synthesize_evolution_datasets(self.llm, **inputs, call_options=options)
         return hydrate_cross_session_cases(
             generated, sessions, skill_name=skill_name,
             baseline=(evidence_context or {}).get("baseline_execution_plan"),

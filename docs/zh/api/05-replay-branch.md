@@ -178,6 +178,21 @@ Skill 实验的 Baseline 与 Candidate 必须解析出相同的 Skill 集合；�
 
 外部模式按所选 Case 的分数求均分决定采纳，原效率指标继续展示；执行和实际加载检查保留。模式、规则及接口随 `skill.validate` 或 A/B Replay 任务受理冻结，历史结果不回写。界面展示逐 Case、逐数据集和整体评分，详见 [True Replay](../concepts/06-true-replay.md)。
 
+### 业务 Agent 专属评判配置
+
+租户内可以登记多个业务 Agent 执行配置，每个 `execution_profile` 绑定自己的 Prompt、上下文注入与评判策略。租户提供权限和数据隔离边界，业务 Agent 通过执行配置区分。控制台「Prompt 自进化」选中业务 Agent 后，可在其「业务 Agent 评判配置」中编辑策略。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/skill-evolution/execution-profiles/{profile_id}/evaluation` | 返回该业务 Agent 当前生效的评价配置、`revision`、`execution_profile_id` 和 `source` |
+| PUT | `/api/skill-evolution/execution-profiles/{profile_id}/evaluation` | 租户管理员提交 `{"expected_revision", "evaluation"}` 保存独立策略或恢复继承 |
+
+`revision` 是业务执行配置的版本。`source="profile"` 表示独立策略，`source="tenant_default"` 表示继承 `GET /api/replay-evaluation` 对应的租户默认策略。`evaluation` 对象沿用本节的评价模式、外部 Agent、适配器引用、Secret Ref 和阈值字段。保存使用 `expected_revision` 比较并交换，成功后返回新的版本和生效配置，版本冲突返回 409。
+
+恢复继承时提交当前业务执行配置版本及 `evaluation:null`，例如 `{"expected_revision":4,"evaluation":null}`。显式保存 `mode="checklist_efficiency"` 会成为该 Agent 的独立策略。评判配置独立于业务 Prompt 的发布版本保存。
+
+Prompt 候选验证和绑定业务执行配置的 A/B Replay，在受理时解析该 Agent 的独立策略或租户默认策略，并冻结实际生效的完整配置。Worker 根据冻结配置执行评判。之后修改配置适用于后续受理的任务。发布审阅还会核对当前生效策略与已审阅 Replay 的冻结配置是否一致。评判适配器的源码版本按租户管理，各业务 Agent 可选择不同的文件、版本与参数。
+
 ### 外部评测器适配器文件
 
 评分 Agent 的请求、鉴权或返回格式与上述协议不同时，可以选择 Python 适配器。现有直接 HTTP 接入与默认评价方式继续可用；适配器只转换评分交互，不生成标准答案，也不更改采纳规则。

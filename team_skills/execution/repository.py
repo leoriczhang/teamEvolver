@@ -52,6 +52,29 @@ class ExecutionRepository:
         profile = await self.profile(conn, profile_id)
         return profile, await self.release(conn, profile["current_release_id"])
 
+    async def set_evaluation(self, conn, profile_id, *, expected_revision, evaluation):
+        """Update only the profile's evaluator under its existing revision lock."""
+        if type(expected_revision) is not int or expected_revision < 1:
+            raise SkillLibraryError("expected_revision must be a positive integer")
+        profile = await self.profile(conn, profile_id, for_update=True)
+        if profile["revision"] != expected_revision:
+            raise ExecutionVersionConflict("execution profile changed; reload before saving")
+        from team_replay.evaluation import normalize_evaluation
+
+        document = {key: value for key, value in profile.items() if key not in {"revision", "current_release_id"}}
+        if evaluation is None:
+            document.pop("replay_evaluation", None)
+        else:
+            document["replay_evaluation"] = normalize_evaluation(evaluation)
+        revision = await conn.fetchval(
+            f"UPDATE {self.schema}.execution_profiles SET document=$2::jsonb,revision=revision+1,updated_at=now() "
+            "WHERE profile_id=$1 AND revision=$3 RETURNING revision",
+            profile_id, canonical(document), expected_revision,
+        )
+        if revision is None:
+            raise ExecutionVersionConflict("execution profile changed; reload before saving")
+        return await self.profile(conn, profile_id)
+
     async def check_registration_available(self, conn, profile_id, component_ids):
         """Preview availability only; register() still locks and checks atomically."""
         if await conn.fetchval(f"SELECT 1 FROM {self.schema}.execution_profiles WHERE profile_id=$1", profile_id):

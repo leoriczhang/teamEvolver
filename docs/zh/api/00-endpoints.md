@@ -198,6 +198,8 @@
 | POST | `/api/skill-evolution/execution-profiles` |
 | POST | `/api/skill-evolution/execution-profiles/preview` |
 | GET | `/api/skill-evolution/execution-profiles/{profile_id}` |
+| GET | `/api/skill-evolution/execution-profiles/{profile_id}/evaluation` |
+| PUT | `/api/skill-evolution/execution-profiles/{profile_id}/evaluation` |
 | GET | `/api/skill-evolution/execution-profiles/{profile_id}/integration` |
 | GET | `/api/skill-evolution/execution-profiles/{profile_id}/releases/{release_id}` |
 | POST | `/api/skill-evolution/execution-profiles/{profile_id}/rollback` |
@@ -353,4 +355,4 @@
 | GET | `/api/mining/settings` |
 | POST | `/api/mining/settings` |
 
-共 264
+共 266

@@ -8,6 +8,11 @@ from starlette.exceptions import HTTPException
 
 from session_ingestion.queries import SessionQueries
 from session_ingestion.schemas import session_payload_hash
+from team_replay.config import load_replay_config
+from team_replay.datasets.repository import DatasetError
+from team_replay.evaluation import normalize_evaluation
+from team_replay.evaluator_adapters import EvaluatorAdapterRepository
+from teamEvolver.config_runtime import TenantConfigMissing
 from teamEvolver.tenants.registry import current_tenant_id
 
 from ..candidates.repository import CandidateRepository, CandidateStateError
@@ -16,6 +21,7 @@ from ..evolution.candidate_pipeline import enqueue_command
 from ..evolution.history import candidate_payload
 from ..execution.candidates import revise_execution_detail
 from ..execution.contracts import validate_profile
+from ..execution.evaluation import evaluation_payload
 from ..execution.inputs import has_template_input_contract, shared_template_match_report
 from ..execution.registration import agent_integration_template, registration_preview
 from ..execution.release_queries import release_details
@@ -174,6 +180,40 @@ def create_router(services):
                 return value
         except SkillLibraryError as exc:
             raise error(exc) from exc
+
+    @router.get("/api/skill-evolution/execution-profiles/{profile_id}/evaluation")
+    async def evaluation_settings(profile_id: str, request: Request):
+        actor(request)
+        try:
+            async with tx.tenant_tx(current_tenant_id()) as conn:
+                profile = await repo.profile(conn, profile_id)
+                replay = await load_replay_config(configs, conn)
+                return evaluation_payload(replay, profile)
+        except (SkillLibraryError, TenantConfigMissing, DatasetError, ValueError) as exc:
+            raise HTTPException(503 if isinstance(exc, TenantConfigMissing) else getattr(exc, "status_code", 400),
+                                str(exc)) from exc
+
+    @router.put("/api/skill-evolution/execution-profiles/{profile_id}/evaluation")
+    async def save_evaluation_settings(profile_id: str, request: Request):
+        actor(request)
+        raw = await read_json(request)
+        if set(raw) != {"expected_revision", "evaluation"}:
+            raise HTTPException(400, "expected evaluation and expected_revision")
+        try:
+            evaluation = None if raw["evaluation"] is None else normalize_evaluation(raw["evaluation"])
+            async with tx.tenant_tx(current_tenant_id()) as conn:
+                await repo.profile(conn, profile_id)
+                adapter = evaluation["external_agent"].get("adapter") if evaluation else None
+                if adapter:
+                    await EvaluatorAdapterRepository(tx).require(conn, adapter)
+                replay = await load_replay_config(configs, conn)
+                profile = await repo.set_evaluation(
+                    conn, profile_id, expected_revision=raw["expected_revision"], evaluation=evaluation,
+                )
+                return evaluation_payload(replay, profile)
+        except (SkillLibraryError, TenantConfigMissing, DatasetError, ValueError) as exc:
+            raise HTTPException(503 if isinstance(exc, TenantConfigMissing) else getattr(exc, "status_code", 400),
+                                str(exc)) from exc
 
     @router.get("/api/skill-evolution/execution-profiles/{profile_id}/releases/{release_id}")
     async def release_detail(profile_id: str, release_id: str, request: Request):

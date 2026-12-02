@@ -1,41 +1,63 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "@/api/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { toastOk } from "@/lib/toast";
-import type { ReplayEvaluationConfig } from "./api/client";
+import type { ReplayEvaluationConfig, ReplayEvaluationSettingsResponse } from "./api/client";
 import EvaluatorAdapterPicker from "./EvaluatorAdapterPicker";
 
-interface Settings {
-  revision: number;
-  evaluation: ReplayEvaluationConfig;
+interface Props {
+  active: boolean;
+  isAdmin: boolean;
+  profileId?: string;
+  profileLabel?: string;
+  onSaved?: () => void;
 }
 
 const DEFAULT_EXTERNAL = {
   url: "", secret_ref: "", timeout_seconds: 60, rubric: "", min_score: 0, min_improvement: 0,
 };
 
-export default function ReplayEvaluationSettings({ active, isAdmin }: { active: boolean; isAdmin: boolean }) {
+export default function ReplayEvaluationSettings(props: Props) {
+  const endpoint = props.profileId
+    ? `/api/skill-evolution/execution-profiles/${encodeURIComponent(props.profileId)}/evaluation`
+    : "/api/replay-evaluation";
+  return <EvaluationForm key={endpoint} {...props} endpoint={endpoint} />;
+}
+
+function EvaluationForm({ active, isAdmin, profileId, profileLabel, onSaved, endpoint }: Props & { endpoint: string }) {
   const [open, setOpen] = useState(false);
-  const [settings, setSettings] = useState<Settings | null>(null);
+  const [settings, setSettings] = useState<ReplayEvaluationSettingsResponse | null>(null);
   const [draft, setDraft] = useState<ReplayEvaluationConfig>({ mode: "checklist_efficiency" });
   const [busy, setBusy] = useState(false);
   const [connection, setConnection] = useState<"http" | "adapter">("http");
   const [error, setError] = useState("");
+  const requestSequence = useRef(0);
+
+  useEffect(() => () => { requestSequence.current++; }, []);
+
+  function applySettings(loaded: ReplayEvaluationSettingsResponse) {
+    if (profileId && (loaded.execution_profile_id !== profileId
+      || !["profile", "tenant_default"].includes(loaded.source || ""))) {
+      throw new Error("返回的评判配置与当前业务 Agent 不一致，请重新加载");
+    }
+    setSettings(loaded);
+    setDraft(loaded.evaluation);
+    setConnection(loaded.evaluation.external_agent?.adapter ? "adapter" : "http");
+  }
 
   async function load() {
+    const sequence = ++requestSequence.current;
     setBusy(true);
     setError("");
     try {
-      const loaded = await api<Settings>("/api/replay-evaluation");
-      setSettings(loaded);
-      setDraft(loaded.evaluation);
-      setConnection(loaded.evaluation.external_agent?.adapter ? "adapter" : "http");
+      const loaded = await api<ReplayEvaluationSettingsResponse>(endpoint);
+      if (sequence === requestSequence.current) applySettings(loaded);
     } catch (e: any) {
-      setError(e.message || "加载评价配置失败");
+      if (sequence === requestSequence.current) setError(e.message || "加载评价配置失败");
     } finally {
-      setBusy(false);
+      if (sequence === requestSequence.current) setBusy(false);
     }
   }
 
@@ -45,6 +67,7 @@ export default function ReplayEvaluationSettings({ active, isAdmin }: { active: 
 
   const external: NonNullable<ReplayEvaluationConfig["external_agent"]> = { ...DEFAULT_EXTERNAL, ...draft.external_agent };
   const externalMode = draft.mode === "external_agent";
+  const inherited = !!profileId && settings?.source === "tenant_default";
   const dirty = !!settings && JSON.stringify(draft) !== JSON.stringify(settings.evaluation);
   const valid = !externalMode || ((connection === "adapter" ? !!external.adapter
     && Number.isInteger(external.adapter.revision) && external.adapter.revision > 0
@@ -57,22 +80,25 @@ export default function ReplayEvaluationSettings({ active, isAdmin }: { active: 
     setDraft({ ...draft, external_agent: { ...external, ...values } });
   }
 
-  async function save() {
-    if (!settings || !isAdmin || !valid) return;
+  async function save(inherit = false) {
+    if (!settings || !isAdmin || busy || (!inherit && !valid)) return;
+    const sequence = ++requestSequence.current;
     setBusy(true);
     setError("");
     try {
-      const saved = await api<Settings>("/api/replay-evaluation", {
+      const saved = await api<ReplayEvaluationSettingsResponse>(endpoint, {
         method: "PUT", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ expected_revision: settings.revision, evaluation: draft }),
+        body: JSON.stringify({ expected_revision: settings.revision, evaluation: inherit ? null : draft }),
       });
-      setSettings(saved);
-      setDraft(saved.evaluation);
-      toastOk("回放评价方式已保存", "仅影响后续受理的回放任务，历史结果和进行中的任务保持原评价方式");
+      if (sequence !== requestSequence.current) return;
+      applySettings(saved);
+      onSaved?.();
+      toastOk(profileId ? "业务 Agent 评判配置已保存" : "租户默认回放评价方式已保存",
+        "后续受理的回放任务使用新配置");
     } catch (e: any) {
-      setError(e.message || "保存评价配置失败；请刷新后重试");
+      if (sequence === requestSequence.current) setError(e.message || "保存评价配置失败；请刷新后重试");
     } finally {
-      setBusy(false);
+      if (sequence === requestSequence.current) setBusy(false);
     }
   }
 
@@ -80,10 +106,15 @@ export default function ReplayEvaluationSettings({ active, isAdmin }: { active: 
     <details className="mb-4 rounded-lg border border-border" open={open}
       onToggle={event => setOpen(event.currentTarget.open)}>
       <summary className="cursor-pointer bg-surface-subtle px-3 py-3 text-xs font-semibold">
-        A/B 回放评价方式
+        {profileId ? "业务 Agent 评判配置" : "A/B 回放评价方式"}
       </summary>
       <div className="space-y-3 p-3 text-xs">
-        <p className="text-muted-foreground">选择本租户后续回放使用的评价方式，适用于 Skill 和业务 Prompt 的同一条验证链路。</p>
+        <p className="text-muted-foreground">{profileId
+          ? `为 ${profileLabel || profileId} 配置回放评判方式。执行配置 ${profileId}。`
+          : "配置本租户的默认回放评价方式。各业务 Agent 可在执行配置中设置专属评判方式。"}</p>
+        {profileId && settings && <p className="font-semibold" role="status">
+          {inherited ? "当前继承租户默认评判配置" : "当前使用此业务 Agent 的独立评判配置"}
+        </p>}
         {error && <div role="alert" className="text-destructive">{error}</div>}
         {!settings ? <Button size="sm" variant="outline" disabled={busy} onClick={load}>
           {busy ? "加载中…" : "加载评价配置"}
@@ -152,9 +183,11 @@ export default function ReplayEvaluationSettings({ active, isAdmin }: { active: 
             </details>
           </fieldset>}
           <div className="flex flex-wrap gap-2">
-            {isAdmin && <Button size="sm" onClick={save} disabled={busy || !dirty || !valid}>
-              {busy ? "保存中…" : "保存回放评价方式"}
+            {isAdmin && <Button size="sm" onClick={() => void save()} disabled={busy || (!dirty && !inherited) || !valid}>
+              {busy ? "保存中…" : profileId ? "保存此 Agent 评判配置" : "保存回放评价方式"}
             </Button>}
+            {profileId && settings.source === "profile" && isAdmin && <Button size="sm" variant="outline"
+              disabled={busy} onClick={() => void save(true)}>恢复继承租户默认配置</Button>}
             <Button size="sm" variant="outline" disabled={busy} onClick={load}>重新加载已保存配置</Button>
           </div>
           <p className="text-[11px] text-muted-foreground">仅显式保存后生效。已受理任务沿用冻结的评价配置；切换模式保留外部 Agent 配置。</p>

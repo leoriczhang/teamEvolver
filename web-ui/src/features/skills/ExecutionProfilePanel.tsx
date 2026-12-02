@@ -3,6 +3,7 @@ import ExecutionObjectList from "@/features/skills/execution/ExecutionObjectList
 
 import { api } from "@/api/client";
 import { Button } from "@/components/ui/button";
+import ReplayEvaluationSettings from "@/features/replay/ReplayEvaluationSettings";
 import type { ExecutionProfile } from "@/features/skills/api/client";
 import { toastErr, toastOk } from "@/lib/toast";
 import ExecutionReleasePanel from "./ExecutionReleasePanel";
@@ -211,6 +212,8 @@ export default function ExecutionProfilePanel({ active, profileId, onChange, isA
         </div>
       </details>}
       {selected && <AgentExecutionIntegration key={`${selected.profile_id}:${selected.current_release_id}`} profileId={selected.profile_id} />}
+      {selected && <ReplayEvaluationSettings active={active} isAdmin={isAdmin}
+        profileId={selected.profile_id} profileLabel={selected.agent_id} onSaved={() => void load()} />}
       {selected && <ExecutionReleasePanel key={selected.profile_id} profileId={selected.profile_id} isAdmin={isAdmin}
         onUpdated={detail => setProfiles(current => current.map(profile => profile.profile_id === detail.profile_id ? detail : profile))} />}
       {selected && isAdmin && <div className="space-y-3 border-t border-border pt-3">

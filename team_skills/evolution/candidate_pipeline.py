@@ -5,7 +5,6 @@ import asyncio
 
 from team_replay._util import stable_hash
 from team_replay.adapters.repository import ReplayAdapterRepository
-from team_replay.config import load_replay_config
 from team_replay.datasets.candidate_selection import freeze_candidate_cases
 from team_replay.repository import ReplayRepository
 from team_skills.candidates.repository import CandidateRepository, CandidateStateError
@@ -16,6 +15,7 @@ from team_skills.evolution.repository import EvolutionRepository, digest, lock_k
 from team_skills.execution.candidates import publication_gate, reconcile_scope
 from team_skills.execution.cost_history import historical_cost_output
 from team_skills.execution.costs import budget_gate
+from team_skills.execution.evaluation import load_execution_replay_config
 from team_skills.execution.holdout import enhanced_validation
 from team_skills.execution.probes import run_probes
 from team_skills.execution.publication import publish_candidate
@@ -100,8 +100,9 @@ async def submit_validation(conn, services, *, tenant_id: str, candidate_id: str
         payload["execution_candidate_hash"] = candidate_snapshot(item)
         # A new stochastic run cannot inherit the preceding run's independent decision.
         payload["detail"].pop("independent_validation", None)
-    replay_config = await load_replay_config(
-        services.extras.get("config_repo") or ConfigRepository(services.tx), conn,
+    replay_config = await load_execution_replay_config(
+        services.extras.get("config_repo") or ConfigRepository(services.tx), conn, services.tx,
+        payload["detail"].get("execution_profile_id", ""),
     )
     adapter = await ReplayAdapterRepository(services.tx).binding(conn)
     payload["replay_config"] = {"revision": replay_config.revision, "config": replay_config.config}

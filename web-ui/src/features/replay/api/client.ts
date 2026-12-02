@@ -13,6 +13,13 @@ export interface ReplayEvaluationConfig {
   };
 }
 
+export interface ReplayEvaluationSettingsResponse {
+  revision: number;
+  evaluation: ReplayEvaluationConfig;
+  source?: "profile" | "tenant_default";
+  execution_profile_id?: string;
+}
+
 export interface EvaluatorAdapterRef {
   file: string;
   revision: number;

@@ -7,7 +7,8 @@ import { afterEach,describe,expect,it,vi } from "vitest";
 import EvolutionWorkspaceView from "@/features/skills/EvolutionWorkspaceView";
 
 vi.mock("@/features/skills/PromptStudioView", () => ({
-  default: () => <div>skills-evolution-content</div>,
+  default: ({ mode }: { mode?: "skill" | "prompt" }) => <div>{mode === "prompt"
+    ? "prompt-evolution-content" : "skills-evolution-content"}</div>,
 }));
 
 vi.mock("@/features/memory/TeamMemoryView", () => ({
@@ -42,5 +43,16 @@ describe("EvolutionWorkspaceView", () => {
 
     fireEvent.click(screen.getByRole("tab", { name: "团队 Memory 自进化" }));
     expect(screen.getByText("memory-evolution-content")).toBeVisible();
+  });
+
+  it("opens Prompt evolution independently of OpenViking configuration", () => {
+    render(<EvolutionWorkspaceView active openVikingConfigured={false}
+      user={{ id: "admin", role: "admin" }} />);
+
+    expect(screen.getByText("skills-evolution-content")).toBeVisible();
+    expect(screen.getByText("prompt-evolution-content")).not.toBeVisible();
+    fireEvent.click(screen.getByRole("tab", { name: "Prompt 自进化" }));
+    expect(screen.getByText("prompt-evolution-content")).toBeVisible();
+    expect(screen.getByText("skills-evolution-content")).not.toBeVisible();
   });
 });
