@@ -16,7 +16,7 @@ from .entity_references import entity_reference_addendum, with_entity_references
 # ------------------------------------------------------------------ #
 # Each node: id, label, kind ("io"|"llm"|"logic"|"gate"), optional prompt_id,
 # and a short description. Edges are (from, to) and mirror the live flow:
-# analyze → group → experience → (evolve/create || dataset synthesis) → validate → publish.
+# Analyzed archives feed separate experience and formal evolution jobs.
 PIPELINE_STAGES: dict[str, Any] = {
     "nodes": [
         {
@@ -50,7 +50,7 @@ PIPELINE_STAGES: dict[str, Any] = {
             "label": "独立提炼参考经验",
             "kind": "llm",
             "conditional": True,
-            "description": "从会话证据提炼做法及核验方式；把同主题经验重写为一篇正文后并入 Skill 候选。",
+            "description": "由独立任务提炼并归并经验，写入同一 Skill 候选；正式进化可以读取已经沉淀的经验。",
         },
         {
             "id": "review_experience",
@@ -124,7 +124,7 @@ PIPELINE_STAGES: dict[str, Any] = {
         {"from": "analyze_session", "to": "group"},
         {"from": "analyze_session", "to": "analyze_trace_badcase"},
         {"from": "group", "to": "distill_experience"},
-        {"from": "distill_experience", "to": "evolve_skill"},
+        {"from": "group", "to": "evolve_skill"},
         {"from": "distill_experience", "to": "review_experience"},
         {"from": "review_experience", "to": "publish"},
         {"from": "group", "to": "create_skill"},

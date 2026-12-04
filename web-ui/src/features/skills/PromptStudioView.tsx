@@ -792,6 +792,11 @@ const STAGE_PROCESS_PARAMS: Record<string, StageParam[]> = {
       { value: "manual", label: "仅手动触发" }, { value: "automatic", label: "定时自动触发" },
     ] },
     { group: "evolve", key: "evolution_interval_seconds", label: "自动触发间隔（秒）", kind: "number" },
+    { group: "evolve", key: "experience_trigger_mode", label: "经验提炼触发方式", kind: "select", options: [
+      { value: "inherit", label: "沿用进化的自动开关" },
+      { value: "manual", label: "仅手动提炼" }, { value: "automatic", label: "独立定时提炼" },
+    ] },
+    { group: "evolve", key: "experience_interval_seconds", label: "自动经验提炼间隔（秒）", kind: "number" },
   ],
   create_skill: [
     { group: "evolve", key: "bundle_allow_delete", label: "允许删除 Bundle 文件", kind: "boolean" },

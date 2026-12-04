@@ -7,8 +7,41 @@ from uuid import uuid4
 from team_skills.config import load_skills_config
 
 from .candidate_pipeline import enqueue_command
+from .repository import EvolutionRepository, lock_key
 
 _ACTIVE = ("queued", "running", "retry_wait", "waiting_external", "reconciling")
+
+
+async def experience_tick(services, *, tenant_id: str) -> dict:
+    """Dispatch eligible archives independently of evolution's queue and evidence thresholds."""
+    async with services.tx.tenant_tx(tenant_id) as conn:
+        config = await load_skills_config(services.extras["config_repo"], conn)
+        mode = config.get("experience_trigger_mode")
+        if mode == "inherit":
+            mode = config.get("evolution_trigger_mode")
+        if mode != "automatic":
+            return {"state": "manual"}
+        await lock_key(conn, tenant_id, "skill-experience-schedule")
+        repo = EvolutionRepository(services.tx)
+        active, elapsed = await repo.automatic_experience_status(conn, _ACTIVE)
+        if active:
+            return {"state": "active"}
+        interval = max(30, min(604800, int(config.get("experience_interval_seconds"))))
+        if elapsed is not None and elapsed < interval:
+            return {"state": "waiting"}
+        sources = await repo.pending_experience_sessions(
+            conn, limit=min(100, max(1, int(config.get("experience_max_sessions")))),
+        )
+        if not sources:
+            return {"state": "insufficient_sessions"}
+        command_id = "experience:auto:" + uuid4().hex
+        command, _ = await enqueue_command(
+            conn, services, tenant_id=tenant_id, command_id=command_id, kind="skill.experience",
+            request={"sources": sources},
+            payload={"operation": "automatic", "sources": sources, "actor": "experience-distillation",
+                     "config": config.config, "config_revision": config.revision},
+        )
+        return {"state": "enqueued", "job_id": command["command_id"]}
 
 
 async def evolution_tick(services, *, tenant_id: str) -> dict:

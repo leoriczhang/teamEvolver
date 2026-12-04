@@ -21,6 +21,8 @@ const outcomes: Record<string, string> = {
   already_staged: "这些经验已收录",
   publication_in_progress: "候选正在发布；经验已保留",
   no_new_experience: "未提炼出可复用的新经验",
+  no_topics_to_merge: "当前候选没有可归并的经验主题",
+  no_open_candidate: "目标 Skill 没有待发布候选",
   already_covered: "已发布经验已覆盖这些做法",
   missing_optional_entry: "草稿已保留。目标 Skill 还没有按需查阅入口。",
   waiting_for_candidate_slot: "草稿已保留。目标 Skill 有待审候选，处理后可重试送审。",
@@ -136,6 +138,12 @@ export default function ManualExperiencePanel({ targets, loading }: {
         </label>
         <Button type="submit" size="sm" disabled={submitting || !target || !sourceIds.length || sourceIds.length > 10}>
           {submitting ? "正在提交…" : "开始提炼"}
+        </Button>
+        <Button type="button" variant="outline" size="sm" className="ml-2" disabled={submitting || !target}
+          onClick={() => target && void submit({
+            target_skill: target.name, connection_id: target.connection, merge_topics: true,
+          })}>
+          归并候选已有经验
         </Button>
         {formError && <p role="alert" className="text-sm text-destructive">{formError}</p>}
       </form>

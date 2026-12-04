@@ -10,6 +10,7 @@ class TenantCapacity:
     ingestion_concurrency: int = 1
     analysis_concurrency: int = 2
     evolution_concurrency: int = 1
+    experience_concurrency: int = 1
     replay_concurrency: int = 1
     background_concurrency: int = 1
     llm_max_concurrency: int = 8
@@ -39,6 +40,7 @@ class TenantCapacity:
             "archive": {"session.archive"},
             "analysis": {"session.analyze"},
             "evolution": {"skill.evolve", "skill.transfer"},
+            "experience": {"skill.experience"},
             "replay": {"skill.validate", "replay.run", "dataset.run", "memory.replay"},
         }
         groups["background"] = set(kinds) - set.union(*groups.values())

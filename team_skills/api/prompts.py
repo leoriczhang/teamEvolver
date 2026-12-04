@@ -116,6 +116,7 @@ def create_router(services):
         evolve_keys = (
             "evolution_max_sessions", "min_group_sessions", "min_group_users",
             "evolution_trigger_mode", "evolution_interval_seconds", "bundle_allow_delete",
+            "experience_trigger_mode", "experience_interval_seconds",
             "bundle_prompt_max_bytes", "bundle_edit_max_bytes", "bundle_text_extensions",
         )
         validation_keys = ("auto_evaluate", "publish_mode", "assessment_timeout_seconds")
@@ -136,6 +137,7 @@ def create_router(services):
             evolve_allowed = {
                 "evolution_max_sessions", "min_group_sessions", "min_group_users",
                 "evolution_trigger_mode", "evolution_interval_seconds", "bundle_allow_delete",
+                "experience_trigger_mode", "experience_interval_seconds",
                 "bundle_prompt_max_bytes", "bundle_edit_max_bytes", "bundle_text_extensions",
             }
             validation_allowed = {"auto_evaluate", "publish_mode", "assessment_timeout_seconds"}
@@ -151,6 +153,12 @@ def create_router(services):
             interval = evolve.get("evolution_interval_seconds", 600)
             if type(interval) is not int or not 60 <= interval <= 604800:
                 raise HTTPException(400, "evolution_interval_seconds must be 60..604800")
+            mode = evolve.get("experience_trigger_mode", "inherit")
+            if not isinstance(mode, str) or mode not in {"inherit", "manual", "automatic"}:
+                raise HTTPException(400, "experience_trigger_mode must be inherit, manual or automatic")
+            interval = evolve.get("experience_interval_seconds", 120)
+            if type(interval) is not int or not 30 <= interval <= 604800:
+                raise HTTPException(400, "experience_interval_seconds must be 30..604800")
             if validation.get("publish_mode", "manual") not in {"manual", "automatic"}:
                 raise HTTPException(400, "publish_mode must be manual or automatic")
             if "auto_evaluate" in validation and type(validation["auto_evaluate"]) is not bool:

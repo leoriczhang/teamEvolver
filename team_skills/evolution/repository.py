@@ -125,9 +125,41 @@ class EvolutionRepository:
             "payload->>'connection_id' AS connection_id, result->>'status' AS outcome, "
             "result->>'candidate_id' AS candidate_id "
             f"FROM {self.schema}.skill_commands WHERE kind='skill.experience' "
+            "AND command_id NOT LIKE 'experience:auto:%' "
             "ORDER BY created_at DESC, command_id DESC LIMIT $1", limit,
         )
         return [dict(row) for row in rows]
+
+    async def automatic_experience_status(self, conn, active):
+        row = await conn.fetchrow(
+            f"SELECT bool_or(t.status=ANY($1::text[])) AS active, "
+            "extract(epoch FROM (now()-max(c.created_at))) AS elapsed "
+            f"FROM {self.schema}.skill_commands c LEFT JOIN {self.schema}.worker_tasks t "
+            "ON t.tenant_id=c.tenant_id AND t.task_id=c.command_id "
+            "WHERE c.kind='skill.experience' AND c.command_id LIKE 'experience:auto:%'",
+            list(active),
+        )
+        return row["active"], row["elapsed"]
+
+    async def pending_experience_sessions(self, conn, *, limit):
+        rows = await conn.fetch(
+            "SELECT s.session_id,s.user_id,s.content_ref,s.content_hash,s.business_time,s.ingested_at "
+            f"FROM {self.schema}.sessions s WHERE s.content_ref<>'' AND s.content_hash<>'' "
+            f"AND s.ingested_at >= (SELECT applied_at FROM {self.schema}.schema_versions WHERE version=28) "
+            "AND (s.decision='valuable' OR (s.decision='skipped' AND s.judge->>'source'='llm' "
+            "AND s.filter_audit->>'mode'='merged')) "
+            f"AND NOT EXISTS (SELECT 1 FROM {self.schema}.skill_experience_sessions e "
+            "WHERE e.tenant_id=s.tenant_id AND e.session_id=s.session_id AND e.content_hash=s.content_hash) "
+            "ORDER BY s.ingested_at,s.session_id LIMIT $1", limit,
+        )
+        return [{k: v.isoformat() if hasattr(v, "isoformat") else v for k, v in row.items()} for row in rows]
+
+    async def consume_experience_sessions(self, conn, *, tenant_id, command_id, sessions):
+        await conn.executemany(
+            f"INSERT INTO {self.schema}.skill_experience_sessions "
+            "(tenant_id,session_id,content_hash,command_id) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING",
+            [(tenant_id, s["session_id"], s["content_hash"], command_id) for s in sessions],
+        )
 
     async def branch(self, conn, command_id: str, key: str) -> dict | None:
         row = await conn.fetchrow(
@@ -140,7 +172,7 @@ class EvolutionRepository:
         """List notes incorporated into a Skill candidate and legacy drafts."""
         rows = await conn.fetch(
             f"SELECT b.command_id,substring(b.branch_key from 16) AS skill_name,b.result->'notes' AS notes,"
-            "b.created_at,c.payload->>'connection_id' AS connection_id,"
+            "b.created_at,coalesce(b.result->>'connection_id',c.payload->>'connection_id') AS connection_id,"
             "CASE WHEN g.result->'experience'->>'status'='already_staged' "
             "THEN g.result->'experience'->'incorporated' END AS covered,"
             "b.result->>'requires_scope_review'='true' AS requires_scope_review,"

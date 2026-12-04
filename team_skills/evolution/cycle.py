@@ -17,7 +17,6 @@ from team_skills.evolution.candidate_pipeline import (
     recover_failed_validations,
     submit_validation,
 )
-from team_skills.evolution.experience_admission import ADMISSION_VERSION
 from team_skills.evolution.experience_promotion import (
     CONTEXT_KEY,
     add_historical_sources,
@@ -26,11 +25,7 @@ from team_skills.evolution.experience_promotion import (
     recurring_experiences,
     recurring_query_context,
 )
-from team_skills.evolution.experience_staging import (
-    experience_batch,
-    published_experience_batch,
-    stage_distilled_experience,
-)
+from team_skills.evolution.experience_staging import experience_batch, published_experience_batch
 from team_skills.evolution.history import evolution_feedback, skill_payload
 from team_skills.evolution.kernel.bundle_changes import materialize_bundle_changes, select_editable_files
 from team_skills.evolution.kernel.enums import NO_SKILL_KEY, DecisionAction
@@ -39,7 +34,7 @@ from team_skills.evolution.owned_failures import repeated_owned_failures
 from team_skills.evolution.pending import PendingCandidates, is_operator_methodology_seed
 from team_skills.evolution.rebase import current_baseline, rebase_candidate
 from team_skills.evolution.replay_case_synthesis import CrossSessionCaseSynthesisError
-from team_skills.evolution.repository import EvolutionRepository, digest, evidence_projection
+from team_skills.evolution.repository import EvolutionRepository, evidence_projection
 from team_skills.evolution.session_processing import (
     after_reset,
     evidence_gap,
@@ -636,60 +631,12 @@ async def _cycle(task, services, p, config, planner, case_synthesizer, payloads,
             current["_editable_bundle_files"] = editable
             if findings := repeated_owned_failures(name, group, editable):
                 context["repeated_owned_failures"] = findings
-        notes = []
-        experience_status = None
-        experience_candidate = None
-        incorporated = {}
-        staged_bundle = None
         batch = experience_batch(live, working_bundle, working_bundle, [], prior_experience)
-        experience_paths_changed = []
-        experience_replaced_snapshot = False
-        distiller = getattr(services, "extras", {}).get("skill_experience_distiller")
-        if published and distiller:
-            experience_context = {**published, **{path: data for path, data in working_bundle.items()
-                                                   if experience_path(path)}}
-            notes = await _checkpoint_evidence(
-                task, services, repo, guard, handle, key=f"__experience__:{name}", planning=planning,
-                field="notes", identity=["production-evidence-v5", ADMISSION_VERSION, head["version"],
-                                         _native_identity(head) and list(_native_identity(head))],
-                run=lambda: distiller(name=name, sessions=planning, published=experience_context, config=config),
-            )
-            if notes:
-                try:
-                    experience_candidate, experience_status, staged_bundle, incorporated, staged_batch = (
-                        await stage_distilled_experience(
-                            task, services, library=library, head=head, published=published, notes=notes,
-                            limits=config.bundle_limits, actor="experience-distillation", config=config,
-                        )
-                    )
-                except CandidateStateError:
-                    experience_status = "merge_conflict"
-                accepted_notes = [note for note in notes if digest(note["markdown"].strip()) in incorporated]
-                if accepted_notes:
-                    context["experience_inputs"] = accepted_notes
-                if experience_candidate:
-                    old_revision = live["revision"] if live else 0
-                    expected_revision = old_revision + int(
-                        experience_status in {"candidate_created", "merged_into_candidate"}
-                    )
-                    experience_replaced_snapshot = (
-                        experience_candidate["revision"] != expected_revision
-                        or (live is not None and experience_candidate["candidate_id"] != live["candidate_id"])
-                        or (live is None and experience_status != "candidate_created")
-                    )
-                    live = experience_candidate
-                if staged_bundle is not None and not experience_replaced_snapshot:
-                    experience_paths_changed = sorted(path for path in changed_paths(working_bundle, staged_bundle)
-                                                      if experience_path(path))
-                    working_bundle = staged_bundle
-                    batch = staged_batch or batch
-                    current = skill_payload(name, working_bundle)
-                    editable = select_editable_files(
-                        working_bundle, extensions=config.get("bundle_text_extensions"),
-                        max_file_bytes=config.get("bundle_edit_max_bytes"),
-                        max_prompt_bytes=config.get("bundle_prompt_max_bytes"),
-                    )
-                    current["_editable_bundle_files"] = editable
+        if sources := batch.get("sources"):
+            context["experience_inputs"] = [
+                {**note, "markdown": working_bundle[note["path"]].decode("utf-8", errors="replace")[:4000]}
+                for note in sources if note["path"] in working_bundle
+            ][:20]
         recurrence_pool = planning if target_skill else await add_historical_sources(
             task, services, repo, name, planning, batch, current_execution,
         )
@@ -705,8 +652,6 @@ async def _cycle(task, services, p, config, planner, case_synthesizer, payloads,
         miner = getattr(services, "extras", {}).get("skill_methodology_miner")
         if fusion_issue:
             gap, identity_only = fusion_issue, False
-        elif experience_replaced_snapshot:
-            gap, identity_only = "Candidate changed while experience was being extracted", False
         elif live and live["status"] == "validating":
             gap = "Skill Candidate validation is running; retain Evidence for the next evolution"
             identity_only = False
@@ -751,22 +696,6 @@ async def _cycle(task, services, p, config, planner, case_synthesizer, payloads,
             "agent_audit": result.get("agent_audit") or [],
             **({"methodologies": methods, "identity_limited": anonymous_draft} if methods else {}),
         }
-        if experience_status is not None:
-            record["experience"] = {
-                "status": experience_status,
-                **({"incorporated": incorporated} if incorporated else {}),
-                "paths": experience_paths_changed,
-            }
-            if experience_candidate:
-                record["experience"]["candidate_id"] = experience_candidate["candidate_id"]
-                if experience_status in {"candidate_created", "merged_into_candidate"}:
-                    record.update(action=experience_status, candidate_id=experience_candidate["candidate_id"],
-                                  candidate_revision=experience_candidate["revision"])
-            if experience_status in {
-                "publication_in_progress", "baseline_changed", "baseline_unavailable",
-                "candidate_changed", "consolidation_deferred",
-            }:
-                record["experience"]["retry_pending"] = True
         if manual:
             record["manual_reprocess"] = context["manual_reprocess"]
         if replay_preparation := result.get("replay_preparation"):
@@ -937,8 +866,7 @@ async def _cycle(task, services, p, config, planner, case_synthesizer, payloads,
         await asyncio.gather(*pending, return_exceptions=True)
     async with services.tx.tenant_tx(task.tenant_id) as conn:
         await services.tasks.require_current(conn, task)
-        failed = [r for r in records if r["action"] in {"evidence_extraction_failed", "planning_deferred"}
-                  or (r.get("experience") or {}).get("retry_pending")]
+        failed = [r for r in records if r["action"] in {"evidence_extraction_failed", "planning_deferred"}]
         failed_sessions = {sid for r in failed for sid in r["session_ids"]}
         if not target_skill:
             await repo.consume(

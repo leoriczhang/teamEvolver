@@ -370,12 +370,13 @@ def _scheduled_tasks(services):
     from session_ingestion.schedule import enqueue_due
     from team_ma.schedule import tick as ma_tick
     from team_memory.schedule import memory_tick
-    from team_skills.evolution.schedule import evolution_tick
+    from team_skills.evolution.schedule import evolution_tick, experience_tick
 
     logger = logging.getLogger(__name__)
     passes = (
         ("datasource_schedule", lambda tenant: enqueue_due(services, tenant)),
         ("skill_evolution", lambda tenant: evolution_tick(services, tenant_id=tenant)),
+        ("skill_experience", lambda tenant: experience_tick(services, tenant_id=tenant)),
         ("memory_maintenance", lambda tenant: memory_tick(services, tenant_id=tenant)),
         ("managed_agents", lambda tenant: ma_tick(services, tenant_id=tenant)),
     )

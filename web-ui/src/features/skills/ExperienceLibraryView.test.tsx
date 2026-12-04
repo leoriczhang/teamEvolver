@@ -70,6 +70,19 @@ it("submits specific archived Sessions and offers recovery for an older retained
   }));
 });
 
+it("starts candidate Topic consolidation without a Session ID", async () => {
+  render(<ExperienceLibraryView active canManage />);
+  fireEvent.click(screen.getByRole("button", { name: "从会话提炼经验" }));
+  const option = await screen.findByRole<HTMLOptionElement>("option", { name: "video-skill · MA-B" });
+  fireEvent.change(screen.getByRole("combobox", { name: "目标 Skill" }), { target: { value: option.value } });
+  expect(screen.getByRole("button", { name: "开始提炼" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "归并候选已有经验" }));
+  expect(api).toHaveBeenCalledWith("/api/skill-evolution/experience", expect.objectContaining({
+    method: "POST", body: JSON.stringify({ target_skill: "video-skill", connection_id: "MA-B", merge_topics: true }),
+  }));
+  expect(await screen.findByText("分段检查效果", { selector: "summary" })).toBeVisible();
+});
+
 it("opens notes from the selected Skill's own MA connection and excludes other files", async () => {
   render(<ExperienceLibraryView active />);
   const rows = await screen.findAllByRole("button", { name: /video-skill/ });
@@ -99,7 +112,7 @@ it("shows related notes without a separate publication workflow", async () => {
   expect(api).not.toHaveBeenCalledWith("/api/skill-evolution/experience/drafts/publish", expect.anything());
 });
 
-it("marks experience changes in mixed candidates while ignoring unchanged notes", () => {
+it("shows merged topics in mixed candidates and ignores retired notes", () => {
   expect(candidateExperiencePaths({ job_id: "job", bundle_diff: { files: [
     { path: "References/Experience/unchanged.md", status: "unchanged" },
     { path: "References/Experience/deleted.md", status: "deleted" },

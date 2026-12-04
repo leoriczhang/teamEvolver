@@ -249,14 +249,17 @@ def create_router(services, **kwargs):
         try:
             async with tx.tenant_tx(tenant) as conn:
                 config = await load_skills_config(config_repo, conn)
-                if set(body) == {"target_skill", "connection_id", "normalize_paths"}:
+                maintenance = set(body) - {"target_skill", "connection_id"}
+                if (maintenance in ({"normalize_paths"}, {"merge_topics"})
+                        and {"target_skill", "connection_id"} <= set(body)):
+                    operation = next(iter(maintenance))
                     name, connection = body["target_skill"], body["connection_id"]
-                    if (body["normalize_paths"] is not True or not isinstance(name, str)
+                    if (body[operation] is not True or not isinstance(name, str)
                             or not SLUG_RE.fullmatch(name) or not isinstance(connection, str)
                             or len(connection) > 200):
-                        raise HTTPException(400, "Specify a valid target Skill and connection for path normalization")
+                        raise HTTPException(400, "Specify a valid Skill and connection for experience maintenance")
                     selection = {"target_skill": name, "connection_id": connection, "team_target": not connection,
-                                 "notes": [], "normalize_paths": True}
+                                 "notes": [], operation: True}
                 elif set(body) == {"draft_job_id"}:
                     draft_id = body["draft_job_id"]
                     if not isinstance(draft_id, str) or not draft_id.startswith("experience:") or len(draft_id) > 80:

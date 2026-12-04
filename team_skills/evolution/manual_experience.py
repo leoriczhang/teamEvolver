@@ -6,11 +6,13 @@ import asyncio
 from session_ingestion.schemas import session_payload_hash
 from team_skills.candidates.repository import CandidateStateError
 from team_skills.config import SkillsModuleConfig
+from team_skills.evolution.automatic_experience import run_automatic_experience
 from team_skills.evolution.candidate_pipeline import load_command
 from team_skills.evolution.experience import distill_batches, opening_user_requests
 from team_skills.evolution.experience_admission import ADMISSION_VERSION, admitted_sessions
 from team_skills.evolution.experience_evidence import turn_evidence
 from team_skills.evolution.experience_staging import stage_distilled_experience
+from team_skills.evolution.methodology import MethodologyOutputError
 from team_skills.evolution.model import model_for
 from team_skills.evolution.repository import EvolutionRepository
 from team_skills.library.repository import (
@@ -64,6 +66,8 @@ async def run_manual_experience(task, services):
     if command["result"] is not None:
         return HandlerResult.succeed(task.task_id)
     payload = command["payload"]
+    if payload.get("operation") == "automatic":
+        return await run_automatic_experience(task, services, command)
     config = SkillsModuleConfig(payload["config_revision"], payload["config"])
     tx = services.tx
     name = payload["target_skill"]
@@ -109,7 +113,7 @@ async def run_manual_experience(task, services):
             notes = await distill_selected(
                 llm, name=name, sessions=sessions, published=published, checkpoint=checkpoint,
             )
-    if published is not None and (notes or payload.get("normalize_paths")):
+    if published is not None and (notes or payload.get("normalize_paths") or payload.get("merge_topics")):
         cloud = snapshot(tx)
         if cloud and cloud.managed(name):
             try:
@@ -122,12 +126,15 @@ async def run_manual_experience(task, services):
                 candidate, status, _, incorporated, _ = await stage_distilled_experience(
                     task, services, library=library, head=head, published=published, notes=notes,
                     limits=config.bundle_limits, actor=payload["actor"], config=config,
+                    topics_only=bool(payload.get("merge_topics")),
                 )
                 result = {"status": status, **({"candidate_id": candidate["candidate_id"]} if candidate else {})}
                 if incorporated:
                     result["incorporated"] = incorporated
             except CandidateStateError:
                 result = {"status": "merge_conflict"}
+            except MethodologyOutputError:
+                result = {"status": "consolidation_deferred"}
     elif published is not None:
         result = {"status": "no_new_experience"}
     async with tx.tenant_tx(task.tenant_id) as conn:

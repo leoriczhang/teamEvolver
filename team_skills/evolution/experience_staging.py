@@ -122,7 +122,7 @@ def _indexed_notes(notes, target, remembered):
     return covered, pending
 
 
-async def _topic_preview(task, services, *, head, published, notes, limits, config):
+async def _topic_preview(task, services, *, head, published, notes, limits, config, topics_only=False):
     composer = getattr(services, "extras", {}).get("skill_experience_topic_merger")
     if composer is None or config is None:
         return None
@@ -130,7 +130,7 @@ async def _topic_preview(task, services, *, head, published, notes, limits, conf
     async with tx.tenant_tx(task.tenant_id) as conn:
         await services.tasks.require_current(conn, task)
         repo, live, target, _, status = await _target(conn, tx, head, published)
-        if status:
+        if status or (topics_only and not live):
             return None
         _, _, _, pending = await _experience_inputs(
             conn, repo, head, live, published, target, notes,
@@ -147,6 +147,8 @@ async def _topic_preview(task, services, *, head, published, notes, limits, conf
             return bundle, merged, aliases
     except (APIError, SkillLibraryError, RuntimeError, TimeoutError, ValueError) as exc:
         logger.warning("Topic merge skipped for %s (%s)", head["name"], type(exc).__name__)
+        if topics_only:
+            raise MethodologyOutputError("Topic merge could not be completed") from exc
     return None
 
 
@@ -159,11 +161,14 @@ async def _experience_inputs(conn, repo, head, live, published, target, notes):
     return previous, prior, operations, pending
 
 
-async def stage_distilled_experience(task, services, *, library, head, published, notes, limits, actor, config=None):
+async def stage_distilled_experience(
+    task, services, *, library, head, published, notes, limits, actor, config=None, topics_only=False,
+):
     """Stage grounded notes, optionally replacing related files with a verified Topic draft."""
     tx = services.tx
     preview = await _topic_preview(
         task, services, head=head, published=published, notes=notes, limits=limits, config=config,
+        topics_only=topics_only,
     )
     async with tx.tenant_tx(task.tenant_id) as conn:
         await services.tasks.require_current(conn, task)
@@ -176,12 +181,18 @@ async def stage_distilled_experience(task, services, *, library, head, published
         repo, live, target, fusion, status = await _target(conn, tx, latest, baseline)
         if status:
             return live, status, None, {}, {}
+        if topics_only and not live:
+            return None, "no_open_candidate", None, {}, {}
         previous, prior, operations, pending = await _experience_inputs(
             conn, repo, head, live, published, target, notes,
         )
         bundle, additions, status = add_notes(target, pending, limits, published=published)
         if bundle is None:
             return live, status, None, {}, {}
+        if topics_only and preview is None:
+            return live, "no_topics_to_merge", bundle, {}, {}
+        if topics_only and preview[0] != bundle:
+            return live, "candidate_changed", None, {}, {}
         by_content = {body.strip(): path for path, body in bundle.items() if experience_path(path)}
         for note in pending:
             if path := by_content.get(note["markdown"].encode().strip()):

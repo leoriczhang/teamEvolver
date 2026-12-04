@@ -120,9 +120,14 @@ def apply_experience_topics(bundle, groups, limits):
     # Preserve links in files outside the model's edit scope. The generated index
     # has already been rebuilt, so a remaining reference needs a separate edit.
     retired = {p.rsplit("/", 1)[-1] for p in aliases}
+    retained = {p.rsplit("/", 1)[-1] for p in result if experience_path(p)} - retired
+    overlapping = sorted((name for name in retained if any(old in name for old in retired)),
+                         key=len, reverse=True)
     for path, data in result.items():
         if path.lower().endswith((".md", ".markdown", ".mdx")):
             text = unquote(data.decode("utf-8", errors="replace"))
+            for name in overlapping:
+                text = text.replace(name, "")
             if any(name in text for name in retired):
                 raise MethodologyOutputError("An existing Markdown reference would be broken by Topic replacement")
     if len(result["SKILL.md"]) > limits.max_file_bytes or experience_review_errors(bundle, result):

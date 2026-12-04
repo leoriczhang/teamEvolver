@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from team_skills.config import SkillsModuleConfig
-from team_skills.evolution import candidate_pipeline, cycle, experience_staging
+from team_skills.evolution import automatic_experience, candidate_pipeline, cycle, experience_staging, rebase
 from team_skills.evolution.prompt_studio import pipeline_graph
 from team_skills.evolution.stages import execute
 
@@ -44,6 +44,9 @@ def branch(monkeypatch):
         item = await library.get_skill(conn, name)
         return {**item, "name": name} if item else None
     library.lock_evolution_head = AsyncMock(side_effect=lock_evolution_head)
+    async def read_current_bundle(conn, name):
+        return await library.lock_evolution_head(conn, name), await library.read_version_bundle(conn, name, 3)
+    library.read_current_bundle = read_current_bundle
     candidates = SimpleNamespace(
         list=AsyncMock(return_value=([], 0)),
         live_for_skill=AsyncMock(return_value=None),
@@ -56,6 +59,12 @@ def branch(monkeypatch):
     monkeypatch.setattr(cycle, "CandidateRepository", lambda tx: candidates)
     monkeypatch.setattr(candidate_pipeline, "CandidateRepository", lambda tx: candidates)
     monkeypatch.setattr(experience_staging, "CandidateRepository", lambda tx: candidates)
+    monkeypatch.setattr(rebase, "CandidateRepository", lambda tx: candidates)
+    monkeypatch.setattr(automatic_experience, "CandidateRepository", lambda tx: candidates)
+    monkeypatch.setattr(automatic_experience, "EvolutionRepository", lambda tx: repo)
+    monkeypatch.setattr(automatic_experience, "SkillLibraryRepository", lambda tx: library)
+    monkeypatch.setattr(automatic_experience, "groups", lambda sessions: cycle.groups(sessions))
+    monkeypatch.setattr(automatic_experience, "load_sessions", AsyncMock(return_value=sessions))
     monkeypatch.setattr(cycle, "_inputs", AsyncMock(return_value=sessions))
     monkeypatch.setattr(cycle, "load_sessions", AsyncMock(return_value=sessions))
     monkeypatch.setattr(cycle, "groups", lambda value: {cycle.NO_SKILL_KEY: value})
@@ -65,6 +74,14 @@ def branch(monkeypatch):
     )
     guard = SimpleNamespace(heartbeat=AsyncMock(return_value=True))
     task = SimpleNamespace(tenant_id="default", task_id="evolve")
+    repo.consume_experience_sessions = AsyncMock()
+
+    async def run_experience():
+        services.extras.setdefault("session_payloads", None)
+        return await automatic_experience.run_automatic_experience(
+            SimpleNamespace(tenant_id="default", task_id="experience:auto:test"), services,
+            {"payload": {"sources": sessions, "config_revision": 1, "config": {}}},
+        )
 
     async def run(planner, synthesizer, *, parallel_groups=4, config_overrides=None, payload=None):
         return await cycle._cycle(
@@ -75,7 +92,7 @@ def branch(monkeypatch):
         )
 
     return SimpleNamespace(run=run, candidates=candidates, repo=repo, guard=guard, sessions=sessions,
-                           library=library, services=services)
+                           library=library, services=services, run_experience=run_experience)
 
 
 def proposal():
@@ -99,9 +116,12 @@ async def test_planner_timeout_keeps_distilled_notes_and_finishes_cycle(branch, 
         "sources": [{"session_id": "s1", "turn": 2}],
     }]
     branch.services.extras = {"skill_experience_distiller": AsyncMock(return_value=notes)}
-    await branch.run(AsyncMock(side_effect=TimeoutError), AsyncMock(), payload={"retry_round": 2})
+    await branch.run_experience()
     checkpoints = {call.kwargs["key"]: call.kwargs["result"] for call in branch.repo.save_branch.call_args_list}
     assert checkpoints[f"__experience__:{name}"]["notes"] == notes
+    assert branch.candidates.create.await_count == 1
+    await branch.run(AsyncMock(side_effect=TimeoutError), AsyncMock(), payload={"retry_round": 2})
+    assert branch.services.extras["skill_experience_distiller"].await_count == 1
     result = branch.repo.finish.call_args.args[-1]
     assert result["status"] == "partial"
     assert result["evolutions"][0]["action"] == "planning_deferred"
@@ -121,10 +141,16 @@ async def test_experience_is_staged_before_planning_and_waits_for_manual_publica
         "sources": [{"session_id": "s1", "turn": 2}],
     }]
     distill = AsyncMock(return_value=notes)
-    branch.services.extras = {"skill_experience_distiller": distill}
+    branch.services.extras = {"skill_experience_distiller": distill, "session_payloads": None}
+    await branch.run_experience()
+    staged = branch.candidates.create.await_args.kwargs
+    branch.candidates.live_for_skill.return_value = {
+        "candidate_id": "candidate", "revision": 1, "base_version": 3, "status": "open",
+        "detail": staged["detail"], "evaluation": {}, "decision": {},
+    }
+    branch.candidates.read_bundle = AsyncMock(return_value=staged["bundle"])
 
     async def planner(**kwargs):
-        assert branch.repo.save_branch.call_args.kwargs["key"] == f"__experience__:{name}"
         assert kwargs["context"]["experience_inputs"] == notes
         # A stale planner prompt attempting to supply an experience edit
         # cannot replace the independently produced Markdown.
@@ -153,7 +179,7 @@ async def test_experience_is_staged_before_planning_and_waits_for_manual_publica
     assert candidate["detail"]["experience"]["sources"] == [
         {"path": notes[0]["path"], "sources": notes[0]["sources"]},
     ]
-    assert branch.repo.save_branch.call_args.kwargs["result"]["experience"]["status"] == "candidate_created"
+    distill.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -167,15 +193,9 @@ async def test_first_reference_entry_keeps_full_replay_gate(branch, monkeypatch,
     note = {"path": "references/experience/example.md", "markdown": "# Example\nTry step A.",
             "sources": [{"session_id": "s1", "turn": 2}]}
     branch.services.extras = {"skill_experience_distiller": AsyncMock(return_value=[note])}
-    planner = AsyncMock(return_value={"action": "skip", "rationale": "No workflow change"})
-    synthesis = AsyncMock(return_value=[
-        {"case_id": "one", "provenance": {"session_id": "s1"}},
-        {"case_id": "two", "provenance": {"session_id": "s2"}},
-    ])
-    await branch.run(planner, synthesis)
+    await branch.run_experience()
     record = branch.repo.save_branch.call_args.kwargs["result"]
     assert record["experience"]["status"] == "candidate_created"
-    synthesis.assert_not_awaited()
     bundle = branch.candidates.create.call_args.kwargs["bundle"]
     assert bundle["SKILL.md"].startswith(original)
     assert bundle[note["path"]] == note["markdown"].encode()
@@ -192,11 +212,7 @@ async def test_invalid_note_path_reaches_neither_candidate_nor_planner(branch, m
             "sources": [{"session_id": "s1", "turn": 2}]}
     branch.services.extras = {"skill_experience_distiller": AsyncMock(return_value=[note])}
 
-    async def planner(**kwargs):
-        assert "experience_inputs" not in kwargs["context"]
-        return {"action": "skip"}
-
-    await branch.run(planner, AsyncMock(return_value=[]))
+    await branch.run_experience()
     branch.candidates.create.assert_not_awaited()
     assert branch.repo.save_branch.call_args.kwargs["result"]["experience"]["status"] == "invalid_experience"
 
@@ -208,11 +224,14 @@ async def test_bad_evidence_preserves_other_candidates_and_leaves_inputs_unconsu
     entry = b"---\nname: existing\ndescription: Shared tasks\n---\nOptional: `references/experience/`.\n"
     branch.library.get_skill.side_effect = lambda conn, name: {"version": 3} if name == "existing" else None
     branch.library.read_version_bundle = AsyncMock(return_value={"SKILL.md": entry})
-    branch.services.extras = {
-        "skill_experience_distiller": AsyncMock(side_effect=error),
-    }
+    async def mine(*, name, **kwargs):
+        if name == "existing":
+            raise error
+        return []
+
+    branch.services.extras = {"skill_methodology_miner": mine}
     monkeypatch.setattr(cycle, "groups", lambda sessions: {
-        "existing": sessions[:1], cycle.NO_SKILL_KEY: sessions,
+        "existing": sessions, cycle.NO_SKILL_KEY: sessions,
     })
     enqueue = AsyncMock(return_value=({}, True))
     monkeypatch.setattr(cycle, "enqueue_command", enqueue)
@@ -223,10 +242,10 @@ async def test_bad_evidence_preserves_other_candidates_and_leaves_inputs_unconsu
     assert final["candidates_queued"] == 1
     failed = next(record for record in final["evolutions"] if record["skill_name"] == "existing")
     assert failed["action"] == "evidence_extraction_failed"
-    assert failed["session_ids"] == ["s1"]
-    assert branch.repo.consume.call_args.kwargs["sessions"] == branch.sessions[1:]
+    assert failed["session_ids"] == ["s1", "s2"]
+    assert branch.repo.consume.call_args.kwargs["sessions"] == []
     retry = enqueue.await_args.kwargs
-    assert retry["request"]["session_ids"] == ["s1"]
+    assert retry["request"]["session_ids"] == ["s1", "s2"]
     assert retry["request"]["reprocess"] is True
     assert retry["payload"]["retry_round"] == 1
     assert final["retry_job_id"] == retry["command_id"]
@@ -238,9 +257,9 @@ async def test_failed_evidence_does_not_retry_past_the_round_limit(branch, monke
     entry = b"---\nname: existing\ndescription: Shared tasks\n---\nOptional: `references/experience/`.\n"
     branch.library.read_version_bundle = AsyncMock(return_value={"SKILL.md": entry})
     branch.services.extras = {
-        "skill_experience_distiller": AsyncMock(side_effect=TimeoutError("model request budget exhausted")),
+        "skill_methodology_miner": AsyncMock(side_effect=TimeoutError("model request budget exhausted")),
     }
-    monkeypatch.setattr(cycle, "groups", lambda sessions: {"existing": sessions[:1]})
+    monkeypatch.setattr(cycle, "groups", lambda sessions: {"existing": sessions})
     enqueue = AsyncMock(return_value=({}, True))
     monkeypatch.setattr(cycle, "enqueue_command", enqueue)
     await branch.run(AsyncMock(return_value=proposal()), AsyncMock(return_value=[]), payload={"retry_round": 2})
@@ -261,12 +280,16 @@ async def test_formal_candidate_includes_staged_note_bytes(branch, monkeypatch, 
     notes = [{"path": "references/experience/example.md", "markdown": "# Example\nTry step A.",
               "sources": [{"session_id": "s1", "turn": 2}]}]
     branch.services.extras = {"skill_experience_distiller": AsyncMock(return_value=notes)}
+    await branch.run_experience()
+    staged = branch.candidates.create.await_args.kwargs
+    branch.candidates.live_for_skill.return_value = {
+        "candidate_id": "candidate", "revision": 1, "base_version": 3, "status": "open",
+        "detail": staged["detail"], "evaluation": {}, "decision": {},
+    }
+    branch.candidates.read_bundle = AsyncMock(return_value=staged["bundle"])
 
     async def planner(**kwargs):
         assert kwargs["context"]["experience_inputs"] == notes
-        branch.candidates.live_for_skill.return_value = {
-            "candidate_id": "candidate", "revision": 1, "status": "open", "detail": {},
-        }
         return {"action": "improve_skill", "skill": {"content": "Formal rule B."}}
 
     synthesizer = AsyncMock(return_value=[{"case_id": "held-out"}])
@@ -277,7 +300,7 @@ async def test_formal_candidate_includes_staged_note_bytes(branch, monkeypatch, 
     assert candidate["bundle"][notes[0]["path"]] == notes[0]["markdown"].encode()
     assert b"Formal rule B." in candidate["bundle"]["SKILL.md"]
     assert candidate["detail"]["replay_cases"] == [{"case_id": "held-out", "skill_ids": [name]}]
-    assert branch.repo.save_branch.call_args.kwargs["result"]["experience"]["status"] == "candidate_created"
+    assert candidate["detail"]["experience_batch"]["sources"] == staged["detail"]["experience_batch"]["sources"]
 
 
 @pytest.mark.asyncio
@@ -353,7 +376,7 @@ async def test_topic_merge_keeps_original_sources_and_falls_back_without_blockin
         }]),
         "skill_experience_topic_merger": compose,
     }
-    await branch.run(AsyncMock(return_value={"action": "skip"}), AsyncMock(return_value=[]))
+    await branch.run_experience()
     candidate = branch.candidates.create.call_args.kwargs
     bundle, batch = candidate["bundle"], candidate["detail"]["experience_batch"]
     if model_valid:
@@ -397,6 +420,9 @@ async def test_covered_experience_accumulates_sources_and_routes_to_formal_repla
     branch.services.extras = {
         "skill_experience_distiller": AsyncMock(return_value=[{"path": path, "markdown": markdown, "sources": [new]}]),
     }
+    await branch.run_experience()
+    batch = branch.candidates.record_experience_batch.call_args.args[-1]
+    previous["detail"]["experience_batch"] = batch
 
     async def propose(**kwargs):
         assert kwargs["context"]["recurring_experiences"] == [
@@ -411,7 +437,6 @@ async def test_covered_experience_accumulates_sources_and_routes_to_formal_repla
     synthesize = AsyncMock(return_value=[{"case_id": "held-out"}])
     await branch.run(planner, synthesize, config_overrides={"auto_evaluate": True, "publish_mode": "automatic"})
     assert branch.repo.evidence.call_args.kwargs["session_ids"] == ["s1"]
-    batch = branch.candidates.record_experience_batch.call_args.args[-1]
     assert batch["sources"] == [{"path": path, "sources": [old, new]}]
     if same_parent:
         planner.assert_not_awaited()
@@ -424,6 +449,41 @@ async def test_covered_experience_accumulates_sources_and_routes_to_formal_repla
         assert candidate["detail"]["experience_batch"] == batch
         assert synthesize.call_args.kwargs["evidence_context"]["recurrence_replay_guidance"]
         assert queued.call_args.kwargs["mode"] == "evaluate"
+
+
+@pytest.mark.asyncio
+async def test_topics_only_revises_the_open_candidate_without_new_notes(branch):
+    name = "existing"
+    head = {"name": name, "version": 3}
+    branch.library.get_skill.return_value = {"version": 3}
+    published = {"SKILL.md": b"---\nname: existing\ndescription: Shared tasks\n---\n"
+                            b"Optional: `references/experience/`.\n"}
+    paths = ["references/experience/cuts.md", "references/experience/timing.md"]
+    current = {**published, paths[0]: b"# Cuts\nMeasure frame boundaries.\n",
+               paths[1]: b"# Timing\nMeasure the subtitle offsets.\n"}
+    branch.library.read_version_bundle = AsyncMock(return_value=published)
+    branch.candidates.live_for_skill.return_value = {
+        "candidate_id": "candidate", "revision": 5, "base_version": 3, "status": "open",
+        "detail": {}, "decision": {}, "validate_task_id": "",
+    }
+    branch.candidates.read_bundle = AsyncMock(return_value=current)
+    branch.candidates.rebase = AsyncMock(return_value={"candidate_id": "candidate", "revision": 6})
+    branch.services.extras = {"skill_experience_topic_merger": AsyncMock(return_value=[{
+        "paths": paths, "title": "Subtitle timing",
+        "markdown": "# Subtitle timing\n\nApplicable scenarios: Narrated video.\n\n"
+                    "## Align timing to frames\n\nCheck offsets and frame boundaries.\n",
+    }])}
+    config = SkillsModuleConfig(1, {})
+    _, status, bundle, _, _ = await experience_staging.stage_distilled_experience(
+        SimpleNamespace(tenant_id="default", task_id="maintenance"), branch.services,
+        library=branch.library, head=head, published=published, notes=[], config=config,
+        limits=config.bundle_limits, actor="tester", topics_only=True,
+    )
+    assert status == "merged_into_candidate"
+    assert "references/experience/Subtitle timing.md" in bundle
+    assert not set(paths) & bundle.keys()
+    assert branch.candidates.rebase.await_args.kwargs["item"]["revision"] == 5
+    branch.candidates.create.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -857,6 +917,8 @@ def test_pipeline_forks_dataset_from_evidence_and_joins_at_validation():
     graph = pipeline_graph({})
     edges = {(edge["from"], edge["to"]) for edge in graph["edges"]}
     assert ("group", "dataset_synthesis") in edges
+    assert {("group", "distill_experience"), ("group", "evolve_skill")} <= edges
+    assert ("distill_experience", "evolve_skill") not in edges
     assert not any(
         (stage, "dataset_synthesis") in edges for stage in ("evolve_skill", "create_skill", "merge")
     )
