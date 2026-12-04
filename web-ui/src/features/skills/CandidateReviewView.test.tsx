@@ -25,7 +25,9 @@ describe("candidate replay state", () => {
     const candidate = {
       job_id: "candidate", candidate_revision: 4, skill_name: "demo", review_status: "open",
       candidate_skill_md: "CANDIDATE", current_skill_md: "CURRENT",
-      evaluation: { recommended_publish: false, replay: { verdict: "inconclusive" } },
+      evaluation: { recommended_publish: true, replay: { verdict: "accept", validation_method: "full_ab",
+        ab_verdict: "accept", ab_completed: 1, runtime_gate: { status: "passed" },
+        checklist: { baseline: { all_satisfied: true, total: 1 }, candidate: { all_satisfied: true, total: 1 } } } },
     };
     mocks.api.mockImplementation(async (path: string) => {
       if (path.endsWith("/detail?include_replay=false")) return candidate;
@@ -41,11 +43,11 @@ describe("candidate replay state", () => {
     vi.spyOn(window, "confirm").mockReturnValue(true);
     render(<CandidateReviewView active canManage />);
     fireEvent.click(await screen.findByRole("button", { name: "查看回放并发布" }));
-    fireEvent.click(await screen.findByRole("button", { name: "强制发布" }));
+    fireEvent.click(await screen.findByRole("button", { name: "按验证结论发布" }));
     expect((await screen.findByRole("alert")).textContent).toContain("执行门禁不满足");
     expect(screen.getByRole("dialog")).toBeTruthy();
     expect(mocks.api).toHaveBeenCalledWith("/api/skill-candidates/candidate/validate", expect.objectContaining({
-      body: JSON.stringify({ mode: "force", candidate_revision: 4 }),
+      body: JSON.stringify({ mode: "auto", candidate_revision: 4 }),
     }));
   });
 
@@ -100,6 +102,19 @@ describe("candidate replay state", () => {
     expect(screen.getByTestId("feedback-mode").textContent).toBe("false");
     expect(screen.getByRole("button", { name: "重新评估" })).toBeTruthy();
     view.unmount();
+  });
+
+  it("shows failed publication separately from the saved evaluation", async () => {
+    mocks.api.mockResolvedValue({ candidates: [{
+      job_id: "candidate", skill_name: "demo", review_status: "open", publication_pending: false,
+      operation_error: { job_id: "failed", status: "failed", code: "retries_exhausted", phase: "publish" },
+      evaluation: { recommended_publish: false, replay: { verdict: "inconclusive" } },
+    }] });
+    render(<CandidateReviewView active canManage />);
+    expect(await screen.findByText("发布失败")).toBeTruthy();
+    expect(screen.getByText("无法确定")).toBeTruthy();
+    expect(screen.queryByText("发布中…")).toBeNull();
+    expect((screen.getByRole("button", { name: "查看回放并发布" }) as HTMLButtonElement).disabled).toBe(false);
   });
 
   it("shows blocked acceptance without inventing an efficiency conclusion", async () => {

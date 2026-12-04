@@ -47,7 +47,7 @@ export function setActiveTenantId(tenantId: string): void {
     if (tenantId) url.searchParams.set("tenant", tenantId);
     else url.searchParams.delete("tenant");
     if (changed) {
-      for (const key of ["connection_id", "dataset", "replay"]) url.searchParams.delete(key);
+      for (const key of ["connection_id", "dataset", "replay", "skill_ref", "session_ref", "experience_session"]) url.searchParams.delete(key);
     }
     window.history.replaceState(null, "", url.toString());
   } catch {

@@ -1,15 +1,18 @@
-"""Worker handlers for Skill evolution, candidate validation, transfer and experience sync."""
+"""Worker handlers for Skill evolution, candidate validation and transfer."""
 
 from __future__ import annotations
 
 from team_skills.evolution.candidate_pipeline import load_command, run_validation
 from team_skills.evolution.cycle import run_cycle
+from team_skills.evolution.manual_experience import run_manual_experience
 from team_skills.evolution.model import model_for
 from team_skills.evolution.prompt_context import prompt_context
 from team_skills.evolution.prompt_test import run_stage_test
 from team_skills.evolution.repository import EvolutionRepository
-from team_skills.experiences.handler import sync
 from team_skills.transfer.handler import transfer
+from teamEvolver.prompts.skills.evolution import (
+    MODEL_PROBE,
+)
 from teamEvolver.runtime import HandlerResult
 
 
@@ -62,7 +65,7 @@ async def evolve(task, services):
             else:
                 import time
                 started = time.monotonic()
-                output = await llm.chat([{"role": "user", "content": "Reply OK."}], max_tokens=16)
+                output = await llm.chat([{"role": "user", "content": MODEL_PROBE}], max_tokens=16)
                 result = {"ok": True, "model": llm.model, "response": output,
                           "latency_ms": round((time.monotonic() - started) * 1000)}
             async with services.tx.tenant_tx(task.tenant_id) as conn:
@@ -77,5 +80,6 @@ def register_handlers():
     from team_skills.library.store import scoped_handler
     return {
         "skill.evolve": scoped_handler(evolve), "skill.validate": scoped_handler(run_validation),
-        "skill.transfer": scoped_handler(transfer), "experience.sync": scoped_handler(sync),
+        "skill.experience": scoped_handler(run_manual_experience),
+        "skill.transfer": scoped_handler(transfer),
     }

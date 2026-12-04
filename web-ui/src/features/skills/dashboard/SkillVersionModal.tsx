@@ -1,4 +1,5 @@
 import { api } from "@/api/client";
+import { EntityReferences } from "@/components/EntityReferences";
 import { Empty,ErrorText,ListViewport,PaginationControls,Pill,usePagedItems } from "@/components/common";
 import { Button } from "@/components/ui/button";
 import {
@@ -69,16 +70,16 @@ export default function SkillVersionModal({
     if (!name) return;
     if (
       !window.confirm(
-        `确认将 ${name} 回滚到 v${target}？将以该版本内容发布为新版本。`
+        `确认用 ${name} v${target} 的内容创建回滚候选？`
       )
     )
       return;
     try {
-      const r = await api<{ new_version?: number }>(
+      const r = await api<{ candidate_id?: string }>(
         `/api/skills/${encodeURIComponent(name)}/rollback?target_version=${target}`,
         { method: "POST" }
       );
-      toastOk("已回滚", name + (r.new_version ? ` → 新版本 v${r.new_version}` : ""));
+      toastOk(r.candidate_id ? "已提交回滚候选，等待审核" : "内容与当前版本一致", name);
       onClose();
       onRolled();
     } catch (e: any) {
@@ -181,7 +182,7 @@ export default function SkillVersionModal({
                 ) : null}
                 {data.evolution.rationale && (
                   <p className="mb-3 whitespace-pre-wrap text-xs text-muted-foreground">
-                    {data.evolution.rationale}
+                    <EntityReferences text={data.evolution.rationale} />
                   </p>
                 )}
                 {data.evolution.skill_diff && (

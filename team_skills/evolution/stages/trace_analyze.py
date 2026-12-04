@@ -40,6 +40,13 @@ from team_skills.evolution.stages.summarize import (
 )
 from teamEvolver.evidence import MODEL_EVIDENCE_BYTES, bounded_evidence, byte_size
 from teamEvolver.llm import AsyncLLMClient
+from teamEvolver.prompts.sessions.analysis import (
+    TRACE_ANALYZE_SYSTEM as _TRACE_ANALYZE_SYSTEM,
+)
+from teamEvolver.prompts.sessions.analysis import (
+    TRACE_BATCH_RULE,
+    TRACE_RETRY_TEMPLATE,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -75,54 +82,6 @@ def normalize_problem_type(value: Any) -> str:
     """Coerce a model-supplied problem type into the controlled vocabulary."""
     text = str(value or "").strip().lower().replace("-", "_").replace(" ", "_")
     return text if text in _VALID_PROBLEM_TYPES else _FALLBACK_PROBLEM_TYPE
-
-
-_TRACE_ANALYZE_SYSTEM = """\
-你是 teamEvolver 的 Trace 级分析器。输入是一个 agent 会话。
-在本系统中一个 Trace 恰好对应一个交互轮次（turn），每个 Trace 带有唯一的 trace_id。
-无论会话整体评分高低，都必须逐个分析输入中的全部 Trace。
-MA 子 agent 线程也有独立 Trace，parent_trace_id 指向父轮次。
-必须依据该线程自己的工具、结果、实际 used_skills 与委派要求分析，不能用主 agent 的成功回复覆盖子线程缺陷。
-
-你的任务：逐个 Trace 判断它是否是问题所在，并对存在问题的 Trace 给出**问题类型**与**问题描述**。
-请基于完整轨迹（用户输入、工具调用及其结果/报错、agent 回复、评分、用户后续纠正）综合判断，
-不要只看关键词。
-
-## 判定原则
-- 只把真正暴露问题的 Trace 标为 is_badcase=true：例如工具调用报错、技能路由错误、
-  违反明确要求、被用户纠正、产出缺失或错误、暴露知识/能力缺口。
-- 正常推进、成功的中间步骤标为 is_badcase=false，problem_type 用 "other" 且 problem_description 留空。
-- 一个会话里通常只有少数几个 Trace 是真正的问题源头；正常会话也可能没有任何 BadCase，
-  不要为了标注而把每个 Trace 都标成问题。
-- 问题描述要具体：指出这一步做了什么、错在哪里、有什么证据
-  （工具名/报错内容/被纠正的内容/缺失的产出），用中文书写。
-  专有名词（工具名、命令、路径、报错）可保留英文，1-3 句。
-
-## 问题类型（problem_type，必须取以下之一）
-- skill_content_stale：使用的技能内容过时、与当前环境/接口不符导致失败。
-- skill_misselect：路由到了错误的技能，或该用某技能却没用。
-- skill_gap：缺少可用技能或知识，agent 无法完成（含诚实暴露的知识缺口）。
-- tool_error：工具调用失败、用法错误、参数错误或反复重试同一错误。
-- model_baseline：与技能/工具无关的模型自身能力问题（推理错误、遗漏要求、幻觉）。
-- spec_violation：违反了用户明确的规范/格式/约束要求。
-- user_correction：该步骤的产出被用户在后续轮次明确纠正或否定。
-- incomplete_output：产出不完整、半途而废或缺失关键部分。
-- wrong_output：产出错误、与已知事实或源工件明显矛盾。
-- other：其它或该 Trace 无问题。
-
-## 输出格式（严格输出一个 JSON 对象，不要 markdown 围栏，不要任何额外文本）
-{
-  "traces": [{
-    "trace_id": "<对应输入的 trace_id>",
-    "turn_num": <整数>,
-    "is_badcase": <true|false>,
-    "problem_type": "<上述取值之一>",
-    "problem_description": "<中文，is_badcase=false 时可为空字符串>"
-  }]
-}
-
-必须为输入中的**每一个** Trace 输出一条记录，trace_id 必须与输入完全一致，顺序与输入一致。
-"""
 
 
 def _effective_trace_analyze_system() -> str:
@@ -546,9 +505,7 @@ async def analyze_session_traces(
             ]
             messages = [
                 {"role": "system", "content": _effective_trace_analyze_system() + (
-                    "\n本次只输出 expected_trace_identities 列表中的 Trace，逐项原样复制 trace_id 与 turn_num。"
-                    "turn_num 是本次分析的全局序号，不是 parent_turn_num，也不要重新从 1 编号。"
-                    "agent_threads/evidence 中的身份仅是关联证据，不要为其中的其他身份额外输出结果。"
+                    TRACE_BATCH_RULE
                 )},
                 {"role": "user", "content": _json_dumps(payload)},
             ]
@@ -574,9 +531,7 @@ async def analyze_session_traces(
                     if attempt == 2:
                         raise
                     messages[0]["content"] += (
-                        f"\n上一回复未通过校验：{exc}。依据同一证据重新分析，"
-                        "严格逐项复制 expected_trace_identities 中的 trace_id/turn_num；"
-                        "每个身份只输出一条完整判断，不要用父线程编号替代子线程编号。"
+                        TRACE_RETRY_TEMPLATE.format(error=exc)
                     )
             model_results.extend(findings)
             for idx in range(offset, offset + len(payload["traces"])):

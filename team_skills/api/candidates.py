@@ -8,15 +8,33 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
 
+from session_ingestion.queries import SessionQueries
 from team_skills.api.common import read_json
 from team_skills.candidates.repository import CandidateRepository
 from team_skills.config import load_skills_config
 from team_skills.evolution.candidate_pipeline import enqueue_command, submit_validation
+from team_skills.evolution.experience import (
+    experience_filename,
+    experience_title,
+    legacy_experience_path,
+    normalize_experience_directory,
+    review_bundle,
+)
+from team_skills.evolution.experience_staging import published_experience_batch, stage_experience
 from team_skills.evolution.history import candidate_payload, feedback
-from team_skills.evolution.repository import EvolutionRepository
-from team_skills.experiences.repository import ExperienceRepository
+from team_skills.evolution.kernel.enums import SLUG_RE
+from team_skills.evolution.rebase import candidate_on_head, same_identity
+from team_skills.evolution.repository import EvolutionRepository, digest
 from team_skills.library import frontmatter
-from team_skills.library.repository import SkillLibraryError
+from team_skills.library.bundle import diff_skill_bundles
+from team_skills.library.publication_policy import (
+    canonical_experience_path,
+    experience_path,
+    has_experience_entry,
+    safe_experience_markdown,
+)
+from team_skills.library.repository import SkillLibraryError, SkillLibraryRepository, SkillNotFound
+from team_skills.library.store import snapshot
 from teamEvolver.admin.authorization import require_tenant_admin
 from teamEvolver.config_runtime import TenantConfigMissing
 from teamEvolver.tenants.registry import current_tenant_id
@@ -44,6 +62,28 @@ def accepted(command):
 
 def error(exc):
     return HTTPException(503 if isinstance(exc, TenantConfigMissing) else exc.status_code, str(exc))
+
+
+def _review_note(draft, occupied):
+    sources = draft["sources"]
+    markdown = draft["markdown"].strip()
+    path = draft["path"]
+    if (not experience_path(path) or not safe_experience_markdown(markdown) or not isinstance(sources, list)
+            or not sources or any(
+                not isinstance(item, dict)
+                or not isinstance(item.get("session_id"), str) or not item["session_id"]
+                or type(item.get("turn")) is not int or item["turn"] < 1
+                for item in sources
+            )):
+        return None
+    path = canonical_experience_path(path)
+    occupied = {canonical_experience_path(value) for value in occupied}
+    if legacy_experience_path(path) or path in occupied:
+        title = experience_title(markdown)
+        if not title:
+            return None
+        path = experience_filename(title, set(occupied))
+    return {"path": path, "markdown": markdown, "sources": sources}
 
 
 def create_router(services, **kwargs):
@@ -144,8 +184,8 @@ def create_router(services, **kwargs):
     async def validate(candidate_id: str, request: Request):
         body = await read_json(request)
         if (set(body) - {"mode", "candidate_revision", "validation_method"}
-                or body.get("mode", "auto") not in {"auto", "force"}):
-            raise HTTPException(400, "validation requires mode auto or force and optional candidate_revision")
+                or body.get("mode", "auto") not in ("auto", "force")):
+            raise HTTPException(400, "Publication mode must be auto or force")
         return await submit(candidate_id, request, body.get("mode", "auto"), body.get("candidate_revision"),
                             body.get("validation_method", "auto"))
 
@@ -161,10 +201,6 @@ def create_router(services, **kwargs):
                         actor=reviewer, reason="manual review",
                         decision={"status": "rejected", "mode": "manual", "accepted": False},
                     )
-                    await ExperienceRepository(tx).candidate_outcome(
-                        conn, tenant_id=current_tenant_id(), refs=item["detail"].get("pattern_refs") or [],
-                        outcome={"job_id": candidate_id, "candidate_revision": item["revision"], "status": "rejected"},
-                    )
                 return {"status": "rejected", "feedback": feedback(item, await repo.events(conn, candidate_id))}
         except SkillLibraryError as exc:
             raise error(exc) from exc
@@ -174,13 +210,17 @@ def create_router(services, **kwargs):
         reviewer = actor(request)
         body = await read_json(request)
         ids = body.get("session_ids", [])
-        if set(body) - {"session_ids", "reprocess"} or not isinstance(ids, list) or len(ids) > 200:
+        if set(body) - {"session_ids", "reprocess", "target_skill"} or not isinstance(ids, list) or len(ids) > 200:
             raise HTTPException(400, "trigger accepts at most 200 session_ids; no identity/config overrides")
         if any(not isinstance(value, str) or not value for value in ids):
             raise HTTPException(400, "session_ids must contain nonempty strings")
         reprocess = body.get("reprocess", False)
         if type(reprocess) is not bool or (reprocess and not ids):
             raise HTTPException(400, "reprocess must be boolean and requires explicit session_ids")
+        target_skill = body.get("target_skill")
+        if "target_skill" in body:
+            if not reprocess or not isinstance(target_skill, str) or not SLUG_RE.fullmatch(target_skill):
+                raise HTTPException(400, "target_skill requires reprocess and a valid Skill name")
         try:
             async with tx.tenant_tx(current_tenant_id()) as conn:
                 config = await load_skills_config(config_repo, conn)
@@ -193,10 +233,305 @@ def create_router(services, **kwargs):
                         "session_ids": ids, "reprocess": reprocess, "actor": reviewer, "config": config.config,
                         "config_revision": config.revision, "accepted_at": now.isoformat(),
                         "connection_id": cloud.selected if cloud is not None else "",
+                        **({"target_skill": target_skill} if target_skill else {}),
                     },
                 )
             return accepted(command)
         except (SkillLibraryError, TenantConfigMissing) as exc:
+            raise error(exc) from exc
+
+    @router.post("/api/skill-evolution/experience", status_code=202)
+    async def experience(request: Request):
+        reviewer = actor(request)
+        body = await read_json(request)
+        tenant = current_tenant_id()
+        commands = EvolutionRepository(tx)
+        try:
+            async with tx.tenant_tx(tenant) as conn:
+                config = await load_skills_config(config_repo, conn)
+                if set(body) == {"target_skill", "connection_id", "normalize_paths"}:
+                    name, connection = body["target_skill"], body["connection_id"]
+                    if (body["normalize_paths"] is not True or not isinstance(name, str)
+                            or not SLUG_RE.fullmatch(name) or not isinstance(connection, str)
+                            or len(connection) > 200):
+                        raise HTTPException(400, "Specify a valid target Skill and connection for path normalization")
+                    selection = {"target_skill": name, "connection_id": connection, "team_target": not connection,
+                                 "notes": [], "normalize_paths": True}
+                elif set(body) == {"draft_job_id"}:
+                    draft_id = body["draft_job_id"]
+                    if not isinstance(draft_id, str) or not draft_id.startswith("experience:") or len(draft_id) > 80:
+                        raise HTTPException(400, "Invalid experience draft ID")
+                    draft = await commands.command(conn, draft_id)
+                    if not draft or draft["kind"] != "skill.experience":
+                        raise HTTPException(404, "Experience draft not found")
+                    previous = draft["result"] or {}
+                    if not previous.get("notes") or previous.get("status") == "candidate_created":
+                        raise HTTPException(409, "This job has no unstaged experience draft")
+                    selection = {k: draft["payload"][k] for k in ("target_skill", "connection_id")}
+                    selection["team_target"] = draft["payload"].get("team_target", False)
+                    selection["notes"] = previous["notes"]
+                else:
+                    ids, name, connection = (body.get(k) for k in ("session_ids", "target_skill", "connection_id"))
+                    if (set(body) - {"session_ids", "target_skill", "connection_id"} or
+                            not isinstance(ids, list) or not 1 <= len(ids) <= 10 or
+                            any(not isinstance(s, str) or not s.strip() or len(s) > 512 for s in ids) or
+                            not isinstance(name, str) or not SLUG_RE.fullmatch(name) or
+                            (connection is not None and (not isinstance(connection, str) or len(connection) > 200))):
+                        raise HTTPException(400, "Specify 1–10 archived Session IDs and a valid target Skill")
+                    sources = []
+                    for sid in dict.fromkeys(s.strip() for s in ids):
+                        source = await SessionQueries(tx).get_session(conn, session_id=sid)
+                        if not source or not source["content_ref"] or not source["content_hash"]:
+                            raise HTTPException(404, f"Readable Session archive not found: {sid}")
+                        sources.append({k: source[k] for k in ("session_id", "content_ref", "content_hash")})
+                    selection = {
+                        "target_skill": name, "connection_id": connection or "", "sources": sources,
+                        "team_target": connection == "",
+                    }
+                command, _ = await enqueue_command(
+                    conn, services, tenant_id=tenant, command_id=command_id(request, "experience"),
+                    kind="skill.experience", request=body, payload={
+                        **selection, "actor": reviewer, "config": config.config, "config_revision": config.revision,
+                    },
+                )
+            return accepted(command)
+        except (SkillLibraryError, TenantConfigMissing) as exc:
+            raise error(exc) from exc
+
+    @router.get("/api/skill-evolution/experience")
+    async def experiences(request: Request):
+        actor(request)
+        async with tx.tenant_tx(current_tenant_id()) as conn:
+            jobs = await EvolutionRepository(tx).manual_experience_jobs(conn)
+            for job in jobs:
+                if not job["outcome"]:
+                    task = await services.tasks.get(conn, task_id=job["command_id"])
+                    job.update(task_status=task["status"] if task else "unavailable",
+                               error_code=task.get("error_code") if task else None)
+        return {"jobs": jobs}
+
+    @router.get("/api/skill-evolution/experience/drafts")
+    async def experience_drafts(limit: int = 200):
+        """Independent review queue, including notes from unfinished evolution cycles."""
+        library, candidates = SkillLibraryRepository(tx), CandidateRepository(tx)
+        async with tx.tenant_tx(current_tenant_id()) as conn:
+            drafts = await EvolutionRepository(tx).experience_drafts(
+                conn, limit=max(1, min(1000, limit)),
+            )
+            valid = [draft for draft in drafts if _review_note(draft, ())]
+            sessions = sorted({source["session_id"] for draft in valid for source in draft["sources"]})
+            logical = await SessionQueries(tx).logical_session_ids(conn, sessions) if sessions else {}
+            heads = {}
+            for head in await library.list_skills(conn):
+                heads.setdefault(head["name"], []).append(head)
+            cloud = snapshot(tx)
+            published, published_index, live, targets, items, seen = {}, {}, {}, {}, [], set()
+            for draft in valid:
+                name = draft["skill_name"]
+                markdown = draft["markdown"].strip()
+                choices = [item for item in heads.get(name, []) if not draft["connection_id"]
+                           or item.get("connection_id") == draft["connection_id"]]
+                head = choices[0] if len(choices) == 1 else None
+                connection_id = (head or {}).get("connection_id") or draft["connection_id"]
+                scope = (connection_id, name)
+                signature = (*scope, markdown)
+                if signature in seen:
+                    continue
+                seen.add(signature)
+                if scope not in published:
+                    if head and head.get("backend") == "managed-agents" and cloud:
+                        published[scope] = cloud.bundles.get((connection_id, head["skill_id"], head["version"]), {})
+                    else:
+                        published[scope] = await library.read_version_bundle(
+                            conn, name, head["version"], local=True,
+                        ) if head else {}
+                    live[scope] = {}
+                    published_index[scope] = {}
+                    if published[scope]:
+                        batch = await published_experience_batch(conn, candidates, head)
+                        published_index[scope] = batch.get("incorporated", {})
+                        item = await candidates.live_for_skill(conn, name)
+                        if item and same_identity(item, head):
+                            targets[scope] = item
+                            live[scope] = await candidates.read_bundle(conn, item["candidate_id"])
+                key = digest(markdown)
+                candidate_detail = (targets.get(scope) or {}).get("detail", {})
+                candidate_index = (candidate_detail.get("experience_batch") or {}).get("incorporated", {})
+                covered_ref = draft.get("covered")
+                covered_path, covered_digest = (
+                    covered_ref if isinstance(covered_ref, (list, tuple)) and len(covered_ref) == 2 else ("", "")
+                )
+
+                def locate(files, index):
+                    path = index.get(key)
+                    if path in files and experience_path(path):
+                        return path
+                    if (covered_path in files and experience_path(covered_path)
+                            and digest(files[covered_path].decode("utf-8", errors="replace")) == covered_digest):
+                        return covered_path
+                    return next((p for p, data in files.items()
+                                 if experience_path(p) and data.strip() == markdown.encode()), "")
+
+                published_path = locate(published[scope], published_index[scope])
+                candidate_path = locate(live[scope], candidate_index)
+                if published_path:
+                    state = "published"
+                elif not published[scope]:
+                    state = "skill_unavailable"
+                elif candidate_path:
+                    state = "candidate"
+                elif scope in targets:
+                    state = ("candidate_publishing" if targets[scope]["validate_task_id"].startswith("ma-skill:")
+                             or targets[scope]["decision"].get("status") == "accepted" else "ready_for_review")
+                elif not has_experience_entry(published[scope]):
+                    state = "first_entry_replay"
+                else:
+                    state = "ready_for_review"
+                items.append({
+                    **{key: draft[key] for key in ("draft_id", "skill_name", "path", "markdown", "sources")},
+                    "path": published_path or candidate_path or (
+                        experience_filename(experience_title(markdown), set())
+                        if legacy_experience_path(draft["path"]) and experience_title(markdown) else draft["path"]
+                    ),
+                    "connection_id": connection_id,
+                    "target_candidate_id": (targets.get(scope) or {}).get("candidate_id", ""),
+                    "source_groups": sorted({digest(["ma", *logical[sid]]) if sid in logical else
+                                             digest(["archive", connection_id, sid])
+                                             for ref in draft["sources"] if (sid := ref["session_id"])}),
+                    "title": draft["markdown"].splitlines()[0].lstrip("# ").strip(),
+                    "status": state,
+                })
+        items.sort(key=lambda item: (item["status"] == "published", item["status"] == "candidate",
+                                     item["status"] != "ready_for_review", item["skill_name"], item["title"]))
+        return {"drafts": items, "total": len(items)}
+
+    @router.post("/api/skill-evolution/experience/drafts/publish")
+    async def publish_experience_drafts(request: Request):
+        """Recover older drafts into the Skill's publication candidate."""
+        reviewer = actor(request)
+        body = await read_json(request)
+        name = str(body.get("skill_name") or "").strip()
+        ids = body.get("draft_ids")
+        expected_candidate = body.get("candidate_id", "")
+        if (not name or not isinstance(ids, list) or not 1 <= len(ids) <= 1000
+                or any(not isinstance(item, str) or len(item) != 64 for item in ids)
+                or not isinstance(expected_candidate, str) or len(expected_candidate) > 150):
+            raise HTTPException(400, "skill_name and 1–1000 draft_ids are required")
+        ids = sorted(set(ids))
+        library = SkillLibraryRepository(tx)
+        try:
+            async with tx.tenant_tx(current_tenant_id()) as conn:
+                config = await load_skills_config(config_repo, conn)
+                await library.lock_evolution_head(conn, name)
+                try:
+                    head, published = await library.read_current_bundle(conn, name)
+                except SkillNotFound as exc:
+                    raise HTTPException(404, f"Skill not found: {name}") from exc
+                connection_id = head.get("connection_id") or ""
+                drafts = await EvolutionRepository(tx).experience_drafts(conn, limit=1000)
+                by_id = {}
+                for item in drafts:
+                    if item["skill_name"] == name and item["connection_id"] in ("", connection_id):
+                        by_id.setdefault(item["draft_id"], item)
+                if any(item not in by_id for item in ids):
+                    raise HTTPException(404, "Experience draft not found for this Skill")
+                live = await repo.live_for_skill(conn, name)
+                if live and not same_identity(live, head):
+                    origin = live["detail"].get("baseline_identity") or {}
+                    if not origin.get("connection_id") or origin["connection_id"] == connection_id:
+                        raise HTTPException(409, "Candidate identity changed; refresh before merging this batch")
+                    live = None  # A same-name Skill on another connection owns that Candidate.
+                if expected_candidate and (live or {}).get("candidate_id") != expected_candidate:
+                    raise HTTPException(409, "The selected Candidate changed; refresh before submitting this batch")
+                target, base_detail = published, {}
+                published_batch = await published_experience_batch(conn, repo, head)
+                indexed = dict(published_batch.get("incorporated", {}))
+                if live:
+                    if (live["validate_task_id"].startswith("ma-skill:")
+                            or live["decision"].get("status") == "accepted"):
+                        raise HTTPException(409, "The Candidate has already started publishing; retry after readback")
+                    target, base_detail = await candidate_on_head(conn, tx, item=live, head=head, latest=published)
+                    if has_experience_entry(published) and not has_experience_entry(target):
+                        raise HTTPException(
+                            409, "The Candidate removes the experience entry; resolve this conflict first",
+                        )
+                    indexed.update((live["detail"].get("experience_batch") or {}).get("incorporated", {}))
+                notes, occupied = [], set(target) | set(published)
+                renamed = {}
+                seen_bodies = {data.strip() for files in (published, target)
+                               for path, data in files.items() if experience_path(path)}
+                for item in ids:
+                    note_body = by_id[item]["markdown"].strip().encode()
+                    if indexed.get(digest(note_body.decode())) in target:
+                        continue
+                    if note_body in seen_bodies:
+                        if live:
+                            for old_path in sorted(target.keys() - published.keys()):
+                                if not legacy_experience_path(old_path) or target[old_path].strip() != note_body:
+                                    continue
+                                if any(old_path.rsplit("/", 1)[-1].encode() in data
+                                       for path, data in target.items() if path != old_path):
+                                    raise HTTPException(
+                                        409, f"Candidate references {old_path}; resolve before renaming",
+                                    )
+                                note = _review_note({**by_id[item], "path": old_path}, occupied)
+                                if not note:
+                                    raise HTTPException(422, "Experience draft did not pass review checks")
+                                new_path = note["path"]
+                                target[new_path] = target.pop(old_path)
+                                occupied.add(new_path)
+                                renamed[old_path] = new_path
+                        continue
+                    note = _review_note(by_id[item], occupied)
+                    if not note:
+                        raise HTTPException(422, "Experience draft did not pass review checks")
+                    notes.append(note)
+                    occupied.add(note["path"])
+                    seen_bodies.add(note_body)
+                if not notes and not renamed:
+                    if live:
+                        return {"status": "candidate_unchanged", "accepted": False,
+                                "candidate_id": live["candidate_id"], "candidate_revision": live["revision"]}
+                    return {"status": "unchanged", "accepted": False, "version": head["version"]}
+                if notes:
+                    bundle, status = review_bundle(target, notes, max_file_bytes=config.bundle_limits.max_file_bytes,
+                                                   add_entry=True)
+                else:
+                    try:
+                        bundle, status = normalize_experience_directory(target), "renamed"
+                    except ValueError as exc:
+                        raise HTTPException(409, str(exc)) from exc
+                if bundle is None:
+                    raise HTTPException(409, status)
+                sources = [{"path": n["path"], "sources": n["sources"]} for n in notes]
+                if live:
+                    prior = live["detail"].get("experience_batch") or {}
+                    merged = await repo.rebase(
+                        conn, tenant_id=current_tenant_id(), item=live, bundle=bundle, limits=config.bundle_limits,
+                        base_version=head["version"], actor=reviewer,
+                        detail={
+                            **base_detail, "bundle_diff": diff_skill_bundles(published, bundle),
+                            "static_validation": {}, "replay_preparation": {},
+                            "experience_batch": {
+                                "draft_ids": sorted(set(prior.get("draft_ids") or []) | set(ids)),
+                                "sources": [
+                                    {**ref, "path": canonical_experience_path(renamed.get(ref["path"], ref["path"]))}
+                                    for ref in prior.get("sources") or []
+                                ] + sources,
+                            },
+                        },
+                    )
+                    return {"status": "merged_into_candidate", "accepted": False,
+                            "candidate_id": merged["candidate_id"], "candidate_revision": merged["revision"]}
+                staged, stage_status = await stage_experience(
+                    conn, tx, tenant_id=current_tenant_id(), head=head, published=published, notes=notes,
+                    limits=config.bundle_limits, actor=reviewer,
+                )
+                if not staged or stage_status != "candidate_created":
+                    raise HTTPException(409, stage_status)
+                return {"status": stage_status, "accepted": False,
+                        "candidate_id": staged["candidate_id"], "candidate_revision": staged["revision"]}
+        except SkillLibraryError as exc:
             raise error(exc) from exc
 
     @router.get("/history")
@@ -206,7 +541,9 @@ def create_router(services, **kwargs):
         return {"reachable": True, "cycles": rows}
 
     @router.get("/api/skill-evolution/jobs/{job_id}/result")
-    async def result(job_id: str):
+    async def result(job_id: str, request: Request):
+        if job_id.startswith("experience:"):
+            actor(request)
         async with tx.tenant_tx(current_tenant_id()) as conn:
             command = await EvolutionRepository(tx).command(conn, job_id)
         if command is None:

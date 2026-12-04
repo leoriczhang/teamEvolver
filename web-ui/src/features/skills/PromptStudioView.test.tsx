@@ -145,6 +145,7 @@ it("loads the skill pipeline and prompts for editing", async () => {
         default_prompt: "DEFAULT JUDGE PROMPT",
         effective_prompt: "CURRENT JUDGE PROMPT",
         expanded_prompt: "CURRENT JUDGE PROMPT",
+        entity_reference_addendum: "直接使用 <skill>SkillName</skill> 或 <session>SessionID</session>。",
       };
     }
     throw new Error(`unexpected request: ${path}`);
@@ -161,6 +162,10 @@ it("loads the skill pipeline and prompts for editing", async () => {
   fireEvent.click(stageNode);
 
   expect(await screen.findByDisplayValue("CURRENT JUDGE PROMPT")).toBeVisible();
+  expect(screen.getByRole("region", { name: "实体引用规则" })).toHaveTextContent(
+    "直接使用 <skill>SkillName</skill> 或 <session>SessionID</session>。",
+  );
+  expect(screen.queryByRole("heading", { name: "Prompt 状态机" })).not.toBeInTheDocument();
   expect(screen.queryByText("链路加载中…")).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "立即进化" }));
   await waitFor(() => expect(api).toHaveBeenCalledWith(

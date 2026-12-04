@@ -64,6 +64,19 @@ class SkillTransferService:
             if item.name in existing and conflict == "skip":
                 result["skipped"].append({"name": item.name, "reason": "exists"})
                 continue
+            if item.name in existing:
+                from team_skills.evolution.manual_candidate import stage_edit
+
+                head, baseline = await self.library.read_current_bundle(conn, item.name)
+                staged = await stage_edit(
+                    conn, self.tx, tenant_id=tenant_id, name=item.name, head=head, baseline=baseline,
+                    bundle=item.files, limits=limits, actor=payload["actor"],
+                )
+                result["imported"].append({
+                    "name": item.name, **staged, "files": sorted(item.files),
+                    "tree_sha256": bundle_tree_sha256(item.files), "origin": item.origin,
+                })
+                continue
             commit = await self.library.commit_bundle(
                 conn, tenant_id=tenant_id, name=item.name, bundle=item.files,
                 mutation_id=f"{command_id}:{item.name}", limits=limits, actor=payload["actor"],

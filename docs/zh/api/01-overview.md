@@ -120,7 +120,6 @@
 | [候选与进化](./10-validation.md) | Skill Candidate、进化触发、Prompt 与进化设置 |
 | [团队 Memory](./11-team-memory-aggregation.md) | Memory 运行、维护、变更与 Memory Replay |
 | [服务日志状态](./15-logging-status.md) | `/api/logging/status` |
-| [成功经验](./16-experience-sync.md) | 经验、Pattern 与经验同步 |
 | [Skill 导入导出](./18-skill-transfer.md) | ZIP、市场、Git |
 | [控制台身份与租户权限](./20-console-rbac.md) | 登录、用户、租户、成员、平台设置 |
 | [知识库挖掘](./22-knowledge-mining.md) | `/api/knowledge-mining/*` |

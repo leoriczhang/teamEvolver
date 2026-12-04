@@ -105,6 +105,7 @@ export interface Candidate {
   user_modified?: boolean;
   review_status?: string;
   publication_pending?: boolean;
+  operation_error?: { job_id: string; status: string; code: string; phase: "publish" | "evaluate" };
   replay_progress?: { total: number; completed: number; succeeded: number; failed: number };
   feedback?: CandidateFeedback;
   rationale?: string;
@@ -148,8 +149,11 @@ export interface Candidate {
   candidate_skill_md?: string;
   skill_diff?: string;
   bundle_diff?: BundleDiff;
+  changed_paths?: string[];
   static_validation?: StaticValidation;
   recommended_publish?: boolean;
+  latest_base_version?: number;
+  baseline_fusion?: { previous_version: number; version: number; previous_revision: number };
   evaluation_error?: string | null;
   test_dataset_count?: number;
   test_dataset_ids?: string[];
@@ -406,6 +410,7 @@ export interface SkillListItem {
   category?: string;
   description?: string;
   file_count?: number;
+  files?: Array<string | { path: string }>;
   updated_at?: string;
 }
 
@@ -416,6 +421,8 @@ export interface SkillListResp {
 }
 
 export interface SkillDetail {
+  skill_backend?: string;
+  skill_id?: string | null;
   version?: number;
   tree_sha256?: string;
   connection_id?: string;
@@ -492,6 +499,7 @@ export interface PromptDetail extends PromptSummary {
   default_prompt: string;
   effective_prompt: string;
   expanded_prompt?: string;
+  entity_reference_addendum?: string;
   shared_blocks?: Record<string, string>;
   default_temperature?: number;
   default_max_tokens?: number;

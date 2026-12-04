@@ -128,14 +128,14 @@ return (
               onChange={(event) => setMaxInteractions(Number(event.target.value) || 1)}
             />
           </Field>
-          <Field label="分支超时（秒）">
+          <Field label="分支总时限（秒，0 为不限）">
             <Input
               className="w-32"
               type="number"
-              min={10}
-              max={3600}
+              min={0}
+              step={30}
               value={timeoutSeconds}
-              onChange={(event) => setTimeoutSeconds(Number(event.target.value) || 600)}
+              onChange={(event) => setTimeoutSeconds(Number(event.target.value))}
             />
           </Field>
           <Button
@@ -193,9 +193,9 @@ return (
                   size="sm"
                   disabled={!isAdmin || !dirty || savingSkill}
                   onClick={saveSkill}
-                  title={isAdmin ? "保存到正式技能库并立即生效" : "仅管理员可保存正式 Skill"}
+                  title={isAdmin ? "提交候选审核，正式版本不变" : "仅管理员可提交 Skill 候选"}
                 >
-                  <Save className="size-3.5" /> {savingSkill ? "保存中…" : "保存到技能库"}
+                  <Save className="size-3.5" /> {savingSkill ? "提交中…" : "提交候选"}
                 </Button>
               </div>
             )

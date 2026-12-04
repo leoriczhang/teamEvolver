@@ -1,4 +1,5 @@
 import { api } from "@/api/client";
+import { EntityReferences } from "@/components/EntityReferences";
 import {
 Empty,
 ListViewport,
@@ -15,6 +16,7 @@ import { runSkillCommand } from "@/features/skills/api/skillJobs";
 import { candidateBaseline } from "@/features/skills/provenance";
 import CandidateFeedbackControls from "@/features/skills/dashboard/CandidateFeedback";
 import CandidateModal from "@/features/skills/dashboard/CandidateModal";
+import { candidateExperiencePaths } from "@/features/skills/experiencePaths";
 import { toastErr,toastOk } from "@/lib/toast";
 import { useCallback,useEffect,useRef,useState,type ReactNode } from "react";
 
@@ -210,11 +212,7 @@ export default function CandidateReviewView({ active, canManage = false }: { act
   }, [active, refresh]);
 
   async function validate(jobId: string, mode: "auto" | "force", revision?: number) {
-    const msg =
-      mode === "force"
-        ? "确认强制采纳并发布该候选技能？将跳过重新评估和执行验证，保留原结论；仍检查内容与基线版本。"
-        : "确认按当前验证结论发布候选技能？";
-    if (!window.confirm(msg)) return;
+    if (!window.confirm("确认按当前审核结论发布该候选？")) return;
     try {
       const r = await runSkillCommand<{
         status?: string; version?: number; accepted?: boolean; reason?: string;
@@ -345,6 +343,7 @@ export default function CandidateReviewView({ active, canManage = false }: { act
                     <tr key={c.job_id}>
                       <td className="link border-b border-line px-4 py-2.5 align-top" onClick={() => openCandidate(c.job_id)}>
                         <div className="font-semibold">{candidateName(c)}</div>
+                        {candidateExperiencePaths(c).length > 0 && <Pill tone="blue">经验 Markdown</Pill>}
                         <div className="mt-1 text-xs text-muted-foreground">{candidateBaseline(c)}</div>
                         {(c.bundle_diff?.changed_count || 0) > 0 && (
                           <div className="mt-1">
@@ -352,13 +351,16 @@ export default function CandidateReviewView({ active, canManage = false }: { act
                           </div>
                         )}
                         <div className="mt-1 max-w-[320px] truncate text-xs text-muted-foreground" title={c.rationale || c.job_id}>
-                          {c.rationale || c.job_id}
+                          <EntityReferences text={c.rationale || c.job_id} connectionId={c.baseline?.connection_id} />
                         </div>
                       </td>
                       <Td><Pill tone="blue">{c.proposed_action || "-"}</Pill></Td>
                       <Td>
                         <div className="flex flex-col items-start gap-1">
                           {candidateStatusBadge(c)}
+                          {c.operation_error && <Pill tone="red">
+                            {c.operation_error.phase === "publish" ? "发布失败" : "评估任务失败"}
+                          </Pill>}
                           {decidedAt && <span className="text-[11px] text-muted-foreground">{decidedAt}</span>}
                           {decisionReason && (
                             <span className="max-w-[220px] truncate text-[11px] text-muted-foreground" title={decisionReason}>

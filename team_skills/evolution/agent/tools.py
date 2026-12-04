@@ -16,14 +16,35 @@ from typing import Any, Callable, Optional
 
 from team_skills.evolution.kernel.enums import SLUG_RE
 from team_skills.evolution.kernel.skill_edits import apply_skill_edits, format_edit_failures
+from teamEvolver.prompts.skills.agent import (
+    CREATE_FINAL_SCHEMA,
+    EVOLVE_FINAL_SCHEMA,
+    FINAL_PROTOCOL,
+    MERGE_FINAL_PROTOCOL,
+    PENDING_CANDIDATE_PROTOCOL,
+    PROTOCOL_INTRO,
+    READ_CANDIDATE_DOC,
+    TOOL_SECTION_HEADING,
+)
+from teamEvolver.prompts.skills.agent import (
+    EVIDENCE_SCHEMA as _EVIDENCE_SCHEMA,
+)
+from teamEvolver.prompts.skills.agent import (
+    PLAN_SCHEMA as _PLAN_SCHEMA,
+)
+from teamEvolver.prompts.skills.agent import (
+    TOOL_DOCS as _TOOL_DOCS,
+)
 
 # Per-part read caps (chars). Effect first, but bounded so one runaway
 # observation cannot blow the context window.
 _READ_CAPS = {
     "summary": 12000,
+    "user_turns": 16000,
     "trajectory": 30000,
     "tail": 4000,
     "full": 36000,
+    "source_contract": 10000,
 }
 _SEARCH_MAX_MATCHES = 20
 _LIBRARY_SKILL_CAP = 20000
@@ -44,6 +65,7 @@ class ToolContext:
     read_candidate_ids: list[str] = field(default_factory=list)
     relevant_candidate_ids: list[str] = field(default_factory=list)
     bundle_contract: dict[str, Any] = field(default_factory=dict)
+    compact_source_contracts: bool = False
 
     original_content: str = ""
     staged_content: str = ""
@@ -51,6 +73,8 @@ class ToolContext:
     applied_edits: int = 0
     propose_attempts: int = 0
     read_session_ids: list[str] = field(default_factory=list)
+    read_outcome_ids: set[str] = field(default_factory=set)
+    read_bundle_paths: set[str] = field(default_factory=set)
 
     def __post_init__(self) -> None:
         self.sessions = list(self.sessions or [])
@@ -84,7 +108,7 @@ async def _tool_read_session(ctx: ToolContext, args: dict) -> dict:
     session_id = str(args.get("session_id") or "").strip()
     part = str(args.get("part") or "full").strip().lower()
     if part not in _READ_CAPS:
-        return {"ok": False, "error": "part 必须是 summary|trajectory|tail|full 之一"}
+        return {"ok": False, "error": f"part 必须是 {'|'.join(_READ_CAPS)} 之一"}
     session = ctx.sessions_by_id.get(session_id)
     if session is None:
         return {
@@ -94,12 +118,42 @@ async def _tool_read_session(ctx: ToolContext, args: dict) -> dict:
         }
     if session_id not in ctx.read_session_ids:
         ctx.read_session_ids.append(session_id)
-    from team_skills.evolution.source_context import source_contract
+    from team_skills.evolution.source_context import contract_index, source_contract
     contract = source_contract(session)
+    if part == "source_contract":
+        index = contract_index(contract)
+        agent_id = str(args.get("agent_id") or (contract.get("entry_agent_id") or "")).strip()
+        agents = contract.get("agents") or []
+        agent = next((a for a in agents if str(a.get("id")) == agent_id), None)
+        if not agent and not agent_id and len(agents) == 1:
+            agent = agents[0]
+        if not agent:
+            return {"ok": True, "session_id": session_id, "part": part, "source_contract": index,
+                    "content": "", "note": "Select an agent_id from the source contract index"}
+        offset = args.get("offset", 0)
+        if type(offset) is not int or offset < 0:
+            return {"ok": False, "error": "offset must be a nonnegative integer"}
+        system = agent.get("system") or ""
+        end = offset + _READ_CAPS[part]
+        return {"ok": True, "session_id": session_id, "part": part, "agent_id": agent.get("id"),
+                "content": system[offset:end], "next_offset": end if end < len(system) else None,
+                "source_contract": index}
+    if ctx.compact_source_contracts:
+        contract = contract_index(contract)
     summary = str(session.get("_summary") or "")
     trajectory = str(session.get("_trajectory") or "")
+    turn_text_clipped = False
     if part == "summary":
         text = summary
+    elif part == "user_turns":
+        lines = []
+        for index, turn in enumerate(session.get("turns") or [], 1):
+            prompt = str(turn.get("prompt_text") or "").strip()
+            if prompt:
+                turn_text_clipped |= len(prompt) > 1500
+                lines.append(f"Turn {turn.get('turn_num') or index}: {prompt[:1500]}"
+                             + ("…(本轮截断)" if len(prompt) > 1500 else ""))
+        text = "\n\n".join(lines)
     elif part == "trajectory":
         text = trajectory
     elif part == "tail":
@@ -107,8 +161,12 @@ async def _tool_read_session(ctx: ToolContext, args: dict) -> dict:
     else:
         text = f"{summary}\n\n---\n\n{trajectory}" if (summary or trajectory) else ""
     cap = _READ_CAPS[part]
-    truncated = len(text) > cap
-    if truncated:
+    if part == "user_turns" and len(text) > cap:
+        half = (cap - 32) // 2
+        text = text[:half] + "\n…(中间用户轮次截断)…\n" + text[-half:]
+        turn_text_clipped = True
+    truncated = turn_text_clipped or len(text) > cap
+    if len(text) > cap:
         text = text[:cap] + "\n…(截断；可用 part=tail 或 part=summary 读取其余部分)"
     if not text.strip():
         return {
@@ -116,9 +174,11 @@ async def _tool_read_session(ctx: ToolContext, args: dict) -> dict:
             "session_id": session_id,
             "part": part,
             "content": "",
-            "note": "该会话没有可用的 summary/trajectory 数据",
+            "note": "该会话没有所请求的证据",
             "source_contract": contract,
         }
+    if part in {"full", "trajectory", "tail"} and trajectory.strip():
+        ctx.read_outcome_ids.add(session_id)
     return {
         "ok": True,
         "session_id": session_id,
@@ -194,6 +254,7 @@ async def _tool_read_bundle_file(ctx: ToolContext, args: dict) -> dict:
             "error": f"该路径不可编辑或不存在：{path}",
             "available": sorted(ctx.editable_files),
         }
+    ctx.read_bundle_paths.add(path)
     return {"ok": True, "path": path, "content": ctx.editable_files[path]}
 
 
@@ -405,193 +466,26 @@ class ToolRegistry:
 # Code-owned protocol appendix                                        #
 # ------------------------------------------------------------------ #
 
-_PLAN_SCHEMA = """\
-{"type": "plan", "action_candidate": "improve_skill|optimize_description|create_skill|merge_skill|skip", \
-"evidence_classification": {"team_skill": [{"claim": "...", "supporting_session_ids": ["..."], \
-"causal_link": "..."}], "user_memory": [], "task_requirement": [], "agent_runtime": [], \
-"insufficient_evidence": []}, "plan": ["步骤 1", "步骤 2"], "sessions_to_read": ["会话 id"], \
-"rationale": "..."}"""
-
-_EVIDENCE_SCHEMA = """\
-"evidence_classification": {"team_skill": [{"claim": "...", "supporting_session_ids": ["..."], \
-"causal_link": "..."}], "user_memory": [], "task_requirement": [], "agent_runtime": [], \
-"insufficient_evidence": []}"""
-
-_TOOL_DOCS: dict[str, str] = {
-    "read_session": (
-        '- {"tool": "read_session", "args": {"session_id": "s1", "part": "full"}}\n'
-        "  按需读取单个会话。part：summary（LLM 分析）/ trajectory（程序化轨迹）/"
-        " tail（轨迹末尾 4000 字符）/ full（默认，summary+trajectory）。各部分有截断上限。"
-    ),
-    "search_sessions": (
-        '- {"tool": "search_sessions", "args": {"query": "关键词或正则"}}\n'
-        "  跨所有会话的 summary+trajectory 检索，返回命中会话 id 与片段（不返回全文）。"
-    ),
-    "read_skill": (
-        '- {"tool": "read_skill", "args": {}}\n'
-        "  读取当前（含已暂存编辑的）skill 正文——byte-exact。propose_edits 的"
-        " old_string/anchor 必须从这份正文逐字节复制。同时列出可编辑 bundle 文件。"
-    ),
-    "read_bundle_file": (
-        '- {"tool": "read_bundle_file", "args": {"path": "scripts/run.py"}}\n'
-        "  读取一个可编辑 bundle 文件的全文（file_changes 的 upsert 需要完整替换内容）。"
-    ),
-    "read_library_skill": (
-        '- {"tool": "read_library_skill", "args": {"name": "existing-skill"}}\n'
-        "  读取技能库中一个既有 skill 的内容，用于差异化定位新 skill。"
-    ),
-    "propose_edits": (
-        '- {"tool": "propose_edits", "args": {"edits": [...]}}\n'
-        "  把一组有序编辑机械应用到当前 staged 正文。每条编辑：\n"
-        '  {"operation": "replace", "old_string": "<从 read_skill 的 content 逐字节复制的唯一片段>", '
-        '"new_string": "<替换后的内容；空字符串表示删除>"}\n'
-        '  {"operation": "insert_after", "anchor": "<当前正文中恰好出现一次的锚点>", '
-        '"new_string": "<紧随锚点之后插入的内容>"}\n'
-        "  整批全部成功才生效并暂存；任何一条失败则整批不生效，观测会给出失败明细，"
-        "修正后重新提交整批。锚点凭记忆重写是最常见的失败原因——先 read_skill。"
-    ),
-    "check_generalization": (
-        '- {"tool": "check_generalization", "args": {}}\n'
-        "  对当前（staged）正文做确定性嫌疑扫描（绝对路径/日期/长数字 ID/UUID），"
-        "返回嫌疑清单与所在章节，由你判定保留还是参数化。"
-    ),
-    "check_name": (
-        '- {"tool": "check_name", "args": {"name": "new-skill-slug"}}\n'
-        "  校验新 skill 名称：slug 合法性 + 与技能库既有名称不冲突。"
-    ),
-}
-
 
 def build_protocol_appendix(stage: str, *, max_tool_calls_per_round: int = 8) -> str:
     """The loop protocol + tool contracts + final schema (code-owned)."""
     tool_names = _STAGE_TOOLS.get(stage, [])
-    sections: list[str] = [
-        "## 工作协议（代码所有，覆盖任何与之冲突的说明）",
-        "",
-        "你在一个受限的多轮循环中工作。每一轮输出一个 JSON 对象（不要 markdown 围栏，"
-        "不要多余文本），只能是以下三种之一：",
-        "",
-        "1. **plan**（第 1 轮必须先输出）：",
-        "```json",
-        _PLAN_SCHEMA,
-        "```",
-        "2. **tool_calls**（第 2 轮起，可批量）：",
-        '```json\n{"type": "tool_calls", "calls": [{"tool": "...", "args": {...}}]}\n```',
-        f"每轮最多 {max_tool_calls_per_round} 次调用；执行后你会收到观测（Observations）。",
-        "3. **final**（终稿，随时可提交；轮数耗尽前必须提交）：",
-        '```json\n{"type": "final", "decision": {<决策对象，见下>}}\n```',
-    ]
+    sections = [PROTOCOL_INTRO.format(plan_schema=_PLAN_SCHEMA, max_tool_calls_per_round=max_tool_calls_per_round)]
 
     if tool_names:
-        sections.extend(["", "### 可用工具", ""])
+        sections.extend(["", TOOL_SECTION_HEADING, ""])
         for name in tool_names:
             sections.append(
-                '`read_candidate({"candidate_id":"..."})`: read a frozen unpublished Candidate and file manifest.'
+                READ_CANDIDATE_DOC
                 if name == "read_candidate" else _TOOL_DOCS[name]
             )
             sections.append("")
 
     if stage == "merge":
-        sections.extend(
-            [
-                "### final 决策对象（merge）",
-                "",
-                "```json",
-                '{"type": "final", "skill": {"name": "<名称不变>", '
-                '"description": "<合并后的触发描述>", "content": "<仅合并后的 Markdown 正文，'
-                '不是带 frontmatter 的完整 SKILL.md>"}}',
-                "```",
-                "可选字段：skill 内的 metadata / extra_frontmatter。",
-                "",
-                "提交前对照任务卡中的合并原则逐项自检，然后一次性输出 final。",
-            ]
-        )
+        sections.append(MERGE_FINAL_PROTOCOL)
         return "\n".join(sections)
 
-    sections.append(
-        'Existing unpublished Candidates are valid targets even without a published Skill. '
-        'Read them before choosing. To revise one use action="improve_skill", target_candidate_id, '
-        'and skill with its unchanged name and complete updated content. To consolidate duplicates use '
-        'action="merge_skill", target_candidate_id, source_candidate_ids (nonempty, excluding target), '
-        'rationale and evidence_classification. No skill body is needed for merge_skill: '
-        'the host runs the dedicated Merge stage over the selected full Bundles and original contracts. '
-        'Never combine unrelated Agent scopes or retire a different published Skill. '
-        'A new create_skill with pending candidates requires candidate_distinction explaining '
-        'why their capabilities cannot absorb the new evidence; merely changing the name is not a distinction. '
-        'Read every candidate in the same source Agent scope before creating a new capability. '
-        'A read failure is not permission to create an alias: correct the exact candidate_id or skip.'
-    )
-
-    if stage == "evolve_skill":
-        final_schema = """\
-{"type": "final", "decision": {
-  "action": "improve_skill",
-  "skill": {
-    "name": "<保持原名>",
-    "description": "<仅当需要修改时给出；省略则沿用当前值>",
-    "content": "<完整更新后的正文——仅当不走 propose_edits 暂存路线时才提供；已暂存时必须省略>",
-    "category": "<仅当需要修改时给出；省略则沿用当前值>",
-    "file_changes": [
-      {"path": "scripts/run.py", "operation": "upsert", "content": "<完整 UTF-8 文件>", "reason": "..."},
-      {"path": "scripts/old.sh", "operation": "delete", "reason": "..."}
-    ]
-  },
-  "rationale": "<综合证据说明理由>",
-  EVIDENCE
-}}
-
-或 optimize_description：
-{"type": "final", "decision": {"action": "optimize_description", "skill": {"name": "<保持原名>", \
-"description": "<重写后的 description，包含使用场景与 NOT-for 条件>"}, "rationale": "...", EVIDENCE}}
-
-或 create_skill：
-{"type": "final", "decision": {"action": "create_skill", "skill": {"name": "<新的小写连字符 slug>", \
-"description": "<2-4 句，包含触发场景与 NOT-for 条件>", "content": "<Markdown 格式的 Skill 正文>", \
-"file_changes": [{"path": "scripts/run.py", "operation": "upsert", "content": "<完整 UTF-8 文件>", "reason": "..."}]}, \
-"rationale": "<为什么需要新建，以及为什么当前 Skill 不应吸纳这些内容>", EVIDENCE}}
-
-或 skip：
-{"type": "final", "decision": {"action": "skip", "rationale": "<为什么跳过>", EVIDENCE}}""".replace(
-            "EVIDENCE", _EVIDENCE_SCHEMA
-        )
-    else:  # create_skill
-        final_schema = """\
-{"type": "final", "decision": {
-  "action": "create_skill",
-  "skill": {
-    "name": "<小写连字符 slug，用 check_name 校验>",
-    "description": "<2-4 句，包含触发场景与 NOT-for 条件>",
-    "content": "<Markdown 格式的 Skill 正文>",
-    "file_changes": [
-      {"path": "scripts/run.py", "operation": "upsert", "content": "<完整 UTF-8 文件>", "reason": "..."}
-    ]
-  },
-  "rationale": "<为什么要创建这个 Skill>",
-  EVIDENCE
-}}
-
-或 skip：
-{"type": "final", "decision": {"action": "skip", "rationale": "<为什么跳过>", EVIDENCE}}""".replace(
-            "EVIDENCE", _EVIDENCE_SCHEMA
-        )
-
-    sections.extend(
-        [
-            "### final 决策对象",
-            "",
-            "```json",
-            final_schema,
-            "```",
-            "",
-            "### 循环规则",
-            "",
-            "- 除 final 外不要输出决策对象；所有 JSON 都不要 markdown 围栏。",
-            "- plan 的 action_candidate=skip 会立即终局（不再调用工具）。",
-            "- plan 声称非 skip 但 team_skill 证据为空时会被要求修正一次；仍为空则终局 skip。",
-            "- 工具观测中的失败会告诉你原因，修正后重试；编辑锚点失败时先 read_skill 再重提。",
-            "- improve_skill 走 propose_edits 暂存路线时，final 的 skill 中省略 content。",
-            "- 轮数耗尽前一轮会收到必须提交的提醒；到顶未提交时系统用当前 staged 状态"
-            "做 best-effort 收尾（可能降级为 skip）。",
-        ]
-    )
+    sections.append(PENDING_CANDIDATE_PROTOCOL)
+    schema = EVOLVE_FINAL_SCHEMA if stage == "evolve_skill" else CREATE_FINAL_SCHEMA
+    sections.append(FINAL_PROTOCOL.format(final_schema=schema.replace("EVIDENCE", _EVIDENCE_SCHEMA)))
     return "\n".join(sections)

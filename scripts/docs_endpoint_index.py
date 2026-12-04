@@ -31,8 +31,8 @@ MODULES = {
     "teamEvolver/context": ("Agent Context", "Agent Context", "api/04-context-workspace.md"),
     "session_ingestion": ("Session 接入与数据源", "Session ingestion and datasource", "api/03-session-ingest.md"),
     "team_skills": (
-        "Skill、候选、经验、导入导出与工作台",
-        "Skills, candidates, experiences, transfer and workbench",
+        "Skill、候选、导入导出与工作台",
+        "Skills, candidates, transfer and workbench",
         "api/09-skills-admin.md",
     ),
     "team_replay": (

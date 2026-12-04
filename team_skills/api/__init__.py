@@ -26,7 +26,7 @@ from ..library import frontmatter
 from ..library.bundle import bundle_tree_sha256, normalize_bundle_rel_path
 from ..library.editor import validate_skill_name
 from ..library.provenance import version_provenance
-from ..library.repository import SkillLibraryError, SkillLibraryRepository, SkillNotFound
+from ..library.repository import SkillLibraryError, SkillLibraryRepository, SkillNotFound, SkillVersionConflict
 
 _MAX_JSON_BODY_BYTES = 96 * 1024 * 1024
 
@@ -53,10 +53,9 @@ def create_router(services=None, **kwargs) -> APIRouter:
     _register_library_writes(router, ctx)
     _register_agent_pull(router, ctx)
     from .candidates import create_router as candidate_router
-    from .experiences import create_router as experience_router
+    from .daily_report import create_router as daily_report_router
 
     router.include_router(candidate_router(services))
-    router.include_router(experience_router(services))
     from .workbench import create_router as workbench_router
 
     router.include_router(workbench_router(services))
@@ -64,6 +63,8 @@ def create_router(services=None, **kwargs) -> APIRouter:
     router.include_router(prompts_router(services))
     from .store_scope import install
     install(router, services)
+    # The report reads persisted history only; it must work during MA outages.
+    router.include_router(daily_report_router(services))
     return router
 
 
@@ -331,6 +332,7 @@ def _register_library_reads(router: APIRouter, ctx: _SkillsContext) -> None:
 
 
 def _register_library_writes(router: APIRouter, ctx: _SkillsContext) -> None:
+    from team_skills.evolution.manual_candidate import stage_edit
     from team_skills.evolution.reset import retire_manual_commit
 
     @router.post("/api/skills")
@@ -350,12 +352,16 @@ def _register_library_writes(router: APIRouter, ctx: _SkillsContext) -> None:
             async with ctx.tx.tenant_tx(tenant_id) as conn:
                 limits = await ctx.limits(conn)
                 try:
-                    _head, bundle = await ctx.library.read_current_bundle(conn, name)
+                    head, baseline = await ctx.library.read_current_bundle(conn, name)
                 except SkillNotFound:
-                    bundle = {}
-                created = not bundle
-                bundle = dict(bundle)
-                bundle["SKILL.md"] = _render_skill_md(name, body, bundle.get("SKILL.md"))
+                    head, baseline = None, {}
+                bundle = {**baseline, "SKILL.md": _render_skill_md(name, body, baseline.get("SKILL.md"))}
+                if head:
+                    if base_version is not None and int(base_version) != head["version"]:
+                        raise SkillVersionConflict("Published Skill changed; reload before saving")
+                    staged = await stage_edit(conn, ctx.tx, tenant_id=tenant_id, name=name, head=head,
+                                              baseline=baseline, bundle=bundle, limits=limits, actor=_actor(request))
+                    return {**staged, "name": name, "files": sorted(bundle), "created": False}
                 commit = await ctx.library.commit_bundle(
                     conn, tenant_id=tenant_id, name=name, bundle=bundle, mutation_id=mutation_id,
                     limits=limits, actor=_actor(request), source="console",
@@ -365,7 +371,7 @@ def _register_library_writes(router: APIRouter, ctx: _SkillsContext) -> None:
         except SkillLibraryError as exc:
             raise _http_error(exc) from exc
         cache = ctx.refresh_cache(tenant_id, name, bundle)
-        return {**_commit_response(commit, cache, files=sorted(bundle)), "created": created}
+        return {**_commit_response(commit, cache, files=sorted(bundle)), "created": True}
 
     @router.post("/api/skills/{name}/files")
     async def add_files(name: str, request: Request):  # noqa: ANN202
@@ -387,22 +393,17 @@ def _register_library_writes(router: APIRouter, ctx: _SkillsContext) -> None:
             if rel_path == "SKILL.md":
                 raise HTTPException(status_code=400, detail="Use the editor to change SKILL.md, not file upload")
             incoming[rel_path] = _decode_b64(item.get("content_b64"), field=rel_path)
-        mutation_id = _mutation_id(request, "console-files")
         tenant_id = current_tenant_id()
         try:
             async with ctx.tx.tenant_tx(tenant_id) as conn:
                 limits = await ctx.limits(conn)
-                _head, bundle = await ctx.library.read_current_bundle(conn, name)
-                bundle = {**bundle, **incoming}
-                commit = await ctx.library.commit_bundle(
-                    conn, tenant_id=tenant_id, name=name, bundle=bundle, mutation_id=mutation_id,
-                    limits=limits, actor=_actor(request), source="console",
-                )
-                await retire_manual_commit(conn, ctx.tx, commit, tenant_id=tenant_id, actor=_actor(request))
+                head, baseline = await ctx.library.read_current_bundle(conn, name)
+                bundle = {**baseline, **incoming}
+                staged = await stage_edit(conn, ctx.tx, tenant_id=tenant_id, name=name, head=head,
+                                          baseline=baseline, bundle=bundle, limits=limits, actor=_actor(request))
         except SkillLibraryError as exc:
             raise _http_error(exc) from exc
-        cache = ctx.refresh_cache(tenant_id, name, bundle)
-        return {**_commit_response(commit, cache, files=sorted(bundle)), "written": sorted(incoming)}
+        return {**staged, "name": name, "files": sorted(bundle), "written": sorted(incoming)}
 
     @router.delete("/api/skills/{name}/files/{rel_path:path}")
     async def delete_file(name: str, rel_path: str, request: Request):  # noqa: ANN202
@@ -414,48 +415,36 @@ def _register_library_writes(router: APIRouter, ctx: _SkillsContext) -> None:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         if clean_path == "SKILL.md":
             raise HTTPException(status_code=400, detail="SKILL.md cannot be deleted; delete the whole skill instead")
-        mutation_id = _mutation_id(request, "console-files")
         tenant_id = current_tenant_id()
         try:
             async with ctx.tx.tenant_tx(tenant_id) as conn:
                 limits = await ctx.limits(conn)
-                _head, bundle = await ctx.library.read_current_bundle(conn, name)
-                if clean_path not in bundle:
+                head, baseline = await ctx.library.read_current_bundle(conn, name)
+                if clean_path not in baseline:
                     raise HTTPException(status_code=404, detail=f"{name}/{clean_path} not found")
-                bundle = {k: v for k, v in bundle.items() if k != clean_path}
-                commit = await ctx.library.commit_bundle(
-                    conn, tenant_id=tenant_id, name=name, bundle=bundle, mutation_id=mutation_id,
-                    limits=limits, actor=_actor(request), source="console",
-                )
-                await retire_manual_commit(conn, ctx.tx, commit, tenant_id=tenant_id, actor=_actor(request))
+                bundle = {k: v for k, v in baseline.items() if k != clean_path}
+                staged = await stage_edit(conn, ctx.tx, tenant_id=tenant_id, name=name, head=head,
+                                          baseline=baseline, bundle=bundle, limits=limits, actor=_actor(request))
         except SkillLibraryError as exc:
             raise _http_error(exc) from exc
-        cache = ctx.refresh_cache(tenant_id, name, bundle)
-        return {**_commit_response(commit, cache, files=sorted(bundle)), "removed": clean_path}
+        return {**staged, "name": name, "files": sorted(bundle), "removed": clean_path}
 
     @router.post("/api/skills/{name}/rollback")
     async def rollback(name: str, target_version: int, request: Request):  # noqa: ANN202
-        """Republish ``target_version``'s content as a new current version."""
+        """Stage ``target_version``'s content for review against the current version."""
         _require_tenant_admin(request)
         name = _skill_name(name)
-        mutation_id = _mutation_id(request, f"console-rollback-v{int(target_version)}")
         tenant_id = current_tenant_id()
         try:
             async with ctx.tx.tenant_tx(tenant_id) as conn:
-                commit = await ctx.library.commit_rollback(
-                    conn, tenant_id=tenant_id, name=name, target_version=int(target_version),
-                    mutation_id=mutation_id, actor=_actor(request), source="console",
-                )
-                await retire_manual_commit(conn, ctx.tx, commit, tenant_id=tenant_id, actor=_actor(request))
-                bundle = await ctx.library.read_version_bundle(conn, name, commit.version)
+                limits = await ctx.limits(conn)
+                head, baseline = await ctx.library.read_current_bundle(conn, name)
+                bundle = await ctx.library.read_version_bundle(conn, name, target_version)
+                staged = await stage_edit(conn, ctx.tx, tenant_id=tenant_id, name=name, head=head,
+                                          baseline=baseline, bundle=bundle, limits=limits, actor=_actor(request))
         except SkillLibraryError as exc:
             raise _http_error(exc) from exc
-        cache = ctx.refresh_cache(tenant_id, name, bundle)
-        return {
-            **_commit_response(commit, cache),
-            "restored_from": int(target_version),
-            "new_version": commit.version,
-        }
+        return {**staged, "name": name, "target_version": target_version}
 
     @router.delete("/api/skills/{name}")
     async def delete_skill(name: str, request: Request):  # noqa: ANN202

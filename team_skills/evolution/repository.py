@@ -8,6 +8,7 @@ from typing import Any
 
 from team_replay.fingerprints import execution_fingerprint, execution_provenance
 from team_skills.library.repository import SkillLibraryError, SkillMutationConflict
+from teamEvolver.storage.artifacts import ArtifactStore
 from teamEvolver.storage.json_snapshots import JsonSnapshots
 from teamEvolver.storage.postgres import PostgresObjectStore
 
@@ -28,7 +29,10 @@ def unpack(value: Any) -> Any:
     return json.loads(value) if isinstance(value, str) else value
 
 
-def evidence_projection(session: dict) -> dict:
+def evidence_projection(session: dict, *, retain_user_turns: bool = False) -> dict:
+    from team_skills.evolution.experience_admission import experience_user_inputs
+    from team_skills.evolution.methodology import user_turns
+    from team_skills.evolution.session_processing import independent_session_id
     from team_skills.evolution.source_context import source_contract
     return {
         "session_id": session["session_id"], "content_hash": session["content_hash"],
@@ -40,6 +44,9 @@ def evidence_projection(session: dict) -> dict:
         "runtime_context": session.get("runtime_context") or {},
         "execution_fingerprint": execution_fingerprint(session.get("runtime") or {}),
         "execution_provenance": execution_provenance(session),
+        "_independent_session_id": independent_session_id(session),
+        **({"_sop_turns": user_turns(session), "_experience_user_inputs": experience_user_inputs(session)}
+           if retain_user_turns else {}),
         "_source_contract": source_contract(session),
     }
 
@@ -101,10 +108,26 @@ class EvolutionRepository:
         return await self.command(conn, command_id), True
 
     async def finish(self, conn, command_id: str, result: dict) -> None:
+        tenant_id = await conn.fetchval(
+            f"SELECT tenant_id FROM {self.schema}.skill_commands WHERE command_id=$1", command_id,
+        )
+        if tenant_id is None:
+            raise SkillLibraryError("skill command not found")
+        result = await ArtifactStore(self.tx, tenant_id).pack_result(conn, result)
         await conn.execute(
             f"UPDATE {self.schema}.skill_commands SET result=$2::jsonb, finished_at=now() "
             "WHERE command_id=$1 AND result IS NULL", command_id, canonical(result),
         )
+
+    async def manual_experience_jobs(self, conn, limit=20):
+        rows = await conn.fetch(
+            f"SELECT command_id, created_at, payload->>'target_skill' AS target_skill, "
+            "payload->>'connection_id' AS connection_id, result->>'status' AS outcome, "
+            "result->>'candidate_id' AS candidate_id "
+            f"FROM {self.schema}.skill_commands WHERE kind='skill.experience' "
+            "ORDER BY created_at DESC, command_id DESC LIMIT $1", limit,
+        )
+        return [dict(row) for row in rows]
 
     async def branch(self, conn, command_id: str, key: str) -> dict | None:
         row = await conn.fetchrow(
@@ -112,6 +135,52 @@ class EvolutionRepository:
             "WHERE command_id=$1 AND branch_key=$2", command_id, key,
         )
         return unpack(row["result"]) if row else None
+
+    async def experience_drafts(self, conn, limit: int = 200) -> list[dict]:
+        """List notes incorporated into a Skill candidate and legacy drafts."""
+        rows = await conn.fetch(
+            f"SELECT b.command_id,substring(b.branch_key from 16) AS skill_name,b.result->'notes' AS notes,"
+            "b.created_at,c.payload->>'connection_id' AS connection_id,"
+            "CASE WHEN g.result->'experience'->>'status'='already_staged' "
+            "THEN g.result->'experience'->'incorporated' END AS covered,"
+            "b.result->>'requires_scope_review'='true' AS requires_scope_review,"
+            "g.result->'experience'->'incorporated' AS incorporated "
+            f"FROM {self.schema}.skill_evolution_branches b JOIN {self.schema}.skill_commands c "
+            f"USING (tenant_id,command_id) LEFT JOIN {self.schema}.skill_evolution_branches g "
+            "ON g.tenant_id=b.tenant_id AND g.command_id=b.command_id "
+            "AND g.branch_key=substring(b.branch_key from 16) "
+            "WHERE left(b.branch_key,15)='__experience__:' "
+            "AND jsonb_typeof(b.result->'notes')='array' AND b.result->'notes'<>'[]'::jsonb "
+            "UNION ALL "
+            "SELECT command_id,payload->>'target_skill',result->'notes',finished_at,payload->>'connection_id',"
+            "CASE WHEN result->>'status'='already_staged' THEN result->'incorporated' END,"
+            "result->>'requires_scope_review'='true',result->'incorporated' "
+            f"FROM {self.schema}.skill_commands WHERE kind='skill.experience' "
+            "AND jsonb_typeof(result->'notes')='array' AND result->'notes'<>'[]'::jsonb "
+            "ORDER BY created_at DESC, command_id DESC LIMIT $1",
+            max(1, min(1000, int(limit))),
+        )
+        drafts = []
+        for row in rows:
+            name = row["skill_name"]
+            covered = unpack(row["covered"]) or {}
+            incorporated = unpack(row["incorporated"]) or {}
+            for note in unpack(row["notes"]) or []:
+                if (not name or not isinstance(note, dict) or not isinstance(note.get("markdown"), str)
+                        or not isinstance(note.get("path"), str)):
+                    continue
+                key = digest(note["markdown"].strip())
+                if row["requires_scope_review"] and key not in incorporated:
+                    continue
+                connection_id = row["connection_id"] or ""
+                drafts.append({
+                    "skill_name": name, "path": note["path"], "markdown": note["markdown"],
+                    "sources": note.get("sources") or [], "command_id": row["command_id"],
+                    "created_at": row["created_at"], "connection_id": connection_id,
+                    "draft_id": digest([name, connection_id, note["markdown"].strip()]),
+                    "covered": covered.get(key),
+                })
+        return drafts
 
     async def save_branch(self, conn, *, tenant_id: str, command_id: str, key: str,
                           session_ids: list[str], result: dict) -> None:
@@ -136,13 +205,14 @@ class EvolutionRepository:
             [(tenant_id, s["session_id"], s["content_hash"], command_id) for s in sessions],
         )
 
-    async def evidence(self, conn, name: str, limit: int = 24) -> list[dict]:
+    async def evidence(self, conn, name: str, limit: int = 24, *, session_ids: list[str] | None = None) -> list[dict]:
         from team_skills.library.queries import evolution_boundary
         boundary = await evolution_boundary(conn, self.tx, name)
         rows = await conn.fetch(
             f"SELECT projection FROM {self.schema}.skill_evidence WHERE skill_name=$1 "
             "AND archived_at IS NULL AND ($3::timestamptz IS NULL OR captured_at>$3) "
-            "ORDER BY captured_at DESC,session_id LIMIT $2", name, min(200, max(1, limit)), boundary,
+            "AND ($4::text[] IS NULL OR session_id=ANY($4)) "
+            "ORDER BY captured_at DESC,session_id LIMIT $2", name, min(200, max(1, limit)), boundary, session_ids,
         )
         return [unpack(r["projection"]) for r in rows]
 
@@ -173,7 +243,7 @@ class EvolutionRepository:
         for s in sessions:
             if not after_reset(s, boundary):
                 continue
-            projection = evidence_projection(s)
+            projection = evidence_projection(s, retain_user_turns=True)
             projections.append((tenant_id, name, s["session_id"], s["content_hash"], canonical(projection)))
         await conn.executemany(
             f"INSERT INTO {self.schema}.skill_evidence "

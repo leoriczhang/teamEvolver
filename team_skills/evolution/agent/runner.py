@@ -16,24 +16,82 @@ schema (see tools.build_protocol_appendix). Round structure:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from typing import Any, Callable, Optional
 
-from team_skills.evolution.agent.cards import build_merge_card, build_round1_user_msg, render_observation_message
+from team_skills.evolution.agent.cards import (
+    build_merge_card,
+    build_round1_user_msg,
+    methodology_card,
+    render_observation_message,
+)
 from team_skills.evolution.agent.contract import (
     normalize_classification,
     parse_turn,
     validate_final,
 )
 from team_skills.evolution.agent.tools import ToolContext, ToolRegistry, build_protocol_appendix
+from team_skills.evolution.experience_promotion import CONTEXT_KEY, cites_recurrence
 from team_skills.evolution.kernel.enums import DecisionAction
+from team_skills.evolution.session_processing import independent_session_id
 from teamEvolver.evidence import MODEL_EVIDENCE_BYTES, bounded_evidence, byte_size, dumps
+from teamEvolver.prompts.skills.agent import (
+    CANDIDATE_DISTINCTION_REQUIRED,
+    CONTINUE_ACCEPTED_PLAN,
+    EDIT_ANCHOR_NOTE,
+    FIRST_PLAN_NOTICE,
+    HISTORY_COMPACTION_FALLBACK,
+    IMPROVEMENT_CONTENT_REQUIRED,
+    INVALID_TURN_TEMPLATE,
+    MERGE_NAME_REQUIRED,
+    METHOD_REVIEW_REQUIRED,
+    PLAN_ACCEPTED_NOTICE,
+    PLAN_CORRECTION_TEMPLATE,
+    READ_EXISTING_CANDIDATES,
+    READ_PROMOTED_EXPERIENCE,
+    READ_SELECTED_CANDIDATES,
+    REVIEW_MISSING_METHODS,
+)
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_MAX_ROUNDS = 12
 DEFAULT_MAX_TOOL_CALLS_PER_ROUND = 8
+PLANNING_BUDGET_SECONDS = 600
+PLANNING_REQUEST_SECONDS = 90
+PLANNING_FINAL_RESERVE_SECONDS = 120
+
+
+def _unreviewed_methods(plan, methods, sources):
+    reviews = plan.get("methodology_reviews")
+    valid = set()
+    for method in methods:
+        citations = {r["session_id"] for r in method["evidence"]}
+        for row in reviews if isinstance(reviews, list) else []:
+            if not isinstance(row, dict) or row.get("methodology_id") != method["methodology_id"]:
+                continue
+            ids = row.get("evidence_session_ids")
+            if (isinstance(row.get("reason"), str) and row["reason"].strip()
+                    and isinstance(ids, list)
+                    and all(isinstance(i, str) and i in sources and i in citations for i in ids)
+                    and len({sources[i] for i in ids}) >= 2):
+                valid.add(method["methodology_id"])
+    return sorted({method["methodology_id"] for method in methods} - valid)
+
+
+def _unread_experiences(decision, leads, ctx):
+    errors = []
+    for claim in (decision.get("evidence_classification") or {}).get("team_skill", []):
+        path = claim.get("experience_path") if isinstance(claim, dict) else None
+        if not isinstance(path, str) or not path:
+            continue
+        checked = {"evidence_classification": {"team_skill": [claim]}}
+        if (path not in ctx.read_bundle_paths or not cites_recurrence(checked, leads, ctx.sessions)
+                or not set(claim["supporting_session_ids"]) <= ctx.read_outcome_ids):
+            errors.append(READ_PROMOTED_EXPERIENCE.format(path=path))
+    return errors
 
 
 def _round_trace(trace_kwargs: Optional[dict], round_no: int) -> dict:
@@ -102,7 +160,7 @@ def _accept_final(
     """Turn a validated decision into the final stage result (or errors)."""
     if stage == "merge":
         if normalized.get("name") != ctx.skill_name:
-            return None, ["Merge must preserve the target Skill name"]
+            return None, [MERGE_NAME_REQUIRED]
         return normalized, []
     if normalized.get("action") == DecisionAction.SKIP:
         return normalized, []
@@ -111,15 +169,14 @@ def _accept_final(
     selected = [normalized["target_candidate_id"]] if normalized.get("target_candidate_id") else []
     selected.extend(normalized.get("source_candidate_ids") or [])
     if any(ident not in ctx.read_candidate_ids for ident in selected):
-        return None, ["Read every selected Candidate using read_candidate before submitting"]
+        return None, [READ_SELECTED_CANDIDATES]
     if action == DecisionAction.MERGE:
         return normalized, []
     unread = sorted(set(ctx.relevant_candidate_ids) - set(ctx.read_candidate_ids))
     if action == DecisionAction.CREATE and unread:
-        return None, [f"Read existing same-scope Candidates before creating a new capability: {unread}. "
-                      "A failed read does not justify creating another alias; correct the ID or skip."]
+        return None, [READ_EXISTING_CANDIDATES.format(unread=unread)]
     if action == DecisionAction.CREATE and ctx.candidate_reader and not normalized.get("candidate_distinction"):
-        return None, ["Explain candidate_distinction, or reuse/merge an existing unpublished Candidate"]
+        return None, [CANDIDATE_DISTINCTION_REQUIRED]
     skill = dict(normalized.get("skill") or {})
     if action == DecisionAction.IMPROVE:
         if not str(skill.get("content") or "").strip():
@@ -129,8 +186,7 @@ def _accept_final(
                 skill["content"] = ctx.staged_content
             else:
                 return None, [
-                    "improve_skill 既没有 content，也没有已暂存的编辑；"
-                    "请先调用 propose_edits，或提供完整 content，或改提交 skip"
+                    IMPROVEMENT_CONTENT_REQUIRED
                 ]
         skill.pop("edits", None)
         if not skill.get("description"):
@@ -193,14 +249,7 @@ def _plan_correction_message(plan: dict) -> str:
             {
                 "tool": "(plan-gate)",
                 "ok": False,
-                "error": (
-                    "你的 plan 声称需要 "
-                    f"{str(plan.get('action_candidate') or '(未给出)')!r}，"
-                    "但 evidence_classification.team_skill 为空。"
-                    "只有 team_skill 证据才能修改共享 Skill。"
-                    "请重新输出 plan：要么补全 team_skill 证据"
-                    "（含 supporting_session_ids 与因果联系），要么选择 skip。"
-                ),
+                "error": PLAN_CORRECTION_TEMPLATE.format(action=str(plan.get("action_candidate") or "(未给出)")),
             }
         ],
     )
@@ -226,6 +275,7 @@ async def run_skill_agent(
     bundle_contract: Optional[dict] = None,
     debug_stem: str = "",
     round_log: Optional[list[dict]] = None,
+    planning_budget: float | None = None,
 ) -> Optional[dict]:
     """Run the loop for one stage; returns the stage decision or None."""
     if stage not in {"evolve_skill", "create_skill", "merge"}:
@@ -236,6 +286,10 @@ async def run_skill_agent(
     sessions = list(sessions or [])
     existing_skill_names = list(existing_skill_names or [])
     call_options = dict(call_options or {})
+    clock = asyncio.get_running_loop().time
+    deadline = clock() + planning_budget if planning_budget is not None else None
+    reserve = min(PLANNING_FINAL_RESERVE_SECONDS, planning_budget / 3) if deadline else 0
+    shortened = False
     ctx = ToolContext(
         stage=stage,
         skill_name=skill_name,
@@ -245,6 +299,7 @@ async def run_skill_agent(
         library_reader=library_reader,
         candidate_reader=candidate_reader,
         bundle_contract=dict(bundle_contract or {}),
+        compact_source_contracts=deadline is not None,
     )
     catalog = (evolution_context or {}).get("pending_candidates") or []
     source_scope = sorted({
@@ -257,12 +312,18 @@ async def run_skill_agent(
         if sorted(tuple(scope) for scope in item.get("scope") or []) == source_scope
     ]
     from team_skills.evolution.source_context import contract_card
+    methods = (evolution_context or {}).get("corroborated_methodologies") or []
+    recurring = (evolution_context or {}).get(CONTEXT_KEY) or []
+    method_sources = {s["session_id"]: independent_session_id(s) for s in sessions if s.get("session_id")}
     exact_context = {
         "candidate_catalog": [
             {key: item.get(key) for key in ("candidate_id", "skill_name", "revision", "status", "scope")}
             for item in catalog
         ],
-        "source_contracts": contract_card(sessions) or (evolution_context or {}).get("source_contracts", ""),
+        "source_contracts": contract_card(sessions, index_only=deadline is not None)
+                            or (evolution_context or {}).get("source_contracts", ""),
+        "corroborated_user_methods": methodology_card(evolution_context),
+        **({CONTEXT_KEY: recurring} if recurring else {}),
     }
     registry = ToolRegistry(ctx, max_calls_per_round=max_tool_calls_per_round)
     appendix = build_protocol_appendix(
@@ -284,6 +345,7 @@ async def run_skill_agent(
             current_skill=current_skill,
             existing_skill_names=existing_skill_names,
             evolution_context=evolution_context,
+            compact_source_contracts=deadline is not None,
         )
 
     messages: list[dict] = [
@@ -295,38 +357,89 @@ async def run_skill_agent(
     plan_record: Optional[dict] = None
     plan_action: Optional[str] = None
     plan_corrected = False
+    method_skip_corrected = False
     audit = []
 
     def log_round(round_no: int, kind: str, **extra: Any) -> None:
         event = {"round": round_no, "type": kind, **extra}
         audit.append(event)
+        logger.info("Skill planner stage=%s skill=%s round=%d event=%s", stage, skill_name, round_no, kind)
         if round_log is not None:
             round_log.append(event)
 
     for round_no in range(1, max_rounds + 1):
-        if byte_size(messages[1:]) > MODEL_EVIDENCE_BYTES:
+        force_submit = round_no == max_rounds or (
+            deadline is not None and deadline - clock() <= reserve
+        )
+        if force_submit and round_no < max_rounds:
+            shortened = True
+            log_round(round_no, "deadline_submit")
+        if (not force_submit or deadline is None) and byte_size(messages[1:]) > MODEL_EVIDENCE_BYTES:
             # Preserve the latest observation independently of older rounds.
             # The original sessions and staged Skill remain available to the
             # tools, so the agent can read exact edit anchors again.
-            history = await bounded_evidence(
-                llm, messages[1:-1], call_options=call_options,
-                trace_name="team_skills.evolution.agent.history",
-                max_bytes=MODEL_EVIDENCE_BYTES // 3,
-            )
-            latest = await bounded_evidence(
-                llm, messages[-1], call_options=call_options,
-                trace_name="team_skills.evolution.agent.latest",
-                max_bytes=MODEL_EVIDENCE_BYTES // 2,
-            )
+            try:
+                async with asyncio.timeout(
+                    min(45, max(0, deadline - clock() - reserve)) if deadline else None
+                ):
+                    history = await bounded_evidence(
+                        llm, messages[1:-1], call_options=call_options,
+                        trace_name="team_skills.evolution.agent.history",
+                        max_bytes=MODEL_EVIDENCE_BYTES // 3,
+                    )
+                    latest = await bounded_evidence(
+                        llm, messages[-1], call_options=call_options,
+                        trace_name="team_skills.evolution.agent.latest",
+                        max_bytes=MODEL_EVIDENCE_BYTES // 2,
+                    )
+            except TimeoutError:
+                if deadline is None:
+                    raise
+                shortened = True
+                force_submit = True
+                log_round(round_no, "history_compaction_timeout")
+                history = {"note": HISTORY_COMPACTION_FALLBACK}
+                latest = str(messages[-1].get("content") or "")[:16_000]
             messages = [
                 messages[0],
                 {"role": "user", "content": dumps({
                     "history_evidence": history, "latest_observation": latest,
                     "exact_context": exact_context,
-                    "edit_anchor_note": "摘要不是逐字编辑锚点；编辑前可用 read_skill 重新读取正文。",
+                    "authoritative_loop_state": _loop_state(ctx, plan_action, round_no, max_rounds),
+                    "accepted_plan_evidence": normalize_classification(
+                        (plan_record or {}).get("evidence_classification")
+                    ),
+                    "next_action": (
+                        CONTINUE_ACCEPTED_PLAN
+                        if plan_record is not None else FIRST_PLAN_NOTICE
+                    ),
+                    "edit_anchor_note": EDIT_ANCHOR_NOTE,
                 })},
             ]
-        raw = await llm.chat(messages, **call_options, **_round_trace(trace_kwargs, round_no))
+        if force_submit:
+            messages.append({"role": "user", "content": render_observation_message(
+                _loop_state(ctx, plan_action, round_no, max_rounds), [], must_submit=True,
+            )})
+        request_options = dict(call_options)
+        request_budget = None
+        if deadline is not None:
+            request_budget = min(PLANNING_REQUEST_SECONDS, deadline - clock() - (0 if force_submit else reserve))
+            if request_budget <= 0:
+                shortened = True
+                break
+            configured = request_options.get("total_timeout_seconds")
+            request_options["total_timeout_seconds"] = min(configured or request_budget, request_budget)
+        try:
+            async with asyncio.timeout(request_budget):
+                raw = await llm.chat(messages, **request_options, **_round_trace(trace_kwargs, round_no))
+        except TimeoutError:
+            if deadline is None:
+                raise
+            shortened = True
+            log_round(round_no, "request_timeout")
+            if force_submit:
+                break
+            continue
         _dump(
             debug_stem,
             "" if round_no == 1 else f"_round{round_no:02d}",
@@ -336,10 +449,12 @@ async def run_skill_agent(
         )
 
         turn = parse_turn(raw)
-        if not turn.get("ok") and round_no == max_rounds:
+        if not turn.get("ok") and force_submit:
             turn = parse_turn(raw, allow_repair=True)
         if not turn.get("ok"):
             log_round(round_no, "parse_error", error=str(turn.get("error")))
+            if force_submit:
+                break
             messages.append(
                 {
                     "role": "user",
@@ -349,11 +464,7 @@ async def run_skill_agent(
                             {
                                 "tool": "(protocol)",
                                 "ok": False,
-                                "error": (
-                                    "上一轮无法解析为协议 JSON："
-                                    f"{turn.get('error')}。请重新输出一个合法的 "
-                                    "JSON 对象（plan / tool_calls / final），不要围栏。"
-                                ),
+                                "error": INVALID_TURN_TEMPLATE.format(error=turn.get("error")),
                             }
                         ],
                         must_submit=round_no + 1 >= max_rounds,
@@ -364,16 +475,38 @@ async def run_skill_agent(
 
         turn_type = turn["type"]
 
+        if force_submit and turn_type == "tool_calls":
+            log_round(round_no, "final_turn_requires_decision")
+            break
+
         if turn_type == "plan":
+            if plan_record is not None:
+                log_round(round_no, "duplicate_plan_rejected")
+                messages.append({"role": "user", "content": render_observation_message(
+                    _loop_state(ctx, plan_action, round_no, max_rounds), [],
+                    must_submit=round_no + 1 >= max_rounds, notice=PLAN_ACCEPTED_NOTICE,
+                )})
+                continue
             plan = turn["plan"]
             candidate = str(plan.get("action_candidate") or "").strip()
             classification = normalize_classification(plan.get("evidence_classification"))
             if candidate == DecisionAction.SKIP:
+                missing = _unreviewed_methods(plan, methods, method_sources)
+                if missing and not method_skip_corrected and not force_submit:
+                    method_skip_corrected = True
+                    log_round(round_no, "methodology_review_required", methodology_ids=missing)
+                    messages.append({"role": "user", "content": (
+                        REVIEW_MISSING_METHODS.format(missing=", ".join(missing))
+                        + exact_context["corroborated_user_methods"]
+                    )})
+                    continue
                 log_round(round_no, "plan_skip")
                 return {
                     "action": DecisionAction.SKIP,
-                    "rationale": str(plan.get("rationale") or ""),
+                    "rationale": ("方法审查未完成：" + ", ".join(missing) + "。 " if missing else "")
+                                 + str(plan.get("rationale") or ""),
                     "evidence_classification": classification,
+                    "methodology_reviews": plan.get("methodology_reviews") or [],
                     "agent_audit": audit,
                 }
             if not classification["team_skill"] and stage != "merge":
@@ -395,6 +528,8 @@ async def run_skill_agent(
             plan_record = plan
             plan_action = candidate or None
             log_round(round_no, "plan_accepted", action=candidate)
+            if force_submit:
+                break
             messages.append(
                 {
                     "role": "user",
@@ -404,7 +539,7 @@ async def run_skill_agent(
                             {
                                 "tool": "(loop)",
                                 "ok": True,
-                                "message": "计划已确认。现在按计划调用工具，完成后提交 final。",
+                                "message": PLAN_ACCEPTED_NOTICE,
                             }
                         ],
                     ),
@@ -438,13 +573,22 @@ async def run_skill_agent(
         # final
         decision = turn["decision"]
         normalized, errors = validate_final(decision, stage=stage)
+        if not errors and stage != "merge" and normalized.get("action") == DecisionAction.SKIP:
+            missing = _unreviewed_methods(decision, methods, method_sources)
+            if missing:
+                errors = [METHOD_REVIEW_REQUIRED
+                          + ", ".join(missing)]
+            elif methods:
+                normalized["methodology_reviews"] = decision["methodology_reviews"]
+        if not errors and recurring and normalized.get("action") != DecisionAction.SKIP:
+            errors = _unread_experiences(normalized, recurring, ctx)
         if not errors:
             finalized, errors = _accept_final(normalized, ctx, stage)
             if finalized is not None:
                 log_round(round_no, "final", action=str(finalized.get("action") or "merge"))
                 return {**finalized, "agent_audit": audit}
         log_round(round_no, "final_rejected", errors=errors)
-        if round_no < max_rounds:
+        if not force_submit:
             messages.append(
                 {
                     "role": "user",
@@ -458,4 +602,16 @@ async def run_skill_agent(
             continue
         break
 
-    return _best_effort(stage, skill_name, ctx, plan_record)
+    fallback = _best_effort(stage, skill_name, ctx, plan_record)
+    if fallback and (not recurring or not _unread_experiences(fallback, recurring, ctx)):
+        return {**fallback, "agent_audit": audit}
+    if shortened:
+        raise TimeoutError("Candidate planner exhausted its request budget without a valid decision")
+    if stage == "merge":
+        return None
+    return {
+        "action": DecisionAction.SKIP,
+        "rationale": "Planner finished without a valid final decision",
+        "planner_incomplete": True,
+        "agent_audit": audit,
+    }

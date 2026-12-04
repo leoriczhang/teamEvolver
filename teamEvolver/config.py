@@ -94,7 +94,6 @@ class TeamEvolverConfig:
     # ------------------------------------------------------------------ #
     logging: dict = field(default_factory=dict)
     compile: dict = field(default_factory=dict)
-    experience_sync: dict = field(default_factory=dict)
     llm_api_base: str = DEFAULT_LLM_API_BASE
     llm_api_key: str = ""
     llm_model_id: str = DEFAULT_LLM_MODEL_ID

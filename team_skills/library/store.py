@@ -44,7 +44,7 @@ def scoped_handler(handler):
                 versions = {v["name"]: [v["version"]] for v in command["payload"]["versions"]}
             if command:
                 connection_id = command["payload"].get("connection_id", "")
-        elif task.kind in {"skill.validate", "skill.evolve"}:
+        elif task.kind in {"skill.validate", "skill.evolve", "skill.experience"}:
             from team_skills.evolution.repository import EvolutionRepository
             async with services.tx.tenant_tx(task.tenant_id) as conn:
                 command = await EvolutionRepository(services.tx).command(conn, task.payload_ref)

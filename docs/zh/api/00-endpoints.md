@@ -155,16 +155,12 @@
 | GET | `/api/sessions/{session_id}/stages/{stage}` |
 | POST | `/ingest_session` |
 
-## Skill、候选、经验、导入导出与工作台
+## Skill、候选、导入导出与工作台
 
 详细说明：[09-skills-admin.md](../api/09-skills-admin.md)
 
 | Method | Path |
 | --- | --- |
-| POST | `/api/experience-sync/import` |
-| GET | `/api/experience-sync/jobs/{job_id}/result` |
-| GET | `/api/experience-sync/status` |
-| POST | `/api/experience-sync/trigger` |
 | GET | `/api/replay-lab/datasets` |
 | POST | `/api/replay-lab/datasets` |
 | POST | `/api/replay-lab/datasets/synthesize` |
@@ -187,6 +183,11 @@
 | PATCH | `/api/skill-candidates/{candidate_id}/feedback` |
 | POST | `/api/skill-candidates/{candidate_id}/reject` |
 | POST | `/api/skill-candidates/{candidate_id}/validate` |
+| GET | `/api/skill-evolution/daily-report` |
+| GET | `/api/skill-evolution/experience` |
+| POST | `/api/skill-evolution/experience` |
+| GET | `/api/skill-evolution/experience/drafts` |
+| POST | `/api/skill-evolution/experience/drafts/publish` |
 | GET | `/api/skill-evolution/jobs/{job_id}/result` |
 | GET | `/api/skill-evolution/pipeline` |
 | GET | `/api/skill-evolution/prompts` |
@@ -198,9 +199,6 @@
 | GET | `/api/skill-evolution/settings` |
 | PUT | `/api/skill-evolution/settings` |
 | POST | `/api/skill-evolution/trigger` |
-| GET | `/api/skill-experience-patterns` |
-| POST | `/api/skill-experience-patterns/compile` |
-| GET | `/api/skill-experiences` |
 | GET | `/api/skills` |
 | POST | `/api/skills` |
 | POST | `/api/skills/export` |
@@ -350,4 +348,4 @@
 | GET | `/api/mining/settings` |
 | POST | `/api/mining/settings` |
 
-共 254
+共 252

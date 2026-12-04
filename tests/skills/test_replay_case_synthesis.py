@@ -67,6 +67,25 @@ async def test_synthesizes_exactly_two_cross_session_cases_with_six_to_eight_che
 
 
 @pytest.mark.asyncio
+async def test_two_cases_can_freeze_distinct_runtimes_from_overlapping_evidence():
+    records = sessions()
+    for record in records[:2]:
+        record["runtime"] = {"type": "managed-agents", "connection_id": "ma",
+                             "agent_graph": {"entry_agent_id": record["session_id"]},
+                             "environment": {"id": "env"}}
+    records[2]["runtime"] = {"type": "managed-agents", "connection_id": "ma", "snapshot_missing": True}
+    cases = await LLMCrossSessionCaseSynthesizer(Model())(
+        skill_name="demo", sessions=records, candidate_skill={},
+        evidence_context={"require_distinct_runtime_sources": True},
+    )
+    assert {case["provenance"]["session_id"] for case in cases} == {"s1", "s2"}
+    for case in cases:
+        provenance = case["provenance"]
+        assert provenance["session_ids"] == ["s1", "s2", "s3"]
+        assert provenance["source_runtime"]["agent_graph"]["entry_agent_id"] == provenance["session_id"]
+
+
+@pytest.mark.asyncio
 async def test_evolution_synthesis_uses_evidence_without_candidate_content():
     model = Model()
     cases = await LLMCrossSessionCaseSynthesizer(model)(
@@ -77,6 +96,26 @@ async def test_evolution_synthesis_uses_evidence_without_candidate_content():
     assert "candidate_skill" not in model.payload
     assert model.payload["team_sop_evidence"]["context"]["experience_patterns"] == "Shared procedure evidence"
     assert "不得把候选内容或编辑结果当作需求证据" in model.system
+
+
+@pytest.mark.asyncio
+async def test_synthesis_covers_three_methods_instead_of_discarding_the_third():
+    class ThreeMethodModel(Model):
+        async def chat(self, messages, **kwargs):
+            base = json.loads(await super().chat(messages, **kwargs))["test_datasets"][0]
+            methods = self.payload["team_sop_evidence"]["context"]["corroborated_methodologies"]
+            return json.dumps({"test_datasets": [
+                {**base, "query": f"Representative task {m['methodology_id']}",
+                 "methodology_id": m["methodology_id"]} for m in methods
+            ]})
+
+    model = ThreeMethodModel()
+    methods = [{"methodology_id": f"method-{i}", "evidence": [{"session_id": s} for s in ("s1", "s2", "s3")]}
+               for i in range(3)]
+    cases = await LLMCrossSessionCaseSynthesizer(model)(skill_name="demo", sessions=sessions(), candidate_skill={},
+        evidence_context={"corroborated_methodologies": methods, "require_methodology_coverage": True})
+    assert len(cases) == 3
+    assert {case["provenance"]["methodology_id"] for case in cases} == {m["methodology_id"] for m in methods}
 
 
 def test_dataset_stage_preview_has_no_invented_candidate():
@@ -97,6 +136,36 @@ def test_rejects_a_case_supported_by_only_one_session():
     }] * 2
     with pytest.raises(CrossSessionCaseSynthesisError, match="at least two"):
         hydrate_cross_session_cases(raw, sessions(), skill_name="demo")
+
+
+@pytest.mark.asyncio
+async def test_methodology_replay_rejects_unrelated_sources_and_prefers_complete_snapshot():
+    records = sessions()
+    records[0]["runtime"] = {"type": "managed-agents", "connection_id": "ma", "snapshot_missing": True}
+    records[1]["runtime"] = {"type": "managed-agents", "connection_id": "ma",
+                             "agent_graph": {"entry_agent_id": "entry"}, "environment": {"id": "env"}}
+    generated = json.loads(await Model().chat([
+        {"content": ""}, {"content": "{}"},
+    ]))["test_datasets"]
+    raw = [{
+        "case_id": f"demo-{number}", "query": row["query"], "checks": row["checks"],
+        "provenance": {"session_ids": row["source_session_ids"], "methodology_id": "method-1"},
+    } for number, row in enumerate(generated)]
+    methods = [{"methodology_id": "method-1", "evidence": [{"session_id": "s1"}, {"session_id": "s2"}]}]
+    with pytest.raises(CrossSessionCaseSynthesisError, match="supporting its methodology_id"):
+        hydrate_cross_session_cases(raw, records, skill_name="demo", methodologies=methods)
+    for case in raw:
+        case["provenance"]["session_ids"].remove("s3")
+    cases = hydrate_cross_session_cases(raw, records, skill_name="demo", methodologies=methods)
+    assert {case["provenance"]["session_id"] for case in cases} == {"s2"}
+    methods.append({"methodology_id": "method-2", "evidence": [{"session_id": "s1"}, {"session_id": "s2"}]})
+    with pytest.raises(CrossSessionCaseSynthesisError, match="cover every methodology"):
+        hydrate_cross_session_cases(raw, records, skill_name="demo", methodologies=methods,
+                                    require_methodology_coverage=True)
+    raw[-1]["provenance"]["methodology_id"] = "method-2"
+    cases = hydrate_cross_session_cases(raw, records, skill_name="demo", methodologies=methods,
+                                        require_methodology_coverage=True)
+    assert [case["provenance"]["methodology_id"] for case in cases] == ["method-1", "method-2"]
 
 
 class CorrectingModel(Model):

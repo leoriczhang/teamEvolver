@@ -9,6 +9,14 @@ from team_skills.evolution.history import evolution_feedback, skill_payload
 from team_skills.evolution.kernel.bundle_changes import select_editable_files
 
 
+async def is_operator_methodology_seed(repo, conn, item):
+    """An operator-authored seed must not become automatic discovery evidence."""
+    return bool(item and item["detail"].get("rollforward_method") and any(
+        event["kind"] == "created" and event["actor"] == "manual-methodology-reprocess"
+        for event in await repo.events(conn, item["candidate_id"])
+    ))
+
+
 def scopes(provenance):
     return sorted({
         (str(item.get("connection_id") or ""), str(item.get("entry_agent_id") or ""))
@@ -32,6 +40,8 @@ class PendingCandidates:
                 items.extend(page)
                 if len(items) >= total or not page:
                     break
+            items = [item for item in items if not (item["detail"].get("experience")
+                     or await is_operator_methodology_seed(repo, conn, item))]
         return cls(repo, tx, tenant_id, items, config)
 
     def cards(self):

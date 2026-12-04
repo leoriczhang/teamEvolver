@@ -105,7 +105,6 @@ Worker 进程退出时，未完成任务的租约到期后由其他 Worker 接�
 
 - 链路观测没有数据：见 [链路观测指南](./04-observability.md#故障排查)
 - 数据源测试或拉取失败：见 [数据源接入指南](./10-datasource-onboarding.md#常见错误)
-- 成功经验未同步：见 [成功经验同步指南](./16-successful-experience-sync.md#状态与排查)
 
 ## 收集信息
 

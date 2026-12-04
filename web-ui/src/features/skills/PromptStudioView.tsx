@@ -522,6 +522,14 @@ export default function PromptStudioView({
                   )}
 
 
+                  {detail.entity_reference_addendum && (
+                    <section aria-label="实体引用规则" className="rounded-lg border border-border bg-surface-subtle p-3">
+                      <h3 className="text-xs font-semibold">实体引用规则（运行时自动附加）</h3>
+                      <pre className="mono mt-1.5 whitespace-pre-wrap break-words text-xs leading-relaxed text-muted-foreground">
+                        {detail.entity_reference_addendum}
+                      </pre>
+                    </section>
+                  )}
                   <div className={cn("grid gap-3", showDefault && "lg:grid-cols-2")}>
                     <div>
                       <div className="mb-1.5 text-xs font-semibold text-muted-foreground">当前 System Prompt（可编辑）</div>

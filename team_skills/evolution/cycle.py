@@ -3,42 +3,111 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import hashlib
+from datetime import datetime, timezone
 
 from session_ingestion.queries import SessionQueries
 from team_replay.fingerprints import execution_provenance
 from team_skills.candidates.repository import CandidateRepository, CandidateStateError
 from team_skills.candidates.static_checks import validate_candidate_bundle
 from team_skills.config import SkillsModuleConfig
-from team_skills.evolution.candidate_pipeline import load_command, recover_failed_validations, submit_validation
+from team_skills.evolution.candidate_pipeline import (
+    enqueue_command,
+    load_command,
+    recover_failed_validations,
+    submit_validation,
+)
+from team_skills.evolution.experience_admission import ADMISSION_VERSION
+from team_skills.evolution.experience_promotion import (
+    CONTEXT_KEY,
+    add_historical_sources,
+    cites_recurrence,
+    read_originals,
+    recurring_experiences,
+    recurring_query_context,
+)
+from team_skills.evolution.experience_staging import (
+    experience_batch,
+    published_experience_batch,
+    stage_distilled_experience,
+)
 from team_skills.evolution.history import evolution_feedback, skill_payload
 from team_skills.evolution.kernel.bundle_changes import materialize_bundle_changes, select_editable_files
 from team_skills.evolution.kernel.enums import NO_SKILL_KEY, DecisionAction
-from team_skills.evolution.pending import PendingCandidates
-from team_skills.evolution.repository import EvolutionRepository, evidence_projection
-from team_skills.evolution.session_processing import after_reset, evidence_gap, groups, load_sessions
-from team_skills.experiences.patterns import compact_context
-from team_skills.experiences.repository import ExperienceRepository
-from team_skills.library.bundle import candidate_skill_bundle, encode_bundle_payload
+from team_skills.evolution.methodology import MethodologyOutputError, TurnSignalCache
+from team_skills.evolution.owned_failures import repeated_owned_failures
+from team_skills.evolution.pending import PendingCandidates, is_operator_methodology_seed
+from team_skills.evolution.rebase import current_baseline, rebase_candidate
+from team_skills.evolution.replay_case_synthesis import CrossSessionCaseSynthesisError
+from team_skills.evolution.repository import EvolutionRepository, digest, evidence_projection
+from team_skills.evolution.session_processing import (
+    after_reset,
+    evidence_gap,
+    groups,
+    independent_session_id,
+    load_sessions,
+)
+from team_skills.library.bundle import (
+    candidate_skill_bundle,
+    diff_skill_bundles,
+    encode_bundle_payload,
+)
+from team_skills.library.publication_policy import changed_paths, experience_directory, experience_only, experience_path
 from team_skills.library.repository import SkillLibraryRepository
 from teamEvolver.runtime import HandlerResult
 from teamEvolver.runtime.leases import LeaseGuard
 
 PLANNER_TIMEOUT_SECONDS = 1_800
 CASE_SYNTHESIS_TIMEOUT_SECONDS = 1_800
+SOURCE_REPAIR_CASE_SYNTHESIS_TIMEOUT_SECONDS = 150
 RESOURCE_HEARTBEAT_SECONDS = 15
+MAX_EVOLUTION_RETRIES = 2
+
+
+class EvidenceStageTimeout(TimeoutError):
+    """The model could not produce one group's evidence within its budget."""
+
+
+class PlanningDeferred(Exception):
+    """A planner ran out of time; retry its inputs without discarding drafts."""
+
+
+def _check_formal_bundle(before, after, published):
+    """Formal planning may delete a published note as part of its promotion."""
+    changed = changed_paths(before, after)
+    experience_changes = {path for path in changed if experience_directory(path)}
+    return not experience_changes or (
+        bool(changed - experience_changes)
+        and before.get("SKILL.md") != after.get("SKILL.md")
+        and all(experience_path(path) and path not in after and path in published
+                for path in experience_changes)
+    )
+
+
+def _native_identity(head):
+    if (head or {}).get("backend") == "managed-agents":
+        return head.get("connection_id"), head.get("skill_id")
+    return None
 
 
 async def _prepare_branch(task, services, *, name, planning, current, names, context,
                           working_bundle, editable, config, planner, case_synthesizer, library_reader,
-                          guard, handle, pending):
+                          guard, handle, pending, published=None):
     """Fork from frozen Evidence and join before any Candidate write."""
     async def propose():
-        result = await asyncio.wait_for(
-            planner(name=name, sessions=planning, current=current, names=names, context=context,
-                    config=config, library_reader=library_reader,
-                    candidate_reader=pending.read if pending.items else None), timeout=PLANNER_TIMEOUT_SECONDS,
-        )
+        try:
+            result = await asyncio.wait_for(
+                planner(name=name, sessions=planning, current=current, names=names, context=context,
+                        config=config, library_reader=library_reader,
+                        candidate_reader=pending.read if pending.items else None), timeout=PLANNER_TIMEOUT_SECONDS,
+            )
+        except TimeoutError as exc:
+            raise PlanningDeferred("Candidate planner could not finish within its request budget") from exc
         result = result or {"action": DecisionAction.SKIP, "rationale": "planner returned no proposal"}
+        if (context.get("owned_failure_identity_limited") and not result.get("_owned_failure_repair")
+                and not (context.get("methodology_identity_limited") or context.get("experience_identity_limited"))):
+            return {"action": DecisionAction.SKIP,
+                    "rationale": "No corroborated source repair with limited user identity"}, None, {}, {}
         if result.get("target_candidate_id"):
             target, bundle, sources, conflicts, inputs = await pending.prepare(
                 result, context=context, config=config, current=current,
@@ -86,10 +155,17 @@ async def _prepare_branch(task, services, *, name, planning, current, names, con
             async with services.tx.tenant_tx(task.tenant_id) as conn:
                 library = SkillLibraryRepository(services.tx)
                 head = await library.get_skill(conn, target["skill_name"])
+                target_published = {}
+                if head and (head.get("backend") == "managed-agents" or any(
+                    experience_directory(path)
+                    for path in changed_paths(bundle, candidate_skill_bundle(material))
+                )):
+                    target_published = await library.read_version_bundle(conn, target["skill_name"], head["version"])
                 if head and head.get("backend") == "managed-agents":
-                    material["_baseline_bundle"] = encode_bundle_payload(
-                        await library.read_version_bundle(conn, target["skill_name"], head["version"]),
-                    )
+                    material["_baseline_bundle"] = encode_bundle_payload(target_published)
+                    material["_target_native_identity"] = _native_identity(head)
+            if not _check_formal_bundle(bundle, candidate_skill_bundle(material), target_published):
+                return _nonformal(result)
             if (head["version"] if head else 0) != target["base_version"]:
                 raise CandidateStateError("selected Candidate published baseline changed")
             material["_target_reset_at"] = head.get("evolution_reset_at") if head else None
@@ -105,6 +181,7 @@ async def _prepare_branch(task, services, *, name, planning, current, names, con
             if result["action"] == DecisionAction.OPTIMIZE_DESC:
                 proposed["content"] = current["content"]
         target_bundle, target_editable, target_version, target_revision = working_bundle, editable, None, 0
+        target_published = working_bundle if published is None else published
         target_reset_at = None
         if not current and proposed.get("name") in names:
             # A create-group planner can select an existing library Skill.
@@ -120,7 +197,10 @@ async def _prepare_branch(task, services, *, name, planning, current, names, con
                     if target_live["status"] == "validating":
                         raise CandidateStateError("selected existing Skill Candidate is validating")
                     target_revision = target_live["revision"]
-                    target_bundle = await candidates.read_bundle(conn, target_live["candidate_id"])
+                    if not await is_operator_methodology_seed(candidates, conn, target_live):
+                        target_bundle = await candidates.read_bundle(conn, target_live["candidate_id"])
+                        if experience_only(target_published, target_bundle):
+                            return _nonformal(result)
             target_version = target_head["version"]
             target_reset_at = target_head.get("evolution_reset_at")
             target_current = skill_payload(proposed["name"], target_bundle)
@@ -135,35 +215,71 @@ async def _prepare_branch(task, services, *, name, planning, current, names, con
             editable_paths=target_editable, extensions=config.get("bundle_text_extensions"),
             max_file_bytes=config.get("bundle_edit_max_bytes"), allow_delete=config.get("bundle_allow_delete"),
         )
+        if (not _check_formal_bundle(target_bundle, candidate_skill_bundle(material), target_published)
+                or experience_only(target_published, candidate_skill_bundle(material))):
+            return _nonformal(result)
+        if candidate_skill_bundle(material) == target_bundle:
+            return ({"action": DecisionAction.SKIP, "rationale": "Formal proposal did not change the Skill",
+                     "agent_audit": result.get("agent_audit")}, None, {}, {})
         if target_version is not None:
             material["_target_base_version"] = target_version
             material["_target_candidate_revision"] = target_revision
             material["_target_reset_at"] = target_reset_at
             if target_head.get("backend") == "managed-agents":
                 material["_baseline_bundle"] = encode_bundle_payload(target_published)
+                material["_target_native_identity"] = _native_identity(target_head)
         static = await asyncio.to_thread(validate_candidate_bundle, material)
         return result, material, diff, static
 
     # The planner may mutate its working context; synthesis gets the same
     # Evidence snapshot, without this round's proposal or classification.
-    dataset_work = asyncio.create_task(asyncio.wait_for(
-        case_synthesizer(
-            skill_name=name, sessions=copy.deepcopy(planning), candidate_skill={},
-            evidence_context=copy.deepcopy({k: v for k, v in context.items() if k != "pending_candidates"}),
-        ), timeout=CASE_SYNTHESIS_TIMEOUT_SECONDS,
-    ))
+    methods = context.get("corroborated_methodologies") or []
+    source_failure = bool(context.get("repeated_owned_failures"))
+
+    def synthesize(method_subset, *, require_coverage=False, promotion=False):
+        relevant = {row["session_id"] for method in method_subset for row in method["evidence"]}
+        if promotion:
+            relevant.update(ref["session_id"] for lead in context[CONTEXT_KEY] for ref in lead["sources"])
+        replay_evidence = sorted(planning, key=lambda s: s["session_id"] not in relevant)
+        evidence_context = {k: v for k, v in context.items() if k not in {
+            "pending_candidates", "corroborated_methodologies", "experience_inputs",
+        }}
+        if method_subset:
+            evidence_context["corroborated_methodologies"] = method_subset
+            evidence_context["require_methodology_coverage"] = require_coverage
+        if promotion:
+            evidence_context["recurrence_replay_guidance"] = (
+                "Use the cited outcomes to test the shared behavior on new inputs and include a nearby "
+                "out-of-scope task where the rule should not trigger. Do not copy the reference text as requirements."
+            )
+        return asyncio.create_task(asyncio.wait_for(
+            case_synthesizer(
+                skill_name=name, sessions=copy.deepcopy(replay_evidence), candidate_skill={},
+                evidence_context=copy.deepcopy(evidence_context),
+            ), timeout=(SOURCE_REPAIR_CASE_SYNTHESIS_TIMEOUT_SECONDS if source_failure and not method_subset
+                        else CASE_SYNTHESIS_TIMEOUT_SECONDS),
+        ))
+
+    # Reference review has no Dataset. When there are experience drafts, wait
+    # for a formal edit before starting Case synthesis.
+    dataset_work = None if context.get("experience_inputs") or context.get(CONTEXT_KEY) else synthesize(methods)
     proposal_work = asyncio.create_task(propose())
 
     async def wait(work):
         while not work.done():
             watched = {work}
-            if work is proposal_work and not dataset_work.done():
+            if work is proposal_work and dataset_work is not None and not dataset_work.done():
                 watched.add(dataset_work)
             await asyncio.wait(watched, timeout=RESOURCE_HEARTBEAT_SECONDS, return_when=asyncio.FIRST_COMPLETED)
             if work.done():
                 break
-            if dataset_work.done() and not dataset_work.cancelled() and dataset_work.exception() is not None:
-                raise dataset_work.exception()
+            if (dataset_work and dataset_work.done() and not dataset_work.cancelled()
+                    and dataset_work.exception() is not None):
+                error = dataset_work.exception()
+                # Preserve planning when Replay evidence is unavailable.
+                # The proposal may narrow the cases needed or skip outright.
+                if not (work is proposal_work and isinstance(error, (CrossSessionCaseSynthesisError, TimeoutError))):
+                    raise error
             async with services.tx.tenant_tx(task.tenant_id) as conn:
                 await services.tasks.require_current(conn, task)
                 if not await guard.heartbeat(conn, handle, lease_seconds=600):
@@ -174,16 +290,71 @@ async def _prepare_branch(task, services, *, name, planning, current, names, con
         result, material, diff, static = await wait(proposal_work)
         if material is None:
             return result, material, diff, static, []
-        candidate_cases = copy.deepcopy(await wait(dataset_work))
+        selected = linked_methodologies(result, methods, planning)
+        recurrence = material["name"] == name and cites_recurrence(result, context.get(CONTEXT_KEY) or [], planning)
+        if (context.get("experience_identity_limited") and not recurrence and not selected
+                and not result.get("_owned_failure_repair")):
+            return ({"action": DecisionAction.SKIP, "rationale": "No independently sourced experience cited",
+                     "agent_audit": result.get("agent_audit")}, None, {}, {}, [])
+        if (context.get("methodology_identity_limited") and not selected
+                and not recurrence and not result.get("_owned_failure_repair")):
+            return ({"action": DecisionAction.SKIP, "rationale": "No cited, corroborated methodology in proposal",
+                     "agent_audit": result.get("agent_audit")}, None, {}, {}, [])
+        if dataset_work is None:
+            dataset_work = synthesize(selected, require_coverage=bool(selected), promotion=recurrence)
+        elif result.get("_owned_failure_repair") and not selected and methods:
+            dataset_work.cancel()
+            await asyncio.gather(dataset_work, return_exceptions=True)
+            dataset_work = synthesize([])
+        selected_ids = {method["methodology_id"] for method in selected}
+        def covered(cases):
+            return {(case.get("provenance") or {}).get("methodology_id") for case in cases}
+
+        try:
+            try:
+                candidate_cases = copy.deepcopy(await wait(dataset_work))
+            except CrossSessionCaseSynthesisError:
+                if not selected_ids:
+                    raise
+                candidate_cases = []
+            if selected_ids and covered(candidate_cases) != selected_ids:
+                dataset_work = synthesize(selected, require_coverage=True)
+                candidate_cases = copy.deepcopy(await wait(dataset_work))
+            if selected_ids and covered(candidate_cases) != selected_ids:
+                raise CrossSessionCaseSynthesisError(
+                    "Candidate's Replay Cases do not cover its corroborated methodologies")
+        except (CrossSessionCaseSynthesisError, TimeoutError) as exc:
+            result["replay_preparation"] = {
+                "status": "unavailable", "reason": str(exc) or "Replay Case synthesis timed out",
+            }
+            candidate_cases = []
         # New Skill names only become available when planning finishes.
         for case in candidate_cases:
             case["skill_ids"] = [material["name"]]
         return result, material, diff, static, candidate_cases
     finally:
-        for work in (proposal_work, dataset_work):
+        tasks = [work for work in (proposal_work, dataset_work) if work is not None]
+        for work in tasks:
             if not work.done():
                 work.cancel()
-        await asyncio.gather(proposal_work, dataset_work, return_exceptions=True)
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+def linked_methodologies(result, methods, sessions):
+    claims = (result.get("evidence_classification") or {}).get("team_skill") or []
+    sources = {s["session_id"]: independent_session_id(s) for s in sessions}
+    selected = []
+    for method in methods:
+        available = {row["session_id"] for row in method["evidence"]}
+        for claim in claims:
+            if not isinstance(claim, dict) or claim.get("methodology_id") != method["methodology_id"]:
+                continue
+            ids = claim.get("supporting_session_ids")
+            if (isinstance(ids, list) and all(isinstance(i, str) and i in available for i in ids)
+                    and len({sources[i] for i in ids if i in sources}) >= 2):
+                selected.append(method)
+                break
+    return selected
 
 
 async def _inputs(task, services, payload, repo):
@@ -199,7 +370,7 @@ async def _inputs(task, services, payload, repo):
     while len(selected) < limit:
         async with services.tx.tenant_tx(task.tenant_id) as conn:
             page = await SessionQueries(services.tx).evolution_page(
-                conn, session_ids=ids, after=cursor, limit=200,
+                conn, session_ids=ids, after=cursor, limit=200, include_skipped=True,
             )
             consumed = await repo.consumed(conn, page)
         if not page:
@@ -227,6 +398,49 @@ async def _inputs(task, services, payload, repo):
     return selected
 
 
+def _nonformal(result):
+    return ({"action": DecisionAction.SKIP, "rationale": "Reference notes are produced by experience distillation",
+             "agent_audit": result.get("agent_audit")}, None, {}, {})
+
+
+async def _checkpoint_evidence(task, services, repo, guard, handle, *, key, planning, field, run,
+                               identity=None):
+    async with services.tx.tenant_tx(task.tenant_id) as conn:
+        saved = await repo.branch(conn, task.task_id, key)
+    inputs = sorted((s["session_id"], s.get("content_hash", "")) for s in planning)
+    if saved is not None:
+        if saved.get("evidence_inputs") == [list(i) for i in inputs] and saved.get("identity") == identity:
+            return saved[field]
+        if "evidence_inputs" not in saved and field == "methods":
+            return saved[field] if set(saved["input_session_ids"]) == {sid for sid, _ in inputs} else []
+        return []  # This command's checkpoint is stale.
+    work = asyncio.create_task(asyncio.wait_for(run(), timeout=PLANNER_TIMEOUT_SECONDS))
+    try:
+        while not work.done():
+            await asyncio.wait({work}, timeout=RESOURCE_HEARTBEAT_SECONDS)
+            if not work.done():
+                async with services.tx.tenant_tx(task.tenant_id) as conn:
+                    await services.tasks.require_current(conn, task)
+                    if not await guard.heartbeat(conn, handle, lease_seconds=600):
+                        raise RuntimeError("evolution resource lease lost")
+        try:
+            value = work.result()
+        except TimeoutError as exc:
+            raise EvidenceStageTimeout(str(exc) or "Model evidence stage timed out") from exc
+    finally:
+        if not work.done():
+            work.cancel()
+            await asyncio.gather(work, return_exceptions=True)
+    async with services.tx.tenant_tx(task.tenant_id) as conn:
+        await services.tasks.require_current(conn, task)
+        await repo.save_branch(
+            conn, tenant_id=task.tenant_id, command_id=task.task_id, key=key, session_ids=[],
+            result={"evidence_inputs": [list(i) for i in inputs], "identity": identity, field: value,
+                    **({"requires_scope_review": True} if field == "notes" else {})},
+        )
+    return value
+
+
 class LLMSkillPlanner:
     """Adapter to the existing LLM planner; no server, storage or lifecycle."""
     def __init__(self, llm):
@@ -234,13 +448,31 @@ class LLMSkillPlanner:
 
     async def __call__(self, *, name, sessions, current, names, context, config, library_reader,
                        candidate_reader=None):
-        from team_skills.evolution.stages.execute import create_skill_from_sessions, evolve_skill_from_sessions
+        from team_skills.evolution.owned_failures import plan_owned_failure
+        from team_skills.evolution.stages.execute import (
+            _llm_trace_kwargs,
+            _stage_call_options,
+            create_skill_from_sessions,
+            evolve_skill_from_sessions,
+        )
 
         if name == NO_SKILL_KEY:
             return await create_skill_from_sessions(
                 self.llm, sessions, names, evolution_context=context, library_reader=library_reader,
                 candidate_reader=candidate_reader,
             )
+        if current and (findings := context.get("repeated_owned_failures")):
+            proposal = await plan_owned_failure(
+                self.llm, name, current, findings,
+                call_options=_stage_call_options("evolve_skill", max_tokens=4096, temperature=0.2),
+                trace_kwargs=_llm_trace_kwargs("owned_failure_repair", skill_name=name, sessions=sessions),
+            )
+            if proposal:
+                return proposal
+            if context.get("owned_failure_identity_limited") and not (
+                context.get("methodology_identity_limited") or context.get("experience_identity_limited")
+            ):
+                return None
         return await evolve_skill_from_sessions(
             self.llm, name, sessions, current, names, evolution_context=context,
             candidate_reader=candidate_reader,
@@ -289,9 +521,19 @@ async def _cycle(task, services, p, config, planner, case_synthesizer, payloads,
     cands = CandidateRepository(services.tx)
     await recover_failed_validations(services, task.tenant_id)
     pending_catalog = await PendingCandidates.load(cands, services.tx, task.tenant_id, config)
+    signal_cache = TurnSignalCache()
     manual_ids = set(p.get("session_ids") or []) if p.get("reprocess") is True else set()
     descriptors = await _inputs(task, services, p, repo)
     sessions = await load_sessions(descriptors, payloads)
+    target_skill = p.get("target_skill") if manual_ids else None
+    session_groups = groups(sessions)
+    if isinstance(p.get("retry_groups"), dict):
+        session_groups = {
+            name: [s for s in group if s["session_id"] in set(p["retry_groups"][name])]
+            for name, group in session_groups.items() if name in p["retry_groups"]
+        }
+    if target_skill and not session_groups.get(target_skill):
+        raise ValueError("Target Skill has no explicit use in the selected Sessions")
     async with services.tx.tenant_tx(task.tenant_id) as conn:
         names = [s["name"] for s in await library.list_skills(conn)]
 
@@ -306,22 +548,31 @@ async def _cycle(task, services, p, config, planner, case_synthesizer, payloads,
                 raise RuntimeError("evolution resource lease lost")
             saved = await repo.branch(conn, task.task_id, name)
             historical = await repo.evidence(conn, name)
-            head = await library.get_skill(conn, name)
+            head = await library.lock_evolution_head(conn, name)
+            if (head or {}).get("deleted"):
+                head = None
             published = await library.read_version_bundle(conn, name, head["version"]) if head else {}
             live = await cands.live_for_skill(conn, name)
-            if live and head and live["base_version"] != head["version"]:
-                await cands.archive_for_skill(
-                    conn, tenant_id=task.tenant_id, skill_name=name, actor="ma-cloud",
-                    reason="Cloud Skill baseline changed; generate a fresh Candidate from the current cloud Bundle",
-                )
-                live = None
-            working_bundle = await cands.read_bundle(conn, live["candidate_id"]) if live else published
-            pattern_context, pattern_refs = compact_context(
-                await ExperienceRepository(services.tx).patterns(conn, name),
+            fusion_issue = ""
+            if live and not current_baseline(live, head) and live["status"] == "open":
+                try:
+                    live = await rebase_candidate(
+                        conn, services.tx, tenant_id=task.tenant_id, item=live, head=head,
+                        limits=config.bundle_limits, latest=published,
+                    )
+                except CandidateStateError as exc:
+                    fusion_issue = str(exc)
+            operator_seed = await is_operator_methodology_seed(cands, conn, live)
+            working_bundle = (
+                await cands.read_bundle(conn, live["candidate_id"])
+                if live and not operator_seed and not fusion_issue else published
             )
+            prior_experience = (await published_experience_batch(conn, cands, head)
+                                if any(map(experience_path, published)) else {})
         boundary = head.get("evolution_reset_at") if head else None
         group = [s for s in group if s["session_id"] in manual_ids or after_reset(s, boundary)]
         exclusion_reasons = []
+        current_execution = None
         fingerprints = getattr(services, "extras", {}).get("ma_automatic_fingerprints")
         if fingerprints:
             from team_replay.fingerprints import ineligibility_reason
@@ -341,10 +592,6 @@ async def _cycle(task, services, p, config, planner, case_synthesizer, payloads,
                         else:
                             output.append(item)
             group, historical = eligible_group, eligible_history
-            async with services.tx.tenant_tx(task.tenant_id) as conn:
-                pattern_context, pattern_refs = compact_context(
-                    await ExperienceRepository(services.tx).patterns(conn, name),
-                )
         if not group:
             return {"skill_name": name, "session_ids": [], "action": "skip",
                     "rationale": "; ".join(sorted(set(exclusion_reasons)))
@@ -362,13 +609,13 @@ async def _cycle(task, services, p, config, planner, case_synthesizer, payloads,
             return saved
         current = skill_payload(name, working_bundle)
         current_ids = {s["session_id"] for s in group}
-        planning = group + [s for s in historical if s["session_id"] not in current_ids]
+        planning = group if target_skill else group + [s for s in historical if s["session_id"] not in current_ids]
         context = {
             "pending_candidates": pending_catalog.cards(),
             "skill_name": name, "total_evidence_sessions": len(planning),
-            "current_session_count": len(group), "active_candidate_job_id": live["candidate_id"] if live else "",
-            "active_candidate_feedback": evolution_feedback(live["evaluation"]) if live else {},
-            "experience_patterns": pattern_context,
+            "current_session_count": len(group),
+            "active_candidate_job_id": live["candidate_id"] if live and not operator_seed else "",
+            "active_candidate_feedback": evolution_feedback(live["evaluation"]) if live and not operator_seed else {},
             "execution_provenance": [provenance for s in planning if (provenance := execution_provenance(s))],
         }
         manual = {
@@ -387,8 +634,104 @@ async def _cycle(task, services, p, config, planner, case_synthesizer, payloads,
         )
         if current:
             current["_editable_bundle_files"] = editable
-        gap = ("Skill Candidate validation is running; retain Evidence for the next evolution"
-               if live and live["status"] == "validating" else evidence_gap(planning, config))
+            if findings := repeated_owned_failures(name, group, editable):
+                context["repeated_owned_failures"] = findings
+        notes = []
+        experience_status = None
+        experience_candidate = None
+        incorporated = {}
+        staged_bundle = None
+        batch = experience_batch(live, working_bundle, working_bundle, [], prior_experience)
+        experience_paths_changed = []
+        experience_replaced_snapshot = False
+        distiller = getattr(services, "extras", {}).get("skill_experience_distiller")
+        if published and distiller:
+            experience_context = {**published, **{path: data for path, data in working_bundle.items()
+                                                   if experience_path(path)}}
+            notes = await _checkpoint_evidence(
+                task, services, repo, guard, handle, key=f"__experience__:{name}", planning=planning,
+                field="notes", identity=["production-evidence-v5", ADMISSION_VERSION, head["version"],
+                                         _native_identity(head) and list(_native_identity(head))],
+                run=lambda: distiller(name=name, sessions=planning, published=experience_context, config=config),
+            )
+            if notes:
+                try:
+                    experience_candidate, experience_status, staged_bundle, incorporated, staged_batch = (
+                        await stage_distilled_experience(
+                            task, services, library=library, head=head, published=published, notes=notes,
+                            limits=config.bundle_limits, actor="experience-distillation", config=config,
+                        )
+                    )
+                except CandidateStateError:
+                    experience_status = "merge_conflict"
+                accepted_notes = [note for note in notes if digest(note["markdown"].strip()) in incorporated]
+                if accepted_notes:
+                    context["experience_inputs"] = accepted_notes
+                if experience_candidate:
+                    old_revision = live["revision"] if live else 0
+                    expected_revision = old_revision + int(
+                        experience_status in {"candidate_created", "merged_into_candidate"}
+                    )
+                    experience_replaced_snapshot = (
+                        experience_candidate["revision"] != expected_revision
+                        or (live is not None and experience_candidate["candidate_id"] != live["candidate_id"])
+                        or (live is None and experience_status != "candidate_created")
+                    )
+                    live = experience_candidate
+                if staged_bundle is not None and not experience_replaced_snapshot:
+                    experience_paths_changed = sorted(path for path in changed_paths(working_bundle, staged_bundle)
+                                                      if experience_path(path))
+                    working_bundle = staged_bundle
+                    batch = staged_batch or batch
+                    current = skill_payload(name, working_bundle)
+                    editable = select_editable_files(
+                        working_bundle, extensions=config.get("bundle_text_extensions"),
+                        max_file_bytes=config.get("bundle_edit_max_bytes"),
+                        max_prompt_bytes=config.get("bundle_prompt_max_bytes"),
+                    )
+                    current["_editable_bundle_files"] = editable
+        recurrence_pool = planning if target_skill else await add_historical_sources(
+            task, services, repo, name, planning, batch, current_execution,
+        )
+        if leads := recurring_experiences(batch, working_bundle, recurrence_pool):
+            planning = await read_originals(task, services, recurrence_pool, leads, payloads)
+            context[CONTEXT_KEY] = leads
+            if queries := recurring_query_context(leads, planning):
+                context["recurring_query_context"] = queries
+            context["total_evidence_sessions"] = len(planning)
+            context["execution_provenance"] = [item for s in planning if (item := execution_provenance(s))]
+        gap = evidence_gap(planning, config)
+        identity_only = gap == "insufficient distinct users for team evidence"
+        miner = getattr(services, "extras", {}).get("skill_methodology_miner")
+        if fusion_issue:
+            gap, identity_only = fusion_issue, False
+        elif experience_replaced_snapshot:
+            gap, identity_only = "Candidate changed while experience was being extracted", False
+        elif live and live["status"] == "validating":
+            gap = "Skill Candidate validation is running; retain Evidence for the next evolution"
+            identity_only = False
+        anonymous_repair = identity_only and bool(context.get("repeated_owned_failures"))
+        if anonymous_repair:
+            gap = ""
+            context["owned_failure_identity_limited"] = True
+        methods = []
+        if miner and (not gap or identity_only):
+            methods = await _checkpoint_evidence(
+                task, services, repo, guard, handle, key=f"__methodology__:{name}", planning=planning,
+                field="methods", run=lambda: miner(
+                    name=name, sessions=planning, config=config, min_sessions=int(config.get("min_group_sessions")),
+                    min_users=int(config.get("min_group_users")), signal_cache=signal_cache,
+                ),
+            )
+        anonymous_draft = identity_only and bool(methods)
+        recurrence_draft = identity_only and bool(context.get(CONTEXT_KEY))
+        if recurrence_draft:
+            context["experience_identity_limited"] = True
+        if anonymous_draft or recurrence_draft:
+            gap = ""
+        if methods:
+            context["corroborated_methodologies"] = methods
+            context["methodology_identity_limited"] = anonymous_draft
         if gap:
             result, material, diff, static, candidate_cases = (
                 {"action": DecisionAction.SKIP, "rationale": gap}, None, {}, {}, [],
@@ -396,7 +739,7 @@ async def _cycle(task, services, p, config, planner, case_synthesizer, payloads,
         else:
             result, material, diff, static, candidate_cases = await _prepare_branch(
                 task, services, name=name, planning=planning, current=current, names=names, context=context,
-                working_bundle=working_bundle, editable=editable, config=config, planner=planner,
+                working_bundle=working_bundle, published=published, editable=editable, config=config, planner=planner,
                 case_synthesizer=case_synthesizer, library_reader=library_reader, guard=guard, handle=handle,
                 pending=pending_catalog,
             )
@@ -406,9 +749,35 @@ async def _cycle(task, services, p, config, planner, case_synthesizer, payloads,
             "evolution_reset_at": boundary.isoformat() if boundary else None,
             "execution_provenance": context["execution_provenance"],
             "agent_audit": result.get("agent_audit") or [],
+            **({"methodologies": methods, "identity_limited": anonymous_draft} if methods else {}),
         }
+        if experience_status is not None:
+            record["experience"] = {
+                "status": experience_status,
+                **({"incorporated": incorporated} if incorporated else {}),
+                "paths": experience_paths_changed,
+            }
+            if experience_candidate:
+                record["experience"]["candidate_id"] = experience_candidate["candidate_id"]
+                if experience_status in {"candidate_created", "merged_into_candidate"}:
+                    record.update(action=experience_status, candidate_id=experience_candidate["candidate_id"],
+                                  candidate_revision=experience_candidate["revision"])
+            if experience_status in {
+                "publication_in_progress", "baseline_changed", "baseline_unavailable",
+                "candidate_changed", "consolidation_deferred",
+            }:
+                record["experience"]["retry_pending"] = True
         if manual:
             record["manual_reprocess"] = context["manual_reprocess"]
+        if replay_preparation := result.get("replay_preparation"):
+            record["validation_acceptance"] = replay_preparation
+        selected_methods = linked_methodologies(result, methods, planning)
+        identity_limited = anonymous_repair or anonymous_draft or recurrence_draft or any(
+            method["identity_scope"] == "cross_session_identity_unknown" for method in selected_methods
+        )
+        if selected_methods:
+            record["selected_methodology_ids"] = [method["methodology_id"] for method in selected_methods]
+            record["identity_limited"] = identity_limited
         from team_skills.library.store import snapshot
         cloud = snapshot(services.tx)
         if cloud and cloud.managed(material["name"] if material else name):
@@ -423,7 +792,9 @@ async def _cycle(task, services, p, config, planner, case_synthesizer, payloads,
             if expected_version is None:
                 expected_version = head["version"] if head else 0
             expected_reset = material.get("_target_reset_at", boundary) if material else boundary
+            expected_native = (material or {}).get("_target_native_identity", _native_identity(head))
             if ((latest_head["version"] if latest_head else 0) != expected_version
+                    or _native_identity(latest_head) != expected_native
                     or (latest_head.get("evolution_reset_at") if latest_head else None) != expected_reset
                     or (material and any(s["session_id"] not in manual_ids
                                          and not after_reset(s, expected_reset) for s in planning))):
@@ -447,20 +818,43 @@ async def _cycle(task, services, p, config, planner, case_synthesizer, payloads,
                 expected_candidate = material.get("_target_candidate_revision", live["revision"] if live else 0)
                 if (latest["revision"] if latest else 0) != expected_candidate:
                     raise CandidateStateError("candidate changed while the planner was running")
+                if await is_operator_methodology_seed(cands, conn, latest):
+                    if latest["status"] != "open":
+                        raise CandidateStateError("operator methodology seed is still validating")
+                    await cands.archive_for_skill(
+                        conn, tenant_id=task.tenant_id, skill_name=material["name"], actor="evolution",
+                        reason="Superseded by a separately generated Worker proposal from the published baseline",
+                    )
+                candidate_bundle = candidate_skill_bundle(material)
+                source_detail = {}
+                if material["name"] == name and head:
+                    diff = diff_skill_bundles(published, candidate_bundle)
+                    if batch.get("sources") or batch.get("incorporated"):
+                        final_batch = experience_batch(None, working_bundle, candidate_bundle, [], batch)
+                        source_detail = {
+                            "experience_batch": final_batch, "experience": {"sources": final_batch["sources"]},
+                        }
                 candidate = await cands.create(
                     conn, tenant_id=task.tenant_id, skill_name=material["name"],
-                    bundle=candidate_skill_bundle(material), limits=config.bundle_limits,
+                    bundle=candidate_bundle, limits=config.bundle_limits,
                     proposed_action="update" if head else "create", base_version=head["version"] if head else 0,
                     detail={
                         "rationale": record["rationale"], "session_ids": record["session_ids"],
-                        "pattern_refs": pattern_refs,
                         "evidence_classification": result.get("evidence_classification") or {},
                         "agent_audit": result.get("agent_audit") or [],
+                        "generation": {"actor": "evolution", "command_id": task.task_id},
                         "evolution_context": context, "replay_cases": candidate_cases,
                         "execution_provenance": context["execution_provenance"],
                         "edit_summary": material.get("edit_summary") or {},
                         "file_changes": material.get("file_changes") or [], "bundle_diff": diff,
                         "static_validation": static,
+                        **source_detail,
+                        **({"replay_preparation": replay_preparation} if replay_preparation else {}),
+                        **({"identity_limited": True} if identity_limited else {}),
+                        **({
+                            "methodologies": methods, "identity_limited": identity_limited,
+                            "selected_methodology_ids": record.get("selected_methodology_ids") or [],
+                        } if methods else {}),
                         **({"candidate_consolidation": {"inputs": merge_inputs, "action": str(result["action"])}}
                            if merge_inputs else {}),
                         **({"baseline_bundle": material.get("_baseline_bundle") or encode_bundle_payload(published),
@@ -479,8 +873,11 @@ async def _cycle(task, services, p, config, planner, case_synthesizer, payloads,
                               candidate_revision=candidate["revision"])
                 if merge_inputs:
                     record["merged_candidate_ids"] = [item["candidate_id"] for item in merge_inputs[1:]]
-                if config.get("auto_evaluate"):
-                    mode = "auto" if config.get("publish_mode") == "automatic" else "evaluate"
+                if config.get("auto_evaluate") and not replay_preparation:
+                    mode = "auto" if config.get("publish_mode") == "automatic" and not identity_limited else "evaluate"
+                    if any(experience_path(path) and path in candidate_bundle
+                           for path in changed_paths(published, candidate_bundle)):
+                        mode = "evaluate"
                     try:
                         # Acceptance can fail on unavailable historical Replay
                         # inputs. Roll it back without discarding the proposal.
@@ -507,9 +904,23 @@ async def _cycle(task, services, p, config, planner, case_synthesizer, payloads,
 
     async def bounded_group(name, group):
         async with slots:
-            return await prepare_group(name, group)
+            try:
+                return await prepare_group(name, group)
+            except (MethodologyOutputError, EvidenceStageTimeout) as exc:
+                # Successful groups and any earlier experience checkpoint remain
+                # usable; retain this group's inputs for a subsequent cycle.
+                return {
+                    "skill_name": name, "session_ids": [s["session_id"] for s in group],
+                    "action": "evidence_extraction_failed", "rationale": str(exc),
+                }
+            except (PlanningDeferred, TimeoutError) as exc:
+                return {
+                    "skill_name": name, "session_ids": [s["session_id"] for s in group],
+                    "action": "planning_deferred", "rationale": str(exc) or "Candidate preparation timed out",
+                }
 
-    pending = [asyncio.create_task(bounded_group(name, group)) for name, group in groups(sessions).items()]
+    pending = [asyncio.create_task(bounded_group(name, group)) for name, group in session_groups.items()
+               if not target_skill or name == target_skill]
     try:
         # Keep successful sibling checkpoints when one group fails. Cancellation
         # still stops every planner and synthesis branch before releasing leases.
@@ -526,9 +937,40 @@ async def _cycle(task, services, p, config, planner, case_synthesizer, payloads,
         await asyncio.gather(*pending, return_exceptions=True)
     async with services.tx.tenant_tx(task.tenant_id) as conn:
         await services.tasks.require_current(conn, task)
-        await repo.consume(conn, tenant_id=task.tenant_id, command_id=task.task_id, sessions=descriptors)
+        failed = [r for r in records if r["action"] in {"evidence_extraction_failed", "planning_deferred"}
+                  or (r.get("experience") or {}).get("retry_pending")]
+        failed_sessions = {sid for r in failed for sid in r["session_ids"]}
+        if not target_skill:
+            await repo.consume(
+                conn, tenant_id=task.tenant_id, command_id=task.task_id,
+                sessions=[s for s in descriptors if s["session_id"] not in failed_sessions],
+            )
+        retry_job_id = ""
+        retry_round = int(p.get("retry_round") or 0)
+        if failed_sessions and retry_round < MAX_EVOLUTION_RETRIES:
+            retry_ids = sorted(failed_sessions)
+            retry_groups = {r["skill_name"]: sorted(set(r["session_ids"])) for r in failed}
+            retry_job_id = "evolve:retry:" + hashlib.sha256(
+                (task.task_id + f":{retry_round + 1}").encode()
+            ).hexdigest()[:24]
+            request = {"session_ids": retry_ids, "reprocess": True}
+            if target_skill:
+                request["target_skill"] = target_skill
+            await enqueue_command(
+                conn, services, tenant_id=task.tenant_id, command_id=retry_job_id, kind="skill.evolve",
+                request=request,
+                payload={
+                    **request, "actor": p.get("actor") or "evolution",
+                    "connection_id": p.get("connection_id", ""),
+                    "config": p.get("config") or {}, "config_revision": p.get("config_revision"),
+                    "accepted_at": p.get("accepted_at") or datetime.now(timezone.utc).isoformat(),
+                    "retry_round": retry_round + 1,
+                    "retry_groups": retry_groups,
+                },
+            )
         await repo.finish(conn, task.task_id, {
-            "status": "completed", "sessions": len(sessions), "evolutions": records,
+            "status": "partial" if failed else "completed", "sessions": len(sessions), "evolutions": records,
             "candidates_queued": sum(r["action"] == "candidate_created" for r in records),
+            **({"retry_job_id": retry_job_id} if retry_job_id else {}),
         })
     return HandlerResult.succeed(task.task_id)

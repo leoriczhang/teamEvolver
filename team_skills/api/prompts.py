@@ -195,6 +195,7 @@ def create_router(services):
             if not session:
                 raise HTTPException(404, "Session not found")
             snapshot = await asyncio.to_thread(services.extras["session_payloads"].get_session, session["content_ref"])
+            snapshot = {**snapshot, "session_id": session["session_id"]}
             command, _ = await enqueue_command(
                 conn,
                 services,

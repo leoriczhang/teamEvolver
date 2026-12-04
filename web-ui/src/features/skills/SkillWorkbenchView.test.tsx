@@ -65,6 +65,12 @@ beforeEach(() => { mockApi.mockReset(); mockApi.mockImplementation(mockRequest);
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe("Skill code workbench", () => {
+  it("opens SKILL.md for the exact skill from a reference URL", async () => {
+    window.history.replaceState(null, "", "/?view=workspace&skill_ref=demo");
+    render(<SkillWorkbenchView active user={user} />);
+    expect(await screen.findByRole("textbox", { name: "代码编辑器 SKILL.md" })).toHaveValue(md);
+  });
+
   it("reads the selected cloud connection and refreshes same-name files when switching", async () => {
     mockApi.mockImplementation(async (path, init) => {
       if (path === "/api/ma/connections") return { connections: [

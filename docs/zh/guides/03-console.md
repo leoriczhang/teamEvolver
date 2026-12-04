@@ -32,10 +32,10 @@
 | 工作台 | 运行状态 | `health` | 租户管理员 |
 | 智能体与能力 | 平台资产 | `platform` | 租户管理员 |
 | 智能体与能力 | 成员与接入 | `members` | 租户管理员 |
-| Agent 上下文 | 经验库 | `experiences` | 成员 |
 | Agent 上下文 | 记忆库 | `memory-library` | 成员 |
 | Agent 上下文 | 资源库 | `resource-library` | 成员 |
 | 进化与实验 | 数据集 | `datasets` | 成员 |
+| 进化与实验 | 进化日报 | `daily-evolution-report` | 租户管理员 |
 | 进化与实验 | 进化链路 | `prompt-studio` | 租户管理员 |
 | 审查与发布 | 审查与发布入口 | `review-center` | 成员 |
 | 审查与发布 | 权限审计 | `identity-audit` | 平台管理员 |
@@ -74,7 +74,7 @@
 | 进化审计 | `audit` | 每个进化周期消费的 Session、生成的 Candidate 和发布结果 |
 | 过滤审计 | `filter` | Session 入队前的 valuable / chitchat 判别结果 |
 
-Candidate 先经过 Checklist 完成门禁，再按交互轮次、工具调用数、Token 用量比较效率，规则见 [Checklist](../concepts/07-checklist.md)。候选评审支持用户标记 `reviewed`、`rejected`；发布（包括强制发布）会自动标记 `adopted`。
+Candidate 必须通过回放的 Checklist 门禁；完整 A/B 还按交互轮次、工具调用数、Token 用量比较效率，规则见 [Checklist](../concepts/07-checklist.md)。候选评审支持用户标记 `reviewed`、`rejected`；发布后会自动标记 `adopted`。
 
 ### 实验工作台
 
@@ -110,13 +110,14 @@ Agent 使用租户 Key 加声明的 `user_id` 接入，控制台成员关系与 
 
 ## Agent 上下文
 
-### 经验库
+### Skill 内的经验
 
-经验库展示 Session 分析生成的 Skill 错误经验和优秀实践，支持按 Skill 与关键词筛选。经验来自 Session 中的 `used_skills`，不要求对应 Skill 已上传。租户管理员可在同页管理成功经验同步，见 [成功经验同步](./16-successful-experience-sync.md)。
+经验位于 Skill Bundle 中，参见 [Skill 内的经验](./16-skill-experience.md)。
+
 
 ### 记忆库与资源库
 
-「记忆库」切换个人记忆与团队记忆；「资源库」切换个人资源与团队资源。它们与「经验库」同级，分别读取现有作用域，不移动文件。旧链接 `?view=agent-assets` 打开记忆库。
+「记忆库」切换个人记忆与团队记忆；「资源库」切换个人资源与团队资源。它们分别读取现有作用域，不移动文件。旧链接 `?view=agent-assets` 打开记忆库。
 
 | 页面 | 空间 | 根 URI |
 |------|------|--------|
@@ -131,9 +132,13 @@ Agent 使用租户 Key 加声明的 `user_id` 接入，控制台成员关系与 
 
 ## 进化与实验
 
+### 进化日报
+
+默认显示当前租户北京时间昨天的活动，支持选择历史日期。有效轨迹按入库时间统计，并按 MA 连接和父 Session 去重；参与进化的 Session 按实际消费时间单独统计。候选修订保留对应版本的 Prompt 差异节选；没有留存明细的历史修订会标为缺失。验证结果和实际发布在单独的标签页显示。
+
 ### 数据集
 
-数据集页从 Session 创建 Test Dataset，编辑初始 Query、输出 Checklist 与轨迹 Checklist，导出数据集，并发起批量重回放验证。批量重回放的并发数为 1–2，单条超时 30–1800 秒。
+数据集页从 Session 创建 Test Dataset，编辑初始 Query、输出 Checklist 与轨迹 Checklist，导出数据集，并发起批量重回放验证。批量重回放的并发数为 1–2，分支总时限默认为 0（不限）；自定义正数时限至少为 30 秒，运行中可取消。
 
 ### 进化链路
 

@@ -9,11 +9,15 @@ export interface EvalResult {
   summary_only?: boolean;
   replay_details_omitted?: boolean;
   replay?: {
-    validation_method?: "experience_review" | "candidate_execution" | "full_ab";
+    validation_method?: "experience_review" | "experience_only" | "candidate_execution" | "full_ab";
     validation_scope?: string;
     candidate_completed?: number;
     ab_completed?: number;
     ab_verdict?: string;
+    comparison?: {
+      winner: "baseline" | "candidate" | "tie" | "mixed" | "inconclusive";
+      basis: string;
+    };
     basic_validation?: { status: string; scope?: string; issues?: string[] };
     assessment?: { reason: string; evidence_refs: string[]; scope: string; verdict: string; source?: string };
     issues?: string[];

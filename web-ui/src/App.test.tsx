@@ -21,6 +21,14 @@ vi.mock("@/api/client", () => ({
         api_key_present: state.openVikingConfigured,
       };
     }
+    if (path.startsWith("/api/skill-evolution/daily-report?")) {
+      const params = new URL(path, "https://te.test").searchParams;
+      return {
+        day: params.get("day"), tenant_id: state.tenantId,
+        valuable: { rows: 0, logical_sessions: 0 }, consumed_sessions: 0,
+        activity_count: 0, events: [],
+      };
+    }
     return {
       authenticated: true,
       needs_setup: false,
@@ -67,7 +75,6 @@ vi.mock("@/features/operations/HealthView", () => ({
   ),
 }));
 vi.mock("@/features/skills/AuditView", () => ({ default: () => <div>audit-body</div> }));
-vi.mock("@/features/skills/ExperienceLibraryView", () => ({ default: () => <div>experience-library-body</div> }));
 vi.mock("@/features/sessions/SessionFilterView", () => ({ default: () => <div>filter-body</div> }));
 vi.mock("@/features/sessions/DataSourcesView", () => ({ default: () => <div>datasource-body</div> }));
 vi.mock("@/features/operations/ObservabilityView", () => ({ default: () => <div>observability-body</div> }));
@@ -110,6 +117,19 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+});
+
+it("opens the tenant daily report from the sidebar and shares the selected day", async () => {
+  render(<App />);
+  const nav = await screen.findByRole("navigation", { name: "主导航" });
+  fireEvent.click(within(nav).getByRole("button", { name: "进化日报" }));
+  expect(await screen.findByText("这一天没有记录到进化产生的候选修订。")).toBeVisible();
+  expect(new URLSearchParams(window.location.search).get("view")).toBe("daily-evolution-report");
+  fireEvent.change(screen.getByLabelText("日报日期"), { target: { value: "2025-08-04" } });
+  fireEvent.click(screen.getByRole("button", { name: "验证与发布" }));
+  expect(await screen.findByText("这一天没有记录到验证或发布活动。")).toBeVisible();
+  expect(new URLSearchParams(window.location.search).get("report_day")).toBe("2025-08-04");
+  expect(api).toHaveBeenCalledWith(expect.stringContaining("day=2025-08-04&section=outcomes"), expect.any(Object));
 });
 
 describe("login restoration", () => {
@@ -174,7 +194,7 @@ describe("original console functionality", () => {
     render(<App />);
     const navigation = await screen.findByRole("navigation", { name: "主导航" });
     await within(navigation).findByRole("button", { name: "实验工作台" });
-    for (const name of ["运行总览", "经验库", "数据源接入", "进化链路",
+    for (const name of ["运行总览", "数据源接入", "进化链路",
       "实验工作台", "记忆库", "资源库", "平台资产", "模型配置", "平台用户", "租户管理", "运行状态"]) {
       expect(within(navigation).getByRole("button", { name })).toBeVisible();
     }
@@ -199,18 +219,15 @@ describe("original console functionality", () => {
     expect(await screen.findByText("platform-assets-body")).toBeVisible();
   });
 
-  it("opens the experience library from the sidebar", async () => {
+  it("groups the published Skill experience browser under Agent context", async () => {
     render(<App />);
     const navigation = await screen.findByRole("navigation", { name: "主导航" });
     const context = within(navigation).getByRole("region", { name: "Agent 上下文" });
-    for (const label of ["经验库", "记忆库", "资源库"]) {
+    for (const label of ["记忆库", "经验库", "资源库"]) {
       expect(within(context).getByRole("button", { name: label })).toBeVisible();
     }
     expect(within(navigation).queryByText("知识与方法")).not.toBeInTheDocument();
     expect(within(navigation).queryByRole("button", { name: "个人与团队资产" })).not.toBeInTheDocument();
-    fireEvent.click(within(navigation).getByRole("button", { name: "经验库" }));
-    expect(screen.getByText("experience-library-body")).toBeVisible();
-    expect(screen.queryByRole("tab", { name: "经验库" })).not.toBeInTheDocument();
   });
 
   it("keeps every project configuration page active after navigation", async () => {

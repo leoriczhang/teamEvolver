@@ -1,5 +1,6 @@
 import { api } from "@/api/client";
 import { Pill, type PillTone } from "@/components/common";
+import { EntityReferences } from "@/components/EntityReferences";
 import type { SessionStage, SessionStageDetail } from "@/features/sessions/api/client";
 import { fmtTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -44,7 +45,7 @@ const VALUES: Record<string, string> = {
   normalize: "标准化", split: "会话切分", analyze: "会话分析", trace_analyze: "Trace 分析", archive: "归档",
 };
 
-function Value({ value, field = "" }: { value: unknown; field?: string }) {
+function Value({ value, field = "", references }: { value: unknown; field?: string; references?: { connectionId?: string } }) {
   if (value === null || value === undefined || value === "") return <span className="text-muted-foreground">—</span>;
   if (typeof value === "boolean") return <span>{value ? "是" : "否"}</span>;
   if (typeof value === "number") {
@@ -65,7 +66,7 @@ function Value({ value, field = "" }: { value: unknown; field?: string }) {
             {trace.is_badcase === true ? "发现问题" : trace.is_badcase === false ? "未发现问题" : "未判定"}
           </Pill>
         </div>}
-        <Value value={item} />
+        <Value value={item} references={references} />
       </li>;
     })}</ul>;
   }
@@ -73,13 +74,14 @@ function Value({ value, field = "" }: { value: unknown; field?: string }) {
     return <dl className="space-y-3">{Object.entries(value as Record<string, unknown>).map(([key, item]) => (
       <div key={key} className="min-w-0 grid gap-1 sm:grid-cols-[110px_minmax(0,1fr)] sm:gap-4">
         <dt className="text-xs text-muted-foreground">{LABELS[key] || key}</dt>
-        <dd className="min-w-0 text-xs leading-relaxed [overflow-wrap:anywhere]"><Value value={item} field={key} /></dd>
+        <dd className="min-w-0 text-xs leading-relaxed [overflow-wrap:anywhere]"><Value value={item} field={key} references={references} /></dd>
       </div>
     ))}</dl>;
   }
   const text = String(value);
   return <span className="whitespace-pre-wrap [overflow-wrap:anywhere]">
-    {field.endsWith("_at") || field === "timestamp" || field === "business_time" ? fmtTime(text) : VALUES[text] || text}
+    {field.endsWith("_at") || field === "timestamp" || field === "business_time" ? fmtTime(text)
+      : references ? <EntityReferences text={VALUES[text] || text} connectionId={references.connectionId} /> : VALUES[text] || text}
   </span>;
 }
 
@@ -154,7 +156,9 @@ function StageItem({ sid, stage, index, last }: { sid: string; stage: SessionSta
               <h4 className="mb-3 text-xs font-semibold">执行记录</h4><Value value={data.detail} />
             </div>}
             {data.result_available && data.result ? <div className="min-w-0 space-y-3">
-              <h4 className="text-xs font-semibold">阶段结果</h4><Value value={data.result} />
+              <h4 className="text-xs font-semibold">阶段结果</h4>
+              <Value value={data.result} references={["analyze", "archive"].includes(stage.stage)
+                ? { connectionId: data.connection_id ?? undefined } : undefined} />
             </div> : <p className="text-xs text-muted-foreground">{data.result_unavailable_reason || "暂无阶段产物"}</p>}
           </>}
       </div>}

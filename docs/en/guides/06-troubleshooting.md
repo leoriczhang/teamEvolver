@@ -105,7 +105,6 @@ The contract is in [Replay Branch API](../api/05-replay-branch.md).
 
 - No trace data: see the [Trace Observability Guide](./04-observability.md#troubleshooting)
 - Data source test or pull fails: see the [Data Source Onboarding Guide](./10-datasource-onboarding.md#common-errors)
-- Successful experiences not synced: see the [Successful Experience Sync Guide](./16-successful-experience-sync.md#status-and-troubleshooting)
 
 ## Collecting Information
 

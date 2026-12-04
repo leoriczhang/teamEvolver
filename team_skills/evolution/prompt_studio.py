@@ -3,23 +3,20 @@
 from __future__ import annotations
 
 import json
-import logging
 from typing import Any, Optional
 
-logger = logging.getLogger(__name__)
+from teamEvolver.prompts.replay import templates as replay
+from teamEvolver.prompts.sessions import analysis as session_analysis
+from teamEvolver.prompts.skills import evolution as skill_evolution
 
-
-
-
-
-
+from .entity_references import entity_reference_addendum, with_entity_references
 
 # ------------------------------------------------------------------ #
 # Pipeline chain (for visualization)                                  #
 # ------------------------------------------------------------------ #
 # Each node: id, label, kind ("io"|"llm"|"logic"|"gate"), optional prompt_id,
 # and a short description. Edges are (from, to) and mirror the live flow:
-# analyze → group → (evolve/create || dataset synthesis) → validate → publish.
+# analyze → group → experience → (evolve/create || dataset synthesis) → validate → publish.
 PIPELINE_STAGES: dict[str, Any] = {
     "nodes": [
         {
@@ -47,6 +44,20 @@ PIPELINE_STAGES: dict[str, Any] = {
             "label": "按技能分组 Group",
             "kind": "logic",
             "description": "按被引用/注入的技能把会话分组；无技能的会话归入 no-skill 桶。",
+        },
+        {
+            "id": "distill_experience",
+            "label": "独立提炼参考经验",
+            "kind": "llm",
+            "conditional": True,
+            "description": "从会话证据提炼做法及核验方式；把同主题经验重写为一篇正文后并入 Skill 候选。",
+        },
+        {
+            "id": "review_experience",
+            "label": "参考经验审核",
+            "kind": "gate",
+            "conditional": True,
+            "description": "已有按需入口且只有经验 Markdown 改动时，只走轻量检查和人工发布。",
         },
         {
             "id": "evolve_skill",
@@ -112,7 +123,10 @@ PIPELINE_STAGES: dict[str, Any] = {
         {"from": "ingest", "to": "analyze_session"},
         {"from": "analyze_session", "to": "group"},
         {"from": "analyze_session", "to": "analyze_trace_badcase"},
-        {"from": "group", "to": "evolve_skill"},
+        {"from": "group", "to": "distill_experience"},
+        {"from": "distill_experience", "to": "evolve_skill"},
+        {"from": "distill_experience", "to": "review_experience"},
+        {"from": "review_experience", "to": "publish"},
         {"from": "group", "to": "create_skill"},
         {"from": "evolve_skill", "to": "merge"},
         {"from": "create_skill", "to": "merge"},
@@ -130,63 +144,15 @@ PIPELINE_STAGES: dict[str, Any] = {
 # ------------------------------------------------------------------ #
 # Stage catalog                                                       #
 # ------------------------------------------------------------------ #
-# Each entry declares how to resolve its DEFAULT system prompt from the owning
-# module. ``injects_shared_blocks`` marks the two skill-writing prompts whose
-# raw template still carries the sentinels expanded by execute._inject_shared_blocks.
-
-
-def _evolve_default_raw() -> str:
-    # Raw template BEFORE shared-block injection (kept as-is in the module after
-    # injection is applied at import). We reconstruct the editable raw form so
-    # operators edit the template, not the fully-expanded text.
-    from team_skills.evolution.stages import execute
-
-    return execute._EVOLVE_FROM_SESSIONS_SYSTEM
-
-
-def _create_default_raw() -> str:
-    from team_skills.evolution.stages import execute
-
-    return execute._CREATE_FROM_SESSIONS_SYSTEM
-
-
-def _merge_default() -> str:
-    from team_skills.evolution.stages import execute
-
-    return execute._MERGE_SKILL_SYSTEM
-
-
-def _dataset_synthesis_default() -> str:
-    from team_replay.datasets import synthesis as dataset_synthesizer
-
-    return dataset_synthesizer._SYNTHESIZE_SYSTEM
-
-
-def _analyze_session_default() -> str:
-    from team_skills.evolution.stages import analyze
-
-    return analyze._ANALYZE_SYSTEM
-
-
-def _analyze_trace_badcase_default() -> str:
-    from team_skills.evolution.stages import trace_analyze
-
-    return trace_analyze._TRACE_ANALYZE_SYSTEM
-
-
-def _replay_checklist_default() -> str:
-    from team_replay import engine as true_replay
-
-    return true_replay._CHECKLIST_JUDGE_SYSTEM
-
-
+# Defaults come directly from the content package. The two skill-writing
+# templates keep their shared-block placeholders until rendering.
 _STAGE_CATALOG: dict[str, dict[str, Any]] = {
     "analyze_session": {
         "id": "analyze_session",
         "label": "会话分析 Analyze（分类+摘要+评分合一）",
-        "module": "team_skills.evolution.stages.analyze",
-        "symbol": "_ANALYZE_SYSTEM",
-        "resolver": _analyze_session_default,
+        "module": session_analysis.__name__,
+        "symbol": "ANALYZE_SYSTEM",
+        "default": session_analysis.ANALYZE_SYSTEM,
         "injects_shared_blocks": False,
         "temperature": 0.1,
         # One merged call carries classification + summary + full judge JSON;
@@ -207,9 +173,9 @@ _STAGE_CATALOG: dict[str, dict[str, Any]] = {
     "analyze_trace_badcase": {
         "id": "analyze_trace_badcase",
         "label": "Trace 级全量分析",
-        "module": "team_skills.evolution.stages.trace_analyze",
-        "symbol": "_TRACE_ANALYZE_SYSTEM",
-        "resolver": _analyze_trace_badcase_default,
+        "module": session_analysis.__name__,
+        "symbol": "TRACE_ANALYZE_SYSTEM",
+        "default": session_analysis.TRACE_ANALYZE_SYSTEM,
         "injects_shared_blocks": False,
         "temperature": 0.1,
         # Each bounded batch returns one JSON object covering every supplied
@@ -228,9 +194,9 @@ _STAGE_CATALOG: dict[str, dict[str, Any]] = {
     "evolve_skill": {
         "id": "evolve_skill",
         "label": "改进技能 Evolve",
-        "module": "team_skills.evolution.stages.execute",
-        "symbol": "_EVOLVE_FROM_SESSIONS_SYSTEM",
-        "resolver": _evolve_default_raw,
+        "module": skill_evolution.__name__,
+        "symbol": "EVOLVE_FROM_SESSIONS_TEMPLATE",
+        "default": skill_evolution.EVOLVE_FROM_SESSIONS_TEMPLATE,
         "injects_shared_blocks": True,
         "temperature": 0.4,
         "max_tokens": 16384,
@@ -251,9 +217,9 @@ _STAGE_CATALOG: dict[str, dict[str, Any]] = {
     "create_skill": {
         "id": "create_skill",
         "label": "新建技能 Create",
-        "module": "team_skills.evolution.stages.execute",
-        "symbol": "_CREATE_FROM_SESSIONS_SYSTEM",
-        "resolver": _create_default_raw,
+        "module": skill_evolution.__name__,
+        "symbol": "CREATE_FROM_SESSIONS_TEMPLATE",
+        "default": skill_evolution.CREATE_FROM_SESSIONS_TEMPLATE,
         "injects_shared_blocks": True,
         "temperature": 0.4,
         "max_tokens": 16384,
@@ -271,9 +237,9 @@ _STAGE_CATALOG: dict[str, dict[str, Any]] = {
     "merge": {
         "id": "merge",
         "label": "冲突合并 Merge",
-        "module": "team_skills.evolution.stages.execute",
-        "symbol": "_MERGE_SKILL_SYSTEM",
-        "resolver": _merge_default,
+        "module": skill_evolution.__name__,
+        "symbol": "MERGE_SKILL_SYSTEM",
+        "default": skill_evolution.MERGE_SKILL_SYSTEM,
         "injects_shared_blocks": False,
         "temperature": 0.3,
         "max_tokens": 8192,
@@ -283,9 +249,9 @@ _STAGE_CATALOG: dict[str, dict[str, Any]] = {
     "dataset_synthesis": {
         "id": "dataset_synthesis",
         "label": "测试集生成 Dataset Synthesis",
-        "module": "team_replay.datasets.synthesis",
-        "symbol": "_SYNTHESIZE_SYSTEM",
-        "resolver": _dataset_synthesis_default,
+        "module": replay.__name__,
+        "symbol": "SYNTHESIZE_SYSTEM",
+        "default": replay.SYNTHESIZE_SYSTEM,
         "injects_shared_blocks": False,
         "temperature": 0.3,
         "max_tokens": 16384,
@@ -302,9 +268,9 @@ _STAGE_CATALOG: dict[str, dict[str, Any]] = {
     "replay_checklist": {
         "id": "replay_checklist",
         "label": "真回放 Checklist 裁判",
-        "module": "team_replay.engine",
-        "symbol": "_CHECKLIST_JUDGE_SYSTEM",
-        "resolver": _replay_checklist_default,
+        "module": replay.__name__,
+        "symbol": "JUDGE_SYSTEM",
+        "default": replay.JUDGE_SYSTEM,
         "injects_shared_blocks": False,
         "temperature": 0.0,
         "max_tokens": 8192,
@@ -317,11 +283,7 @@ def _default_prompt(stage_id: str) -> str:
     entry = _STAGE_CATALOG.get(stage_id)
     if not entry:
         raise KeyError(f"unknown prompt stage: {stage_id}")
-    try:
-        return str(entry["resolver"]() or "")
-    except Exception as exc:  # noqa: BLE001 - resolver must never crash the API
-        logger.warning("[PromptStudio] failed to resolve default for %s: %s", stage_id, exc)
-        return ""
+    return entry["default"]
 
 
 # ------------------------------------------------------------------ #
@@ -332,19 +294,9 @@ def _load_overrides(config=None):
     return dict((settings() or {}).get("prompt_overrides", {}))
 
 
-
-
 def _load_stage_settings(config=None):
     from .prompt_context import settings
     return dict((settings() or {}).get("stage_settings", {}))
-
-
-
-
-
-
-
-
 
 
 def stage_call_options(stage_id: str, config: Any = None) -> dict[str, Any]:
@@ -376,10 +328,6 @@ def stage_call_options(stage_id: str, config: Any = None) -> dict[str, Any]:
     return options
 
 
-
-
-
-
 def _raw_effective(stage_id: str, config: Any = None) -> tuple[str, bool]:
     """Return (raw_prompt_text, overridden) BEFORE shared-block expansion."""
     overrides = _load_overrides(config)
@@ -389,12 +337,23 @@ def _raw_effective(stage_id: str, config: Any = None) -> tuple[str, bool]:
 
 
 def _expand_shared_blocks(stage_id: str, text: str) -> str:
+    text = with_entity_references(stage_id, text)
     entry = _STAGE_CATALOG.get(stage_id) or {}
-    if not entry.get("injects_shared_blocks"):
-        return text
-    from team_skills.evolution.stages.execute import _inject_shared_blocks
+    if entry.get("injects_shared_blocks"):
+        from team_skills.evolution.stages.execute import _inject_shared_blocks
 
-    return _inject_shared_blocks(text)
+        text = _inject_shared_blocks(text)
+    return with_sop_focus(stage_id, text)
+
+
+def with_sop_focus(stage_id: str, text: str) -> str:
+    focus = {
+        "analyze_session": session_analysis.SOP_ANALYSIS_FOCUS,
+        "evolve_skill": skill_evolution.SOP_EVOLUTION_FOCUS,
+        "create_skill": skill_evolution.SOP_EVOLUTION_FOCUS,
+        "dataset_synthesis": replay.SOP_REPLAY_FOCUS,
+    }.get(stage_id)
+    return f"{text}\n\n{focus}" if focus and focus not in text else text
 
 
 def effective_prompt(
@@ -405,15 +364,14 @@ def effective_prompt(
     """The system prompt the live pipeline should use for ``stage_id``.
 
     Call sites pass their in-module default as ``fallback``; if no override is
-    stored we return that fallback verbatim so behavior is byte-identical to the
-    original code path. When an override exists we return it, expanding shared
-    blocks for the skill-writing stages exactly like the default path does.
+    stored we use that fallback. The effective text includes any shared blocks
+    and the console reference contract.
     """
     overrides = _load_overrides(config)
     if stage_id in overrides and overrides[stage_id].strip():
         return _expand_shared_blocks(stage_id, overrides[stage_id])
     if fallback is not None:
-        return fallback
+        return _expand_shared_blocks(stage_id, fallback)
     return _expand_shared_blocks(stage_id, _default_prompt(stage_id))
 
 
@@ -421,13 +379,11 @@ def effective_prompt(
 # Read APIs for the console                                           #
 # ------------------------------------------------------------------ #
 def _shared_blocks() -> dict[str, str]:
-    from team_skills.evolution.stages import execute
-
     return {
-        "__GENERALIZATION_RULES__": execute._GENERALIZATION_RULES,
-        "__USER_OVERRIDE_RULE__": execute._USER_OVERRIDE_RULE,
-        "__EVIDENCE_ROUTING_RULES__": execute._EVIDENCE_ROUTING_RULES,
-        "__OUTPUT_LANGUAGE_RULE__": execute._OUTPUT_LANGUAGE_RULE,
+        "__GENERALIZATION_RULES__": skill_evolution.GENERALIZATION_RULES,
+        "__USER_OVERRIDE_RULE__": skill_evolution.USER_OVERRIDE_RULE,
+        "__EVIDENCE_ROUTING_RULES__": skill_evolution.EVIDENCE_ROUTING_RULES,
+        "__OUTPUT_LANGUAGE_RULE__": skill_evolution.OUTPUT_LANGUAGE_RULE,
     }
 
 
@@ -496,6 +452,8 @@ def get_prompt(stage_id: str, config: Any = None) -> dict[str, Any]:
     }
     if entry["injects_shared_blocks"]:
         payload["shared_blocks"] = _shared_blocks()
+    if addendum := entity_reference_addendum(stage_id, raw):
+        payload["entity_reference_addendum"] = addendum
     return payload
 
 

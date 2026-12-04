@@ -40,7 +40,6 @@ DEFAULT_SKILLS_CONFIG: dict[str, Any] = {
     "bundle_prompt_max_bytes": 786432,
     "bundle_allow_delete": True,
     "bundle_static_checks_enabled": True,
-    "experience_sync": {"enabled": False, "interval_seconds": 30},
 }
 
 

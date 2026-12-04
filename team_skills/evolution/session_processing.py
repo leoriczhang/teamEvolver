@@ -22,7 +22,7 @@ async def load_sessions(descriptors: list[dict], payloads) -> list[dict]:
             raise ValueError("Session requires mandatory ingest analysis before Skill Evolution")
         session.update({
             "session_id": descriptor["session_id"], "content_hash": descriptor["content_hash"],
-            "user_alias": descriptor["user_id"],
+            "user_alias": evidence_user(descriptor["user_id"], session),
             "business_time": descriptor.get("business_time"), "ingested_at": descriptor.get("ingested_at"),
         })
         _extract_session_metadata(session)
@@ -54,6 +54,8 @@ def groups(sessions: list[dict]) -> dict[str, list[dict]]:
 
 def independent_session_id(session):
     """MA ranges and semantic splits share one real parent Session identity."""
+    if session.get("_independent_session_id"):
+        return session["_independent_session_id"]
     runtime = session.get("runtime") or {}
     if runtime.get("type") == "managed-agents":
         context = session.get("runtime_context") or {}
@@ -63,13 +65,23 @@ def independent_session_id(session):
     return str(session.get("session_id") or "")
 
 
+def evidence_user(user_id, session):
+    attribution = ((session.get("runtime_context") or {}).get("user_attribution")
+                   or (session.get("meta") or {}).get("user_attribution"))
+    if str(user_id or "").startswith("unknown.") or attribution in {
+        "identity_unavailable", "channel_identity_unavailable", "connection_default",
+    }:
+        return ""
+    return user_id or ""
+
+
 def evidence_gap(sessions: list[dict], config) -> str:
     if any(
         (s.get("runtime_context") or {}).get("candidate_job_id")
         and (s.get("runtime_context") or {}).get("candidate_sha256") for s in sessions
     ):
         return ""
-    users = {s.get("user_alias") for s in sessions if s.get("user_alias")}
+    users = {user for s in sessions if (user := evidence_user(s.get("user_alias"), s))}
     ids = {independent_session_id(s) for s in sessions}
     if len(ids) < int(config.get("min_group_sessions")):
         return "insufficient distinct Sessions for team evidence"

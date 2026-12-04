@@ -36,6 +36,36 @@ class SessionQueries:
     def _schema(self) -> str:
         return self._tx.pool.schema
 
+    async def logical_session_ids(self, conn: Any, session_ids: list[str]) -> dict[str, tuple[str, str]]:
+        """Identify MA splits from the same connection and native Session."""
+        rows = await conn.fetch(
+            "SELECT session_id, meta->>'ma_connection_id' AS connection_id,"
+            f" meta->>'ma_parent_session_id' AS parent_id FROM {self._schema}.sessions"
+            " WHERE session_id=ANY($1::text[])",
+            session_ids,
+        )
+        return {row["session_id"]: (row["connection_id"], row["parent_id"]) for row in rows
+                if row["connection_id"] and row["parent_id"]}
+
+    async def valuable_activity(self, conn: Any, *, tenant_id: str, start: Any, end: Any) -> dict[str, Any]:
+        """Count valuable rows and logical MA sessions in an ingest-time window."""
+        row = await conn.fetchrow(
+            f"SELECT count(*) AS rows, count(DISTINCT ("
+            "  CASE WHEN parent_id IS NOT NULL AND connection_id IS NOT NULL THEN connection_id END,"
+            "  CASE WHEN parent_id IS NOT NULL AND connection_id IS NOT NULL THEN parent_id ELSE session_id END"
+            ")) AS logical_sessions, min(business_time) AS first_business_time,"
+            " max(business_time) AS last_business_time, min(ingested_at) AS first_ingested_at,"
+            " max(ingested_at) AS last_ingested_at FROM ("
+            " SELECT session_id, business_time, ingested_at,"
+            " NULLIF(meta->>'ma_parent_session_id','') AS parent_id,"
+            " NULLIF(meta->>'ma_connection_id','') AS connection_id"
+            f" FROM {self._schema}.sessions"
+            " WHERE tenant_id=$1 AND decision='valuable' AND ingested_at >= $2 AND ingested_at < $3"
+            ") AS valuable",
+            tenant_id, start, end,
+        )
+        return dict(row)
+
     async def list_sessions(
         self, conn: Any, *, limit: int | None = None, before: Any = None
     ) -> list[dict[str, Any]]:
@@ -81,16 +111,19 @@ class SessionQueries:
         return item
 
     async def evolution_page(self, conn: Any, *, session_ids: list[str] | None = None,
-                             after: tuple | None = None, limit: int = 100) -> list[dict]:
-        """Public read contract: valuable, fully archived inputs in stable order."""
+                             after: tuple | None = None, limit: int = 100,
+                             include_skipped: bool = False) -> list[dict]:
+        """Select archived evidence, including prior low-value decisions on request."""
         rows = await conn.fetch(
             f"SELECT session_id,user_id,content_ref,content_hash,business_time,ingested_at "
-            f"FROM {self._schema}.sessions WHERE decision='valuable' "
+            f"FROM {self._schema}.sessions WHERE (decision='valuable' "
+            "OR ($5 AND decision='skipped' AND content_ref<>'' AND content_hash<>'' "
+            "AND judge->>'source'='llm' AND filter_audit->>'mode'='merged')) "
             "AND ($1::text[] IS NULL OR session_id=ANY($1)) "
             "AND ($2::timestamptz IS NULL OR (ingested_at,session_id)>($2,$3)) "
             "ORDER BY ingested_at,session_id LIMIT $4",
             session_ids, after[0] if after else None, after[1] if after else "",
-            _clamp_limit(limit),
+            _clamp_limit(limit), include_skipped,
         )
         return [dict(r) for r in rows]
 

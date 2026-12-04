@@ -199,14 +199,7 @@ def _wire_ma_contracts(services):
             candidate = await CandidateRepository(services.tx).require(conn, metadata["candidate_id"])
             evaluation = candidate.get("evaluation") or {}
             replay = evaluation.get("replay") or {}
-            if replay.get("validation_method") == "experience_review":
-                from team_skills.evolution.assessment import assessment_gate
-                target = next((t for t in replay.get("validation_targets") or []
-                               if t["connection_id"] == connection_id), None)
-                return bool(assessment_gate(replay) and target and current and
-                            all(target.get(k) == current[k] for k in
-                                ("connection_revision", "config_hash", "binding_hash", "runtime_hash")))
-            target = (((evaluation.get("replay") or {}).get("runtime_gate") or {}).get("target_matrix") or {}).get(
+            target = ((replay.get("runtime_gate") or {}).get("target_matrix") or {}).get(
                 connection_id,
             )
             return bool(target and current and target.get("accepted") is True and
@@ -276,6 +269,7 @@ def build_role_services(*, role, tx, config, handlers=None):
         from session_ingestion.split import split_session
         from session_ingestion.stages import SessionStages
         from team_skills.evolution.cycle import LLMSkillPlanner
+        from team_skills.evolution.methodology import discover
         from team_skills.evolution.model import model_for
         from team_skills.evolution.prompt_context import prompt_context
         from team_skills.evolution.replay_case_synthesis import LLMCrossSessionCaseSynthesizer
@@ -315,6 +309,29 @@ def build_role_services(*, role, tx, config, handlers=None):
             with evidence_summary_cache(extras["session_payloads"]):
                 return await LLMSkillPlanner(client)(**kwargs)
         services.extras["skill_planner"] = planner
+
+        async def methodology(*, config, **kwargs):
+            client = await model_for(services, current_tenant_id(), config.config.get("model", {}))
+            return await discover(client, **kwargs)
+
+        services.extras["skill_methodology_miner"] = methodology
+
+        async def experience(*, config, **kwargs):
+            from team_skills.evolution.experience import distill
+
+            client = await model_for(services, current_tenant_id(), config.config.get("model", {}))
+            return await distill(client, **kwargs)
+
+        services.extras["skill_experience_distiller"] = experience
+
+        async def experience_topics(*, config, **kwargs):
+            from team_skills.evolution.experience_topics import merge_experience_topics
+
+            client = await model_for(services, current_tenant_id(), config.config.get("model", {}))
+            return await merge_experience_topics(client, **kwargs)
+
+        services.extras["skill_experience_topic_merger"] = experience_topics
+
         async def merger(target, sources, *, context, config):
             client = await model_for(services, current_tenant_id(), config.config.get("model", {}))
             with evidence_summary_cache(extras["session_payloads"]):
@@ -325,10 +342,6 @@ def build_role_services(*, role, tx, config, handlers=None):
             with evidence_summary_cache(extras["session_payloads"]):
                 return await LLMCrossSessionCaseSynthesizer(client)(**kwargs)
         services.extras["replay_case_synthesizer"] = replay_case_synthesizer
-        from team_skills.experiences.patterns import PatternCompiler
-        async def pattern_compiler(**kwargs):
-            return await PatternCompiler(await model_for(services, current_tenant_id()))(**kwargs)
-        services.extras["experience_pattern_compiler"] = pattern_compiler
         services.extras["scheduled_tasks"] = _scheduled_tasks(services)
     _wire_domain_contracts(services)
     return services
@@ -349,8 +362,8 @@ def _scheduled_tasks(services):
     """Per-tenant dispatch passes the Worker loop runs on each tenant refresh.
 
     Each pass is bounded and lease-guarded, so every Worker replica may run it:
-    datasource pull, Skill evolution, Memory maintenance and experience
-    dispatchers. One failing pass does not skip the others.
+    datasource pull, Skill evolution, Memory maintenance and MA dispatchers.
+    One failing pass does not skip the others.
     """
     import logging
 
@@ -358,14 +371,12 @@ def _scheduled_tasks(services):
     from team_ma.schedule import tick as ma_tick
     from team_memory.schedule import memory_tick
     from team_skills.evolution.schedule import evolution_tick
-    from team_skills.experiences.supervisor import experience_tick
 
     logger = logging.getLogger(__name__)
     passes = (
         ("datasource_schedule", lambda tenant: enqueue_due(services, tenant)),
         ("skill_evolution", lambda tenant: evolution_tick(services, tenant_id=tenant)),
         ("memory_maintenance", lambda tenant: memory_tick(services, tenant_id=tenant)),
-        ("experience_sync", lambda tenant: experience_tick(services, tenant_id=tenant)),
         ("managed_agents", lambda tenant: ma_tick(services, tenant_id=tenant)),
     )
     tracing = _tracing_refresh(services)

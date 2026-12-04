@@ -1,6 +1,6 @@
 # 团队 Skill 库 API
 
-MA Skill 使用云端原生内容和版本，以下接口直接路由到 MA；`connection_id` 查询参数选择连接，跨连接同名时必须指定。查询返回 `skill_backend: "managed-agents"`、原生 `skill_id`、最新 `version` 和成员实际 `bound_version`。写入返回 `202`、`job_id`、`status_url` 和 `result_url`，只有云端上传和 Agent 引用回读完成后才发布。回滚创建新云端版本，删除先解绑再删除；历史 TE 导入不作为当前内容。详见 [MA API](./24-managed-agents.md)。
+MA Skill 使用云端原生内容和版本；`connection_id` 查询参数选择连接，跨连接同名时必须指定。查询返回 `skill_backend: "managed-agents"`、原生 `skill_id`、最新 `version` 和成员实际 `bound_version`。发布既有 Skill 的内容变更前先审核候选，云端发布以版本与 Agent 引用回读为准。详见 [MA API](./24-managed-agents.md)。
 
 云端已有版本不等于 Agent 已挂载。`bound_versions` 记录各成员实际引用；空映射表示未挂载。任务结果通过 `deployment_status` 和 `bound_agents` 区分状态。新 Candidate 默认绑定所选连接入口；手工创建未挂载资源仍被允许。内容相同时复用原版本，但不会跳过成员引用核对。
 
@@ -68,7 +68,7 @@ Agent 拉取见 [Skill 拉取](./06-skill-sync.md)。个人 Skill（`/api/users/
 | `body` | 正文 |
 | `base_version` | 可选；当前版本已变化返回 409 |
 
-结构化编辑会保留现有 frontmatter 中的其他键。响应包含 `version`、`files`、`file_count`、`created`、`runtime_cache`。
+结构化编辑会保留现有 frontmatter 中的其他键。修改现有 Skill 时返回 `status: "candidate_created"` 和 `candidate_id`；`version` 仍是已发布版本。
 
 ### POST /api/skills/{name}/files
 
@@ -76,15 +76,15 @@ Agent 拉取见 [Skill 拉取](./06-skill-sync.md)。个人 Skill（`/api/users/
 {"files": [{"path": "scripts/run.py", "content_b64": "..."}]}
 ```
 
-新增或替换附件。路径必须是 bundle 内的安全相对路径；`SKILL.md` 只能通过 `POST /api/skills` 修改。
+为新增或替换附件创建候选。路径必须是 bundle 内的安全相对路径；`SKILL.md` 只能通过 `POST /api/skills` 修改。
 
 ### DELETE /api/skills/{name}/files/{rel_path}
 
-删除一个附件，不能删除 `SKILL.md`。
+为删除一个附件创建候选，不能删除 `SKILL.md`。
 
 ### POST /api/skills/{name}/rollback?target_version=N
 
-把版本 N 的内容发布为新的当前版本，返回 `restored_from` 与 `new_version`。
+以版本 N 的内容创建候选，返回 `target_version` 和 `candidate_id`。审核发布前，当前版本不变。
 
 ### DELETE /api/skills/{name}
 

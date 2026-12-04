@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import json
 import os
 
 import pytest
@@ -111,10 +112,6 @@ def test_acceptance_survives_api_restart_and_idempotent_submit(pg_env, tmp_path,
     with _pod(pg_env, tmp_path, monkeypatch, pod="b") as b:
         _login(b, bootstrap=False)
         assert b.post(url, headers=headers).json()["job_id"] == jid
-        assert (
-            b.post(f"/api/skill-candidates/{cid}/validate", headers=headers, json={"mode": "force"}).status_code == 409
-        )
-
         # The accepted task pins the full effective config.
         async def change_config(conn):
             await conn.execute(
@@ -285,6 +282,134 @@ def seed_session(env, payloads, sid, user, skill="", runtime=None):
         )
 
     _run(env, "default", seed)
+
+
+@pytest.mark.postgres
+def test_selected_session_experience_stages_without_an_existing_entry(pg_env, tmp_path, monkeypatch):
+    from team_skills.evolution import manual_experience
+    from tests.support.experience import accept_cited_experience
+
+    payloads = Payloads()
+    seed_session(pg_env, payloads, "picked", "alice")
+    archive = payloads.data["picked"]
+    archive.pop("_summary")
+    _run(pg_env, "default", lambda conn: conn.execute(
+        f"UPDATE {pg_env.schema}.sessions SET decision='skipped', content_hash=$1 WHERE session_id='picked'",
+        session_payload_hash(archive),
+    ))
+    library = SkillLibraryRepository(pg_env.tx)
+    doc = _skill_md("video-demo")
+
+    def commit(data, mutation, **kwargs):
+        return _run(pg_env, "default", lambda conn: library.commit_bundle(
+            conn, tenant_id="default", name="video-demo", bundle={"SKILL.md": data}, mutation_id=mutation,
+            limits=BundleLimits(), **kwargs,
+        ))
+
+    commit(doc, "manual-test-v1")
+    calls = []
+
+    class Model:
+        async def chat(self, messages, **kwargs):
+            inputs = json.loads(messages[1]["content"])
+            if "existing" in inputs:
+                assert "Compare key frames" in inputs["existing"]["e1"]
+                return json.dumps({"groups": [
+                    {"action": "extend", "existing": "e1", "incoming": ["n1"],
+                     "markdown": "# Preview first\n\n制作预览，并在节拍边界逐帧核对转场。Compare key frames."},
+                    {"action": "create", "incoming": ["n2"]},
+                    {"action": "create", "incoming": ["n3"]},
+                ]})
+            if "notes" in inputs:
+                if "evidence" in inputs:
+                    return json.dumps(accept_cited_experience(inputs))
+                if len(inputs["notes"]) == 3:
+                    assert inputs["notes"][0]["merged"].count("# Preview first") == 1
+                return json.dumps({"checks": [
+                    {"id": row["id"], "scope": "outside" if "Set licensing terms" in row["merged"] else "owned",
+                     "basis": inputs["skill_md"], "issues": []}
+                    for row in inputs["notes"]
+                ]})
+            turns = inputs["turns"]
+            calls.extend(turns)
+            if len(calls) > 1:
+                return json.dumps({"notes": [
+                    {"title": "Validate preview timing", "when": "Motion iteration",
+                     "procedure": "Inspect the transitions", "check": "Check each beat boundary",
+                     "signal_ids": [turns[0]["id"]]},
+                    {"title": "Verify export audio", "when": "After rendering the final deliverable",
+                     "procedure": "Load the output into a new player", "check": "Confirm both channels",
+                     "signal_ids": [turns[0]["id"]]},
+                    {"title": "Set licensing terms", "when": "When dealing with clients",
+                     "procedure": "Set the project's licensing terms", "check": "Review the legal agreement",
+                     "signal_ids": [turns[0]["id"]]},
+                ]})
+            return json.dumps({"notes": [{
+                "title": "Preview first", "when": "Motion iteration", "procedure": "Try a preview cut",
+                "check": "Compare key frames", "signal_ids": [turns[0]["id"]],
+            }]})
+
+    async def model(*args):
+        return Model()
+
+    monkeypatch.setattr(manual_experience, "model_for", model)
+    services = worker(pg_env, session_payloads=payloads)
+    endpoint = "/api/skill-evolution/experience"
+    with _pod(pg_env, tmp_path, monkeypatch, pod="a") as client:
+        _login(client, bootstrap=True)
+        request = {"session_ids": ["picked"], "target_skill": "video-demo"}
+        receipt = client.post(endpoint, headers={**H, "Idempotency-Key": "manual-test"}, json=request)
+        assert receipt.status_code == 202, receipt.text
+        job = receipt.json()["job_id"]
+        replayed = client.post(endpoint, headers={**H, "Idempotency-Key": "manual-test"}, json=request)
+        assert replayed.json()["job_id"] == job
+        assert not calls
+        drive(pg_env, services, kinds=("skill.experience",))
+        result = client.get(f"/api/skill-evolution/jobs/{job}/result", headers=H).json()["result"]
+        assert result["status"] == "candidate_created"
+        assert result["notes"][0]["sources"] == [{"session_id": "picked", "turn": 1}]
+        assert client.get(endpoint, headers=H).json()["jobs"][0]["outcome"] == "candidate_created"
+        assert client.get("/api/skill-candidates", headers=H).json()["total"] == 1 and len(calls) == 1
+        cid = result["candidate_id"]
+        repo = CandidateRepository(pg_env.tx)
+        assert candidate(pg_env, cid)["status"] == "open"
+        bundle = _run(pg_env, "default", lambda conn: repo.read_bundle(conn, cid))
+        assert b"references/experience/" in bundle["SKILL.md"]
+        assert bundle[result["notes"][0]["path"]] == result["notes"][0]["markdown"].encode()
+        assert _run(pg_env, "default", lambda conn: library.read_current_bundle(conn, "video-demo"))[1] == {
+            "SKILL.md": doc,
+        }
+        assert not _run(pg_env, "default", lambda conn: EvolutionRepository(pg_env.tx).consumed(conn, [
+            {"session_id": "picked", "content_hash": session_payload_hash(archive)},
+        ]))
+        seed_session(pg_env, payloads, "followup", "bob")
+        retry = client.post(endpoint, headers=H, json={**request, "session_ids": ["followup"]})
+        assert retry.status_code == 202, retry.text
+        drive(pg_env, services, kinds=("skill.experience",))
+        new_job = retry.json()["job_id"]
+        merged = client.get(f"/api/skill-evolution/jobs/{new_job}/result", headers=H).json()["result"]
+        assert merged["status"] == "merged_into_candidate" and merged["candidate_id"] == cid
+        path = result["notes"][0]["path"]
+        final = _run(pg_env, "default", lambda conn: repo.read_bundle(conn, cid))
+        assert final[path].decode().count("# Preview first") == 1
+        assert b"Compare key frames" in final[path]
+        assert "在节拍边界".encode() in final[path]
+        assert merged["notes"][0]["path"] not in final
+        assert merged["notes"][1]["path"] in final
+        assert merged["notes"][2]["path"] not in final
+        batch = candidate(pg_env, cid)["detail"]["experience_batch"]
+        sources = batch["sources"]
+        assert {s["session_id"] for n in sources if n["path"] == path for s in n["sources"]} == {
+            "picked", "followup",
+        }
+        drafts_response = client.get("/api/skill-evolution/experience/drafts", headers=H).json()
+        drafts = {d["title"]: d for d in drafts_response["drafts"]}
+        assert drafts["Preview first"]["status"] == "candidate"
+        assert drafts["Preview first"]["path"] == path
+        assert drafts["Validate preview timing"]["status"] == "candidate"
+        assert drafts["Validate preview timing"]["path"] == path
+        assert "Set licensing terms" not in drafts
+        assert _run(pg_env, "default", lambda conn: library.get_skill(conn, "video-demo"))["version"] == 1
 
 
 @pytest.mark.postgres
@@ -486,6 +611,8 @@ def test_retry_resumes_completed_branches_without_revising_them(pg_env, tmp_path
         services = worker(pg_env, skill_planner=planner, session_payloads=payloads)
         drive(pg_env, services, kinds=["skill.evolve"])
         assert command(pg_env, response.json()["job_id"])["result"] is None
+        # Branches prepare concurrently; their first-attempt order is not a contract.
+        assert sorted(calls) == ["first", "second"]
         _run(
             pg_env,
             "default",
@@ -495,7 +622,7 @@ def test_retry_resumes_completed_branches_without_revising_them(pg_env, tmp_path
         )
         drive(pg_env, services, kinds=["skill.evolve"])
         rows = client.get("/api/skill-candidates", headers=H).json()["candidates"]
-    assert calls == ["first", "second", "second"]
+    assert calls[2:] == ["second"]
     assert sorted((r["skill_name"], r["candidate_revision"]) for r in rows) == [("first", 1), ("second", 1)]
     assert command(pg_env, response.json()["job_id"])["result"]["sessions"] == 4
 

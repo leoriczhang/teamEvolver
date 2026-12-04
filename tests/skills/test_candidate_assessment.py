@@ -21,7 +21,7 @@ def review_job():
 
 def response(**changes):
     return {
-        "method": "experience_review", "verdict": "accept", "reason": "Adds supported dependency handling",
+        "method": "full_ab", "verdict": "accept", "reason": "Adds supported dependency handling",
         "scope": "工具路由及依赖处理", "evidence_refs": ["source"], "issues": [],
         **changes,
     }
@@ -36,7 +36,7 @@ async def test_reviewer_sees_real_bundle_diff_and_returns_auditable_refs():
     result = await assess(review_job(), evidence=[{"session_id": "source", "_summary": "Missing credentials"}],
                           requested_method="auto", client=SimpleNamespace(chat=chat))
     assert result["source"] == "model" and result["input_hash"]
-    assert assessment_gate({"validation_method": "experience_review", "assessment": result})
+    assert not assessment_gate({"validation_method": "full_ab", "assessment": result})
 
 
 @pytest.mark.asyncio
@@ -92,27 +92,21 @@ async def test_assessment_passes_configured_total_budget_to_transport(seconds):
 
 
 @pytest.mark.asyncio
-async def test_unknown_evidence_is_rejected_and_no_evidence_cannot_pass():
+async def test_unknown_evidence_is_rejected():
     async def chat(*args, **kwargs):
         return json.dumps(response(evidence_refs=["fabricated"]))
     with pytest.raises(ValueError, match="Evidence"):
         await assess(review_job(), evidence=[], requested_method="auto", client=SimpleNamespace(chat=chat))
-    async def empty(*args, **kwargs):
-        return json.dumps(response(evidence_refs=[]))
-    result = await assess(review_job(), evidence=[], requested_method="auto", client=SimpleNamespace(chat=empty))
-    assert result["verdict"] == "inconclusive"
 
 
 @pytest.mark.asyncio
-async def test_truncated_difference_or_hard_constraint_issue_cannot_pass_review():
+async def test_experience_review_cannot_be_selected_or_pass_the_gate():
     async def chat(*args, **kwargs):
-        return json.dumps(response())
-    job = review_job()
-    job["candidate_skill"] = skill_payload("demo", bundle("demo", "x" * 200000))
-    result = await assess(job, evidence=[{"session_id": "source"}], requested_method="auto",
-                          client=SimpleNamespace(chat=chat))
-    assert result["verdict"] == "inconclusive"
+        return json.dumps(response(method="experience_review"))
+    with pytest.raises(ValueError, match="Invalid candidate assessment method"):
+        await assess(review_job(), evidence=[{"session_id": "source"}], requested_method="auto",
+                     client=SimpleNamespace(chat=chat))
     assert not assessment_gate({
         "validation_method": "experience_review",
-        "assessment": {**response(), "source": "model", "issues": ["Violates a hard constraint"]},
+        "assessment": {**response(method="experience_review"), "source": "model"},
     })

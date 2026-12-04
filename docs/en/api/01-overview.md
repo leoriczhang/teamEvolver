@@ -120,7 +120,6 @@ Common errors:
 | [Candidates and Evolution](./10-validation.md) | Skill Candidates, evolution triggers, Prompt and evolution settings |
 | [Team Memory](./11-team-memory-aggregation.md) | Memory runs, maintenance, changes and Memory Replay |
 | [Service Logging Status](./15-logging-status.md) | `/api/logging/status` |
-| [Successful Experiences](./16-experience-sync.md) | Experiences, Patterns and experience sync |
 | [Skill Import and Export](./18-skill-transfer.md) | ZIP, marketplace, Git |
 | [Console Identity and Tenant Permissions](./20-console-rbac.md) | Login, users, tenants, members, platform settings |
 | [Knowledge Base Mining](./22-knowledge-mining.md) | `/api/knowledge-mining/*` |

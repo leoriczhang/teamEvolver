@@ -3,8 +3,10 @@ from fastapi.routing import APIRoute
 from starlette.exceptions import HTTPException
 from starlette.routing import request_response
 
+from team_skills.candidates.repository import CandidateRepository
 from team_skills.library.repository import SkillLibraryError
 from team_skills.library.store import skill_scope
+from teamEvolver.admin.authorization import require_tenant_admin
 from teamEvolver.managed_agents import MAError
 from teamEvolver.tenants.registry import current_tenant_id
 
@@ -14,6 +16,11 @@ def install(router, services):
         async def call(request):
             params = request.path_params
             path = request.url.path
+            # Candidate lists use persisted review records and local baseline bundles.
+            if request.method == "GET" and path == "/api/skill-candidates":
+                return await endpoint(request)
+            if path == "/api/skill-evolution/experience" or path.startswith("/api/skill-evolution/jobs/"):
+                return await endpoint(request)
             # Dataset edits and historical reads use PG snapshots only. A
             # cloud outage must not block inspecting an existing experiment.
             if path.startswith("/api/replay-lab/") and (
@@ -40,7 +47,19 @@ def install(router, services):
                                     for ref in fixed["document"]["skills"]}
                 selected = (request.query_params.get("connection_id", "")
                             or request.headers.get("x-ma-connection-id", ""))
-                async with skill_scope(services, current_tenant_id(), versions=versions, connection_id=selected):
+                tenant = current_tenant_id()
+                if (request.method == "POST" and params.get("candidate_id")
+                        and path.startswith("/api/skill-candidates/")
+                        and path.endswith(("/evaluate", "/validate"))
+                        and services.extras.get("cloud_skill_provider") is not None):
+                    require_tenant_admin(getattr(request.state, "console_user", None))
+                    async with services.tx.tenant_tx(tenant) as conn:
+                        candidate = await CandidateRepository(services.tx).require(conn, params["candidate_id"])
+                    # An existing cloud Skill's identity belongs to the candidate.
+                    # The console filter only selects a target for unbound proposals.
+                    origin = candidate["detail"].get("baseline_identity") or {}
+                    selected = origin.get("connection_id") or selected
+                async with skill_scope(services, tenant, versions=versions, connection_id=selected):
                     response = await endpoint(request)
                 import json
                 if response.status_code == 200 and response.media_type == "application/json":
@@ -51,6 +70,10 @@ def install(router, services):
             except SkillLibraryError as exc:
                 raise HTTPException(exc.status_code, str(exc)) from exc
             except MAError as exc:
+                if request.method == "GET" and path == "/api/skill-evolution/experience/drafts":
+                    # Drafts are durable and readable even if MA cannot tell us
+                    # which of them can be published against its current head.
+                    return await endpoint(request)
                 raise HTTPException(503, str(exc)) from exc
         return call
 

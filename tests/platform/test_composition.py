@@ -26,7 +26,6 @@ def test_worker_runs_every_dispatcher_and_resolves_secrets(monkeypatch):
     import session_ingestion.schedule as schedule
     import team_memory.schedule as memory_schedule
     import team_skills.evolution.schedule as evolution_schedule
-    import team_skills.experiences.supervisor as experiences
 
     calls = []
 
@@ -43,7 +42,6 @@ def test_worker_runs_every_dispatcher_and_resolves_secrets(monkeypatch):
     monkeypatch.setattr(schedule, "enqueue_due", failing)
     monkeypatch.setattr(evolution_schedule, "evolution_tick", record("evolution"))
     monkeypatch.setattr(memory_schedule, "memory_tick", record("memory"))
-    monkeypatch.setattr(experiences, "experience_tick", record("experience"))
     monkeypatch.setenv("TEAMEVOLVER_SECRET_MASTER_KEY", "test-master-key")
     tx = SimpleNamespace(pool=SimpleNamespace(schema="fixture"))
     worker = build_role_services(role="worker", tx=tx, config=TeamEvolverConfig())
@@ -52,9 +50,7 @@ def test_worker_runs_every_dispatcher_and_resolves_secrets(monkeypatch):
         ("datasource", "tenant-a"),
         ("evolution", "tenant-a"),
         ("memory", "tenant-a"),
-        ("experience", "tenant-a"),
     ]
-    assert callable(worker.extras["experience_pattern_compiler"])
     assert worker.extras["secret_repo"] is not None
     monkeypatch.delenv("TEAMEVOLVER_SECRET_MASTER_KEY")
     monkeypatch.delenv("TEAMEVOLVER_ROOT_API_KEY", raising=False)

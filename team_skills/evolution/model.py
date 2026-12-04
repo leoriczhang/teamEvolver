@@ -22,6 +22,10 @@ async def model_settings(services, tenant, model=None):
         "api_key": key, "base_url": model.get("base_url", config.llm_api_base),
         "model": model.get("model", config.llm_model_id), "max_tokens": model.get("max_tokens", config.llm_max_tokens),
         "temperature": model.get("temperature", config.llm_temperature),
+        "fallback_models": [
+            str(item).strip() for item in (model.get("fallbacks") or model.get("fallback_models") or [])
+            if str(item).strip()
+        ],
     }
 
 

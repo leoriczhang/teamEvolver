@@ -13,7 +13,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
-from typing import Any
+from typing import Any, Sequence
 
 from .config import (
     DEFAULT_LLM_API_BASE,
@@ -257,6 +257,7 @@ class AsyncLLMClient:
         max_concurrency: int | None = None,
         queue_capacity: int | None = None,
         stage_api_keys: dict[str, str] | None = None,
+        fallback_models: Sequence[str] | None = None,
     ) -> None:
         import httpx
         from openai import OpenAI
@@ -290,6 +291,9 @@ class AsyncLLMClient:
         }
         self._client_cache_lock = threading.Lock()
         self.model = model or os.environ.get("EVOLVE_MODEL", DEFAULT_LLM_MODEL_ID)
+        self._fallback_models = tuple(dict.fromkeys(
+            str(item).strip() for item in (fallback_models or []) if str(item).strip()
+        ))
         self.max_tokens = max_tokens
         self.temperature = temperature
         self.timeout_seconds = max(1.0, float(timeout_seconds))
@@ -336,18 +340,33 @@ class AsyncLLMClient:
             return client
 
     async def chat(self, messages: list[dict[str, str]], **kwargs: Any) -> str:
-        """Send a completion, optionally budgeting queueing, HTTP and retries."""
+        """Send a completion, optionally budgeting queueing, HTTP and retries.
+
+        A timed-out call is retried once per configured fallback model, each with
+        its own budget; non-timeout failures keep the existing behaviour.
+        """
         budget = kwargs.pop("total_timeout_seconds", None)
+        requested = kwargs.pop("model", None)
         if budget is None:
-            return await self._chat(messages, **kwargs)
+            return await self._chat(messages, model=requested, **kwargs)
         seconds = float(budget)
         if not math.isfinite(seconds) or seconds <= 0:
             raise ValueError("total_timeout_seconds must be finite and positive")
-        # Give the transport a small head start on cleanup. HTTPX timeouts
-        # bound I/O phases, not thread lifetime; cancellation retains the slot.
-        deadline = time.monotonic() + seconds - min(5.0, seconds * 0.1)
-        async with asyncio.timeout(seconds):
-            return await self._chat(messages, deadline=deadline, **kwargs)
+        models = list(dict.fromkeys(
+            str(item).strip() for item in (requested or self.model, *self._fallback_models)
+            if str(item).strip()
+        ))
+        failure: TimeoutError | None = None
+        for model in models:
+            # Give the transport a small head start on cleanup. HTTPX timeouts
+            # bound I/O phases, not thread lifetime; cancellation retains the slot.
+            deadline = time.monotonic() + seconds - min(5.0, seconds * 0.1)
+            try:
+                async with asyncio.timeout(seconds):
+                    return await self._chat(messages, deadline=deadline, model=model, **kwargs)
+            except TimeoutError as exc:
+                failure = exc
+        raise failure or TimeoutError("LLM request budget exhausted")
 
     async def _chat(self, messages: list[dict[str, str]], *, deadline=None, **kwargs: Any) -> str:
         stage = kwargs.pop("stage_id", "")

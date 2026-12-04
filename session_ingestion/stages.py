@@ -5,6 +5,18 @@ import asyncio
 import copy
 
 
+def archived_session_id(session: dict, ingestion_id: str) -> str:
+    """Return the TE Session ID used by archive and console detail requests."""
+    runtime = session.get("runtime")
+    context = session.get("runtime_context")
+    if isinstance(runtime, dict) and runtime.get("type") == "managed-agents" and isinstance(context, dict):
+        formal_id = str(context.get("formal_session_id") or "")
+        if (context.get("source_session_id") and (runtime.get("connection_id") or context.get("connection_id"))
+                and formal_id.startswith("session_ma_") and len(formal_id) <= 200):
+            return formal_id
+    return f"session_{ingestion_id}"
+
+
 class SessionStages:
     def __init__(self, payloads, split, analyze, trace_analyze):
         self.payloads = payloads
@@ -43,7 +55,11 @@ class SessionStages:
             raise ValueError("split stage must provide exactly one Session for analysis")
         session.clear()
         session.update(segments[0])
-        return await self.analyze_call(session)
+        session["_te_session_id"] = archived_session_id(session, payload.ingestion_id)
+        try:
+            return await self.analyze_call(session)
+        finally:
+            session.pop("_te_session_id", None)
 
     async def trace_analyze(self, session, *, payload):
         session["trace_analysis"] = await self.trace_call(session)

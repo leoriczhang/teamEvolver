@@ -22,55 +22,12 @@ from team_replay.datasets.schema import (
     normalize_checks,
 )
 from teamEvolver.evidence import bounded_evidence
+from teamEvolver.prompts.replay.templates import (
+    SYNTHESIZE_SYSTEM as _SYNTHESIZE_SYSTEM,
+)
 
 _LIST_PREFIX_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)、]|[（(]\d+[)）])\s*")
 _FENCE_RE = re.compile(r"```(?:json)?\s*|\s*```", re.IGNORECASE)
-
-_SYNTHESIZE_SYSTEM = """\
-你为 Skill 演化生成留存测试（held-out test）数据集。
-
-测试集生成与 Skill 进化基于同一批积累的会话和团队 SOP 证据独立进行。请只从这些证据\
-构建 {case_count} 个贴近真实的测试用例，用于检验可复用规程，同时初始提问不得泄露完整需求。\
-不要等待或推测本轮候选 Skill，不得把候选内容或编辑结果当作需求证据。
-每个用例都必须归纳至少 {min_source_sessions} 条不同 Session 共同出现的典型任务模式，\
-不能直接复制某一条 Session 的完整请求，也不能把所有 Session 逐条转换为用例。
-
-对每个测试用例：
-1. query：一个自包含的初始用户请求。绝不能枚举或透露 checklist。
-2. checks：{min_requirements}-{max_requirements} 条扁平、可独立验证的检查项。\
-输出/内容要求使用 kind=output；资料读取、工具操作、计算、校验和产物写入使用\
-kind=trajectory。每条检查都必须有会话或团队 SOP 证据支撑。
-4. source_session_ids：至少 {min_source_sessions} 个支撑该共性模式的不同会话 ID。
-5. evidence_window："recent" 或 "historical"。
-6. name：简洁、人类可读的测试名称。
-
-每个生成的用例都必须能凭数据集本身独立运行。如果源任务使用了文件或目录，但其字节内容\
-未包含在所提供的证据中，不要引用这些路径。改为在 query 中以 `材料：` 小节内联一段\
-紧凑且贴近真实的夹具（fixture）。绝不要虚构回放环境无法提供的文件名、压缩包、\
-输入目录或材料。
-
-回放协议只在第 1 轮交互中展示 query。之后每轮交互由独立的 checklist 评审者指出未满足的\
-要求，且只披露下一批未满足的要求。因此每条要求必须具体到可以依据回复、工具轨迹和产物\
-来判定。
-
-不要添加证据不支持的通用格式规则。不要包含训练/测试打分、权重或汇总分。
-
-只返回 JSON：
-{
-  "test_datasets": [
-    {
-      "name": "...",
-      "query": "...",
-      "checks": [
-        {"id": "R01", "kind": "output", "text": "..."},
-        {"id": "T01", "kind": "trajectory", "text": "..."}
-      ],
-      "source_session_ids": ["..."],
-      "evidence_window": "recent"
-    }
-  ]
-}
-"""
 
 
 # Prompt/stage-option provider is injected by the host so this module carries
@@ -173,6 +130,7 @@ def _first_prompt(session: Mapping[str, Any]) -> str:
 
 
 def _session_payload(session: Mapping[str, Any]) -> dict[str, Any]:
+    runtime = session.get("runtime") or {}
     return {
         "session_id": str(session.get("session_id") or ""),
         "initial_query": _first_prompt(session)[:12_000],
@@ -180,6 +138,8 @@ def _session_payload(session: Mapping[str, Any]) -> dict[str, Any]:
         "trajectory": str(session.get("_trajectory") or "")[:32_000],
         "evidence_window": str(session.get("_evidence_window") or "recent"),
         "has_tool_errors": bool(session.get("_has_tool_errors")),
+        "has_executable_snapshot": bool(session.get("turns")) and not runtime.get("snapshot_missing"),
+        "has_missing_materials": bool(runtime.get("materials_missing")),
     }
 
 
@@ -314,6 +274,8 @@ def _normalize_dataset(
             "session_ids": source_ids,
             "evidence_window": window,
             "synthesis_mode": synthesis_mode,
+            **({"methodology_id": raw["methodology_id"]}
+               if isinstance(raw.get("methodology_id"), str) and raw["methodology_id"].strip() else {}),
         },
         "replay": {
             "progressive_disclosure": {

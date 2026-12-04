@@ -87,7 +87,7 @@ export default function SkillEditModal({
     }
     setSaving(true);
     try {
-      const r = await api<{ created?: boolean; version?: number }>("/api/skills", {
+      const r = await api<{ created?: boolean; version?: number; candidate_id?: string }>("/api/skills", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -98,7 +98,7 @@ export default function SkillEditModal({
           skill_md: fRaw.trim(),
         }),
       });
-      toastOk(r.created ? "已创建技能" : "已保存技能", `版本 ${r.version || 0}`);
+      toastOk(r.candidate_id ? "已提交候选，等待审核" : r.created ? "已创建技能" : "技能没有变更");
       onClose();
       onSaved();
     } catch (e: any) {
@@ -113,11 +113,11 @@ export default function SkillEditModal({
     if (!window.confirm(`确认删除文件「${rel}」？`)) return;
     try {
       const encoded = rel.split("/").map(encodeURIComponent).join("/");
-      await api(
+      const r = await api<{ candidate_id?: string }>(
         `/api/skills/${encodeURIComponent(currentName.current)}/files/${encoded}`,
         { method: "DELETE" }
       );
-      toastOk("已删除文件");
+      toastOk(r?.candidate_id ? "已提交文件删除候选，等待审核" : "文件没有变更");
       reloadFiles();
     } catch (e: any) {
       toastErr("删除失败", e.message);
@@ -134,7 +134,7 @@ export default function SkillEditModal({
       for (const f of Array.from(list)) {
         payload.push({ path: f.name, content_b64: await fileToB64(f) });
       }
-      const r = await api<{ written: string[] }>(
+      const r = await api<{ written: string[]; candidate_id?: string }>(
         `/api/skills/${encodeURIComponent(currentName.current)}/files`,
         {
           method: "POST",
@@ -142,7 +142,7 @@ export default function SkillEditModal({
           body: JSON.stringify({ files: payload }),
         }
       );
-      toastOk(`已上传 ${r.written.length} 个文件`);
+      toastOk(r.candidate_id ? `已将 ${r.written.length} 个文件提交候选审核` : "文件没有变更");
       reloadFiles();
     } catch (e: any) {
       toastErr("上传失败", e.message);

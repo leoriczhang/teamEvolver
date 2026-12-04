@@ -1,4 +1,5 @@
 import { api } from "@/api/client";
+import { EntityReferences } from "@/components/EntityReferences";
 import {
 Empty,
 ListViewport,
@@ -154,7 +155,7 @@ export default function AuditView({ active }: { active: boolean }) {
                         <div className="mb-3 rounded-lg border border-border bg-background/60 p-3 text-sm">
                           <div className="mb-1 text-xs font-semibold text-muted-foreground">会话评审</div>
                           {judge.rationale ? (
-                            <span className="text-muted-foreground">{judge.rationale}</span>
+                            <span className="text-muted-foreground"><EntityReferences text={judge.rationale} /></span>
                           ) : (
                             <span className="text-muted-foreground">已完成会话评审</span>
                           )}
@@ -195,7 +196,7 @@ export default function AuditView({ active }: { active: boolean }) {
                                     {e.version != null && <span className="text-xs text-muted-foreground">v{e.version}</span>}
                                   </div>
                                   {reason ? (
-                                    <div className="mt-2 text-xs leading-relaxed text-muted-foreground">{auditReason(reason)}</div>
+                                    <div className="mt-2 text-xs leading-relaxed text-muted-foreground"><EntityReferences text={auditReason(reason)} /></div>
                                   ) : null}
                                   {(e.candidate_id || e.job_id) && <div className="mono mt-2 break-all text-[11px] text-muted-foreground">候选 ID：{e.candidate_id || e.job_id}</div>}
                                   {!!e.session_ids?.length && <div className="mt-2 text-[11px] text-muted-foreground">关联 {e.session_ids.length} 条 Session</div>}

@@ -1,4 +1,5 @@
 import { api } from "@/api/client";
+import { EntityReferences } from "@/components/EntityReferences";
 import { Empty,InfoTip,ListViewport,PaginationControls,Pill,usePagedItems } from "@/components/common";
 import { Button } from "@/components/ui/button";
 import {
@@ -134,14 +135,15 @@ export default function CandidateModal({
   const efficiencyDimensions = rep.efficiency?.dimensions || {};
   const decisionPolicy = rep.decision_policy || {};
   const lightweight = rep.validation_method === "candidate_execution";
+  const experienceOnly = rep.validation_method === "experience_only";
   const reviewed = rep.validation_method === "experience_review";
-  const checklistPassed = reviewed ? rep.assessment?.verdict === "accept"
-    : lightweight ? rep.basic_validation?.status === "passed" && (rep.candidate_completed || 0) > 0
+  const checklistPassed = lightweight ? rep.basic_validation?.status === "passed" && (rep.candidate_completed || 0) > 0
     : [rep.checklist?.baseline, rep.checklist?.candidate]
     .every(report => report?.all_satisfied === true && report.judge !== "unavailable" && (report.total || 0) > 0);
-  const runtimePassed = reviewed || !rep.runtime_gate || rep.runtime_gate.status === "passed";
-  const canPublish = !evaluationRunning && !publicationPending
-    && checklistPassed && runtimePassed && (reviewed || lightweight || !rep.error)
+  const runtimePassed = rep.runtime_gate?.status === "passed";
+  const canPublish = !reviewed && !evaluationRunning && !publicationPending && !activeCand?.latest_base_version
+    && (experienceOnly || (rep.validation_method === "full_ab" && rep.ab_verdict === "accept"
+        && (rep.ab_completed ?? 0) > 0 && checklistPassed && runtimePassed && !rep.error))
     && rep.verdict === "accept" && activeEv?.recommended_publish === true;
   const replayPager = usePagedItems(replayCases);
   const currentMd =
@@ -156,6 +158,7 @@ export default function CandidateModal({
     "";
   const bundleDiff = activeEv?.bundle_diff || activeCand?.bundle_diff;
   const changedFiles = (bundleDiff?.files || []).filter((file) => file.status !== "unchanged");
+  const changeReasons = new Map(activeCand?.candidate_skill?.file_changes?.map(({ path, reason }) => [path, reason]));
   const staticValidation =
     activeEv?.static_validation ||
     activeCand?.static_validation ||
@@ -272,7 +275,7 @@ export default function CandidateModal({
       replayHtml = <div className="space-y-2 text-xs text-muted-foreground">
         <div>{rep.assessment?.reason || rep.reason}</div>
         <div>审阅引用：{rep.assessment?.evidence_refs.join("、") || "缺少适用 Evidence"}</div>
-        <div>经验审阅不要求创建业务 Session。</div>
+        <div>这条历史结果未执行回放，不能用于按验证结论发布。</div>
       </div>;
     } else {
       if (activeEv.replay_details_omitted) {
@@ -327,8 +330,9 @@ export default function CandidateModal({
         );
       }
       if (rep.error) {
+        const label = lightweight ? "候选执行失败" : "回放失败";
         replayHtml = <>
-          <div className="text-xs text-destructive">回放失败：{rep.error}</div>
+          <div className="text-xs text-destructive">{label}：{rep.error}</div>
           {replayHtml}
         </>;
       }
@@ -346,11 +350,20 @@ export default function CandidateModal({
             <Pill tone="blue">{action || "-"}</Pill>
           </div>
           <div className="mt-2 text-xs text-muted-foreground">{baselineLabel}</div>
+          {activeCand?.latest_base_version ? (
+            <p className="mt-2 text-xs text-muted-foreground">
+              线上已到 v{activeCand.latest_base_version}。重新评估会先融合改动，再验证新的候选修订。
+            </p>
+          ) : activeCand?.baseline_fusion && (
+            <p className="mt-2 text-xs text-muted-foreground">
+              已从 v{activeCand.baseline_fusion.previous_version} 融合至 v{activeCand.baseline_fusion.version}。
+            </p>
+          )}
         </div>
         {activeCand?.rationale && (
           <div>
             <div className="mb-1.5 text-xs font-semibold text-muted-foreground">进化理由</div>
-            <div>{activeCand.rationale}</div>
+            <div><EntityReferences text={activeCand.rationale} connectionId={activeCand.baseline?.connection_id} /></div>
           </div>
         )}
         <CandidateExecutionSources sources={activeCand?.execution_provenance} />
@@ -381,8 +394,8 @@ export default function CandidateModal({
 
         <div className="my-4 rounded-lg border border-border bg-surface-subtle p-3 text-xs">
           <div className="mb-1 flex items-center gap-1 font-semibold">
-            {reviewed ? "经验审阅结论" : lightweight ? "候选执行结论" : "True Replay 客观结论"}
-            <InfoTip term="true-replay" />
+            {experienceOnly ? "参考经验检查" : reviewed ? "历史结果 · 未回放" : lightweight ? "候选执行结论" : "True Replay 客观结论"}
+            {!experienceOnly && <InfoTip term="true-replay" />}
           </div>
           <Pill
             tone={
@@ -394,7 +407,8 @@ export default function CandidateModal({
             }
           >
             {publicationPending ? "正在发布，保留原验证结论" : evaluationRunning ? "正在评估，等待新结果"
-              : reviewed ? rep.assessment?.reason || rep.reason || "经验审阅待完成"
+              : experienceOnly ? canPublish ? "轻量检查通过，请确认内容仍为按需参考" : "轻量检查未通过"
+              : reviewed ? "需要完成回放验证"
               : lightweight ? checklistPassed ? "基础验证通过" : "候选尚未完成本次验证范围"
               : rep.error ? "回放失败，无法确定"
               : !checklistPassed ? "Checklist 未完成判定或未全部满足，无法确定"
@@ -409,6 +423,17 @@ export default function CandidateModal({
               ? "轮次持平，工具调用 / Token 有增加"
               : "三项持平 / 数据不完整"}
           </Pill>
+          {!reviewed && !lightweight && !evaluationRunning && rep.comparison && (
+            <div className="mt-2">
+              A/B 实测：{{
+                baseline: "基线表现更好",
+                candidate: "候选表现更好",
+                tie: "两边持平",
+                mixed: "各有优劣",
+                inconclusive: "证据不足，无法比较",
+              }[rep.comparison.winner]}
+            </div>
+          )}
           {(reviewed || lightweight) && <div className="mt-2 space-y-1 text-muted-foreground">
             <div>验证范围：{rep.validation_scope || rep.assessment?.scope || "未声明"}</div>
             <div>候选已完成 {rep.candidate_completed || 0} 个场景 · A/B 效率：
@@ -482,6 +507,12 @@ export default function CandidateModal({
                   </Pill>
                   <span className="mono">{file.path}</span>
                 </summary>
+                {changeReasons.get(file.path) && (
+                  <div className="mt-2 text-xs text-muted-foreground">
+                    <EntityReferences text={changeReasons.get(file.path) || ""}
+                      connectionId={activeCand?.baseline?.connection_id} />
+                  </div>
+                )}
                 {file.diff ? (
                     <UnifiedDiffView diff={file.diff} className="mt-2 max-h-[360px]" />
                 ) : (
@@ -568,8 +599,8 @@ export default function CandidateModal({
             />
           )}
         </div>
-        <SecTitle>{reviewed ? "经验审阅明细" : lightweight ? "候选执行明细" : "🔁 A/B 回放明细（基线 vs 候选）"}</SecTitle>
-        {replayHtml}
+        <SecTitle>{experienceOnly ? "参考经验检查明细" : reviewed ? "历史评估明细" : lightweight ? "候选执行明细" : "🔁 A/B 回放明细（基线 vs 候选）"}</SecTitle>
+        {experienceOnly ? <div className="text-xs text-muted-foreground">本次只改动经验目录中的 Markdown，无需 A/B 回放。</div> : replayHtml}
         {!evaluationRunning && activeEv.replay_details_omitted && <Button variant="outline" size="sm" disabled={replayLoading} onClick={loadReplay}>
           {replayLoading ? "正在加载完整回放…" : "加载完整回放证据"}
         </Button>}
@@ -580,28 +611,19 @@ export default function CandidateModal({
             <Button
               variant="outline"
               size="sm"
-              disabled={evaluationRunning || publicationPending}
-              onClick={() => runEvaluate(true)}
+              disabled={evaluationRunning || publicationPending || editing}
+              onClick={() => {
+                setOverride(null);
+                onEvaluate(true, experienceOnly ? "auto" : "full_ab");
+              }}
             >
-              {evaluationRunning ? "评估中…" : "重新评估"}
+              {evaluationRunning ? "评估中…" : experienceOnly ? "重新检查参考经验" : "重新执行 A/B 评估"}
             </Button>
           )}
-          {!readOnly && <Button variant="outline" size="sm" disabled={evaluationRunning || publicationPending || editing}
-            onClick={() => onEvaluate(true, "full_ab")}>完整 A/B</Button>}
           <span className="text-xs text-muted-foreground">
             {readOnly ? "历史候选只读展示" : publicationPending ? "正在发布" : evaluationRunning ? "正在评估" : "已保存的评估结果"}
           </span>
         </div>
-        {!readOnly && onPublish && (
-          <div className="sticky bottom-0 flex flex-wrap items-center gap-2 border-t border-border bg-background py-3">
-            <Button disabled={evaluationRunning || publicationPending || editing || !canPublish} onClick={() => publish("auto")}>按验证结论发布</Button>
-            <Button variant="outline" disabled={evaluationRunning || publicationPending || editing} onClick={() => publish("force")}>
-              {publicationPending ? "发布中…" : "强制发布"}
-            </Button>
-            <span className="text-xs text-muted-foreground">强制发布直接采纳候选，不重新评估；原验证结论保留，仍检查内容与版本。</span>
-            {publishError && <p role="alert" className="w-full text-sm text-destructive">{publishError}</p>}
-          </div>
-        )}
       </div>
     );
   }
@@ -628,6 +650,25 @@ export default function CandidateModal({
         {jobId && activeCand && !detailLoading && !detailError && !activeEv?.summary_only && <CandidateTargets skillName={candidateName(activeCand, activeEv, jobId)}
           canManage={!readOnly} matrix={activeEv?.replay?.runtime_gate?.target_matrix} />}
         {bodyInner}
+        {!readOnly && onPublish && activeCand && !detailLoading && !detailError && !activeEv?.summary_only && (
+          <div className="sticky bottom-0 flex flex-wrap items-center gap-2 border-t border-border bg-background py-3">
+            <Button disabled={evaluationRunning || publicationPending || editing || !canPublish}
+              onClick={() => publish("auto")}>
+              {publicationPending ? "发布中…" : experienceOnly ? "发布参考经验" : "按验证结论发布"}
+            </Button>
+            <Button variant="outline"
+              disabled={evaluationRunning || publicationPending || editing || Boolean(activeCand.latest_base_version)
+                || !activeCand.candidate_revision}
+              title="跳过回放，仍检查文件和当前版本"
+              onClick={() => publish("force")}>强制发布</Button>
+            {publishError && <p role="alert" className="w-full text-sm text-destructive">{publishError}</p>}
+            {!publishError && !publicationPending && !evaluationRunning && activeCand.operation_error && (
+              <p role="alert" className="w-full text-sm text-destructive">
+                {activeCand.operation_error.phase === "publish" ? "上次发布失败" : "上次评估任务失败"}，可重试。已保存的评估结论仍然保留。
+              </p>
+            )}
+          </div>
+        )}
       </DialogContent>
     </Dialog>
   );

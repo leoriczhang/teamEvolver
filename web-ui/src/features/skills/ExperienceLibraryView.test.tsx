@@ -1,114 +1,109 @@
 // @vitest-environment jsdom
-import { api } from "@/api/client";
-import { type SkillExperienceListResp,type SkillExperiencePatternListResp } from "@/features/skills/api/client";
-import ExperienceLibraryView from "@/features/skills/ExperienceLibraryView";
 import "@testing-library/jest-dom/vitest";
-import { cleanup,fireEvent,render,screen } from "@testing-library/react";
-import { afterEach,beforeEach,describe,expect,it,vi } from "vitest";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import ExperienceLibraryView from "./ExperienceLibraryView";
+import { candidateExperiencePaths } from "./experiencePaths";
+import { api } from "@/api/client";
 
-vi.mock("@/api/client", () => ({ api: vi.fn() }));
-vi.mock("@/lib/toast", () => ({ toastErr: vi.fn() }));
+afterEach(cleanup);
 
-const mockedApi = vi.mocked(api);
-const empty: SkillExperienceListResp = {
-  items: [], stats: { total_experiences: 0, skills: 0 }, skill_counts: {},
-  total: 0, limit: 50, offset: 0, has_more: false,
-};
+vi.mock("@/api/client", () => ({
+  api: vi.fn(async (path: string, options?: RequestInit) => {
+    const url = new URL(path, "https://te.test");
+    const connection = url.searchParams.get("connection_id");
+    if (url.pathname === "/api/ma/connections") {
+      return { connections: ["MA-A", "MA-B"].map(connection_id => ({ connection_id, enabled: true })) };
+    }
+    if (url.pathname === "/api/skills") {
+      return { skills: [
+        { name: "video-skill", connection_id: connection, version: 8, files: [
+          { path: "References/Experience/shot.md" }, { path: "References/Experience/review.md" },
+          { path: "SKILL.md" }, { path: "References/Experience/script.py" },
+        ] },
+        { name: "no-notes", files: [{ path: "References/reference.md" }] },
+      ] };
+    }
+    if (url.pathname === "/api/skill-evolution/experience/drafts") {
+      return { drafts: [
+        { draft_id: "review-one", connection_id: "MA-B", skill_name: "video-skill",
+          path: "References/Experience/分段检查.md", title: "分段检查效果", markdown: "从中间帧检查叠层。",
+          status: "ready_for_review", source_groups: ["g-same"], sources: [{ session_id: "s1", turn: 2 }] },
+        { draft_id: "review-related", connection_id: "MA-B", skill_name: "direction-skill",
+          path: "References/Experience/方向.md", title: "方向待审", markdown: "先确认镜头方向。",
+          status: "ready_for_review", target_candidate_id: "direction-pending",
+          source_groups: ["g-same"], sources: [{ session_id: "s1-segment2", turn: 1 }] },
+        { draft_id: "review-two", connection_id: "MA-B", skill_name: "video-skill",
+          path: "References/Experience/声音.md", title: "声音验收", markdown: "核对声音入点。",
+          status: "ready_for_review", sources: [{ session_id: "s3", turn: 1 }] },
+        { draft_id: "published-one", skill_name: "video-skill", path: "References/Experience/shot.md", title: "已发布的镜头检查",
+          status: "published", sources: [] },
+      ] };
+    }
+    if (url.pathname === "/api/skill-evolution/experience") {
+      return options?.method === "POST" ? { job_id: "experience:manual" } : { jobs: [{
+        command_id: "experience:manual", target_skill: "video-skill", connection_id: "MA-B",
+        created_at: "2026-11-29T01:00:00Z", outcome: "waiting_for_candidate_slot",
+      }] };
+    }
+    if (url.pathname.endsWith("/result")) return { result: { status: "waiting_for_candidate_slot", notes: [{
+      path: "References/Experience/note.md", markdown: "# 分段检查效果", sources: [{ session_id: "s1", turn: 2 }],
+    }] } };
+    return { content: `# ${connection} ${url.searchParams.get("path")?.split("/").pop()}`, version: 8 };
+  }),
+}));
 
-describe("ExperienceLibraryView", () => {
-  beforeEach(() => mockedApi.mockReset());
-  afterEach(cleanup);
+it("submits specific archived Sessions and offers recovery for an older retained draft", async () => {
+  render(<ExperienceLibraryView active canManage />);
+  fireEvent.click(screen.getByRole("button", { name: "从会话提炼经验" }));
+  fireEvent.change(screen.getByRole("textbox", { name: /会话归档 ID/ }), { target: { value: "s1\ns2,s1" } });
+  const option = await screen.findByRole("option", { name: "video-skill · MA-B" });
+  fireEvent.change(screen.getByRole("combobox", { name: "目标 Skill" }), { target: { value: (option as HTMLOptionElement).value } });
+  fireEvent.click(screen.getByRole("button", { name: "开始提炼" }));
+  expect(await screen.findByText("分段检查效果", { selector: "summary" })).toBeVisible();
+  expect(api).toHaveBeenCalledWith("/api/skill-evolution/experience", expect.objectContaining({
+    method: "POST", body: JSON.stringify({ session_ids: ["s1", "s2"], target_skill: "video-skill", connection_id: "MA-B" }),
+  }));
+  fireEvent.click(screen.getByRole("button", { name: "重试送审" }));
+  expect(api).toHaveBeenCalledWith("/api/skill-evolution/experience", expect.objectContaining({
+    method: "POST", body: JSON.stringify({ draft_job_id: "experience:manual" }),
+  }));
+});
 
-  it("shows named Skill lessons without an uploaded Skill catalogue", async () => {
-    mockedApi.mockResolvedValue({
-      ...empty,
-      total: 1,
-      stats: { total_experiences: 1, skills: 1 },
-      skill_counts: { "local-only-review": 1 },
-      items: [{
-        id: "local-skill-1", skill_name: "local-only-review", kind: "exemplary",
-        description: "提出审查结论前执行相关验证。", occurrence_count: 2,
-        last_ingested_at: "2026-09-20T10:00:00Z",
-      }],
-    });
-    render(<ExperienceLibraryView active />);
-    expect(await screen.findByText("提出审查结论前执行相关验证。")).toBeVisible();
-    expect(screen.getAllByText(/local-only-review/).length).toBeGreaterThan(0);
-    expect(screen.getByText(/最近入库/)).toBeVisible();
-    expect(mockedApi).toHaveBeenCalledTimes(1);
-    expect(mockedApi).toHaveBeenCalledWith(expect.stringContaining("/api/skill-experiences?"));
-  });
+it("opens notes from the selected Skill's own MA connection and excludes other files", async () => {
+  render(<ExperienceLibraryView active />);
+  const rows = await screen.findAllByRole("button", { name: /video-skill/ });
+  expect(rows).toHaveLength(2);
+  expect(screen.queryByText("no-notes")).not.toBeInTheDocument();
+  fireEvent.click(rows.find(row => within(row).queryByText(/MA-B/))!);
+  expect(await screen.findByRole("heading", { name: "MA-B review.md" })).toBeVisible();
+  const files = within(screen.getByRole("navigation", { name: "经验文件" }));
+  expect(files.queryByRole("button", { name: "script.py" })).not.toBeInTheDocument();
+  expect(files.queryByRole("button", { name: "SKILL.md" })).not.toBeInTheDocument();
+  fireEvent.click(files.getByRole("button", { name: "shot.md" }));
+  expect(await screen.findByRole("heading", { name: "MA-B shot.md" })).toBeVisible();
+});
 
-  it("explains how to populate an empty library without uploading Skills", async () => {
-    mockedApi.mockResolvedValue(empty);
-    render(<ExperienceLibraryView active />);
-    expect(await screen.findByText(/包含 used_skills 的 Session/)).toBeVisible();
-    fireEvent.change(screen.getByPlaceholderText("搜索经验或 Skill"), { target: { value: "missing" } });
-    fireEvent.click(screen.getByRole("button", { name: "查询" }));
-    expect(await screen.findByText("暂无匹配的经验，请调整筛选条件。")).toBeVisible();
-  });
+it("shows related notes without a separate publication workflow", async () => {
+  render(<ExperienceLibraryView active canManage />);
+  expect((await screen.findAllByText("分段检查效果")).length).toBeGreaterThan(0);
+  expect(screen.queryByText("已发布的镜头检查")).not.toBeInTheDocument();
+  expect(screen.getByText("经验随 Skill 候选一起发布")).toBeInTheDocument();
+  fireEvent.click(screen.getByText("方向待审"));
+  expect(within(screen.getByText("方向待审").closest("details")!).getByText("先确认镜头方向。")).toBeVisible();
+  fireEvent.click(screen.getByText("分段检查效果"));
+  expect(within(screen.getByText("分段检查效果").closest("details")!).getByText("从中间帧检查叠层。")).toBeVisible();
+  expect(screen.getByText(/同一会话的关联经验 · direction-skill · 方向待审/)).toBeVisible();
+  expect(screen.queryByRole("button", { name: "审核并发布" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("checkbox", { name: /选择经验/ })).not.toBeInTheDocument();
+  expect(api).not.toHaveBeenCalledWith("/api/skill-evolution/experience/drafts/publish", expect.anything());
+});
 
-  it("keeps loading and retryable failures distinct from an empty library", async () => {
-    let reject: (reason: Error) => void = () => {};
-    mockedApi.mockReturnValueOnce(new Promise((_resolve, rejectPromise) => { reject = rejectPromise; }));
-    render(<ExperienceLibraryView active />);
-    expect(screen.getByText("正在加载经验库…")).toBeVisible();
-    reject(new Error("storage unavailable"));
-    expect(await screen.findByRole("alert")).toHaveTextContent("storage unavailable");
-    expect(screen.queryByText(/暂无 Skill 使用经验/)).not.toBeInTheDocument();
-    mockedApi.mockResolvedValueOnce(empty);
-    fireEvent.click(screen.getByRole("button", { name: "刷新" }));
-    expect(await screen.findByText(/包含 used_skills 的 Session/)).toBeVisible();
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-  });
-
-  it("loads grounded OV patterns only after switching tabs", async () => {
-    const patterns: SkillExperiencePatternListResp = {
-      items: [{
-        pattern_id: "pat-1",
-        pattern_key: "always_run_regression_tests",
-        skill_name: "code-review",
-        title: "修改后执行回归测试",
-        kind: "defect",
-        problem: "修改完成后直接给出结论。",
-        root_cause: "缺少验证步骤。",
-        guidance: "执行相关回归测试并记录结果。",
-        evidence_count: 2,
-        occurrence_count: 3,
-        session_count: 2,
-        user_count: 2,
-        team_ready: true,
-        status: "ready",
-      }],
-      stats: {
-        total_patterns: 1,
-        ready_patterns: 1,
-        observing_patterns: 0,
-        source_experiences: 2,
-      },
-      skill_counts: { "code-review": 1 },
-      available_skills: ["code-review"],
-      location: "viking://resources/agent_knowledge_workspace/input/proven_experiences/patterns",
-      total: 1,
-      limit: 50,
-      offset: 0,
-      has_more: false,
-    };
-    mockedApi.mockImplementation(async (url) => (
-      String(url).includes("skill-experience-patterns") ? patterns : empty
-    ));
-
-    render(<ExperienceLibraryView active />);
-    expect(await screen.findByText(/包含 used_skills 的 Session/)).toBeVisible();
-    expect(mockedApi).toHaveBeenCalledTimes(1);
-
-    fireEvent.click(screen.getByRole("tab", { name: /归纳模式/ }));
-
-    expect(await screen.findByText("修改后执行回归测试")).toBeVisible();
-    expect(screen.getAllByText("团队可用").length).toBeGreaterThan(0);
-    expect(screen.getByText(/proven_experiences\/patterns/)).toBeVisible();
-    expect(mockedApi).toHaveBeenCalledWith(
-      expect.stringContaining("/api/skill-experience-patterns?"),
-    );
-  });
+it("marks experience changes in mixed candidates while ignoring unchanged notes", () => {
+  expect(candidateExperiencePaths({ job_id: "job", bundle_diff: { files: [
+    { path: "References/Experience/unchanged.md", status: "unchanged" },
+    { path: "References/Experience/deleted.md", status: "deleted" },
+    { path: "references/experience/merged-topic.md", status: "added" },
+    { path: "SKILL.md", status: "modified" },
+  ] } })).toEqual(["references/experience/merged-topic.md"]);
 });

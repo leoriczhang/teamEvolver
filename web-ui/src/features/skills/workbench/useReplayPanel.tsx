@@ -54,7 +54,7 @@ const [importingDataset, setImportingDataset] = useState(false);
 const [synthesizing, setSynthesizing] = useState(false);
 const [synthesizeSessionIds, setSynthesizeSessionIds] = useState("");
 const [maxInteractions, setMaxInteractions] = useState(8);
-const [timeoutSeconds, setTimeoutSeconds] = useState(600);
+const [timeoutSeconds, setTimeoutSeconds] = useState(0);
 const loaded = useRef(false);
 const datasetImportRef = useRef<HTMLInputElement>(null);
 const externalDraftRef = useRef(externalDraftMd);
@@ -171,12 +171,12 @@ async function saveSkill() {
     if (!isAdmin || !skillName) return;
     setSavingSkill(true);
     try {
-      await api(`/api/replay-lab/skills/${encodeURIComponent(skillName)}/save`, {
+      const result = await api<{ candidate_id?: string }>(`/api/replay-lab/skills/${encodeURIComponent(skillName)}/save`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ candidate_skill_md: draftMd, expected_sha256: skill?.sha256 }),
+        body: JSON.stringify({ candidate_skill_md: draftMd, expected_sha256: skill?.sha256, candidate_files: externalFiles }),
       });
-      toastOk("Skill 草稿已保存并生效", skillName);
+      toastOk(result?.candidate_id ? "已提交候选，等待审核" : "Skill 没有变更", skillName);
       await loadSkill(skillName);
     } catch (error: any) {
       toastErr("保存 Skill 失败", error.message);

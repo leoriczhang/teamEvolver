@@ -10,6 +10,7 @@ StatCard,
 usePagedItems,
 } from "@/components/common";
 import { Button } from "@/components/ui/button";
+import { clearEntityReference, readEntityReference } from "@/components/EntityReferences";
 import { type StorageStatus } from "@/features/operations/api/client";
 import { type EvalResult } from "@/features/replay/api/client";
 import DatasetSelectionDialog,{ type DatasetSelection } from "@/features/replay/datasets/DatasetSelectionDialog";
@@ -26,6 +27,7 @@ import SessionModal,{ type SessTab } from "@/features/skills/dashboard/SessionMo
 import SetupChecklist from "@/features/skills/dashboard/SetupChecklist";
 import SkillVersionModal from "@/features/skills/dashboard/SkillVersionModal";
 import SkillEditModal from "@/features/skills/skills/SkillEditModal";
+import { candidateExperiencePaths, EXPERIENCE_PREFIX } from "@/features/skills/experiencePaths";
 import { toastErr,toastOk } from "@/lib/toast";
 import { useCallback,useEffect,useRef,useState,type ReactNode } from "react";
 
@@ -56,9 +58,11 @@ function serverPager(page: number, total: number, itemCount: number) {
 
 export default function DashboardView({
   active,
+  canManage = false,
   onNavigate,
 }: {
   active: boolean;
+  canManage?: boolean;
   /** Switch to another console view (used by the first-run setup checklist). */
   onNavigate: (view: string) => void;
 }) {
@@ -158,7 +162,10 @@ export default function DashboardView({
 
   // modal state
   const [skillModal, setSkillModal] = useState<{ name: string; version: number } | null>(null);
-  const [sessModal, setSessModal] = useState<{ sid: string; tab: SessTab } | null>(null);
+  const [sessModal, setSessModal] = useState<{ sid: string; tab: SessTab } | null>(() => {
+    const sid = readEntityReference("session");
+    return sid ? { sid, tab: "detail" } : null;
+  });
   const [candJobId, setCandJobId] = useState<string | null>(null);
   const [detailLoading, setDetailLoading] = useState<Record<string, boolean>>({});
   const [detailErrors, setDetailErrors] = useState<Record<string, string>>({});
@@ -259,63 +266,53 @@ export default function DashboardView({
       const sequence = ++refreshSequence.current;
       inflight.current = true;
       const refreshFlag = force ? "&refresh=true" : "";
-      const [statusResult, storageResult, skillResult, candidateResult, connectionResult] = await Promise.allSettled([
-        api<StatusResp>(`/status${force ? "?refresh=true" : ""}`),
-        api<StorageStatus>("/api/storage/status"),
-        api<SkillListResp>("/api/skills", { headers: { "X-MA-Connection-Id": cloudConnection } }),
-        api<PageResponse<Candidate>>(
-          `/api/skill-candidates?compact=true&limit=${PAGE_SIZE}&offset=${(candidatePage - 1) * PAGE_SIZE}${refreshFlag}`
+      const isCurrent = () => sequence === refreshSequence.current && cloudConnection === currentConnection.current;
+      const apply = <T,>(request: Promise<T>, onValue: (value: T) => void, onError?: (error: Error) => void) =>
+        request.then(value => {
+          if (isCurrent()) onValue(value);
+        }, error => {
+          if (isCurrent()) onError?.(error);
+        });
+      await Promise.allSettled([
+        apply(api<StatusResp>(`/status${force ? "?refresh=true" : ""}`), value => {
+          setStatus(value);
+          setLastUpdate("更新于 " + new Date().toLocaleTimeString("zh-CN", { hour12: false }));
+        }),
+        apply(api<StorageStatus>("/api/storage/status"), setStorage),
+        apply(api<SkillListResp>("/api/skills", { headers: { "X-MA-Connection-Id": cloudConnection } }), value => {
+          setSkillList(value);
+          setSkillError("");
+        }, error => setSkillError(error?.message || "Skill 列表请求失败")),
+        apply(
+          api<PageResponse<Candidate>>(
+            `/api/skill-candidates?compact=true&limit=${PAGE_SIZE}&offset=${(candidatePage - 1) * PAGE_SIZE}${refreshFlag}`
+          ),
+          payload => {
+            const nextCands = hydrateCandidates(payload.candidates || [], candDetailRef.current);
+            const serverEvaluations: Record<string, EvalResult> = {};
+            for (const c of nextCands) {
+              if (c.evaluation) serverEvaluations[c.job_id] = c.evaluation;
+            }
+            const mergedCache = { ...evalCacheRef.current, ...serverEvaluations };
+            if (Object.keys(serverEvaluations).length) {
+              setEvalCache(m => ({ ...m, ...serverEvaluations }));
+            }
+            // Preserve the last good list when a refresh returns a transient empty response.
+            setCands(current => nextCands.length || !current.length ? nextCands : current);
+            if (payload.total != null) setCandidateTotal(payload.total);
+            for (const c of nextCands) {
+              if (!mergedCache[c.job_id] && !evaluatingRef.current[c.job_id]) {
+                evaluate(c.job_id, false);
+              }
+            }
+          },
         ),
-        api<{ connections: typeof maConnections }>("/api/ma/connections"),
+        apply(api<{ connections: typeof maConnections }>("/api/ma/connections"),
+          value => setMaConnections(value.connections || [])),
       ]);
-      if (sequence !== refreshSequence.current) return;
-      if (cloudConnection !== currentConnection.current) { inflight.current = false; return; }
-      const st = statusResult.status === "fulfilled" ? statusResult.value : null;
-      const sto = storageResult.status === "fulfilled" ? storageResult.value : null;
-      const loadedSkills = skillResult.status === "fulfilled" ? skillResult.value : null;
-      const candidatePayload = candidateResult.status === "fulfilled" ? candidateResult.value : null;
-      const cs = candidatePayload?.candidates || null;
-      const nextCands = hydrateCandidates(cs || [], candDetailRef.current);
-      const serverEvaluations: Record<string, EvalResult> = {};
-      for (const c of nextCands) {
-        if (c.evaluation) serverEvaluations[c.job_id] = c.evaluation;
-      }
-      const mergedCache = { ...evalCacheRef.current, ...serverEvaluations };
-      if (Object.keys(serverEvaluations).length) {
-        setEvalCache((m) => ({ ...m, ...serverEvaluations }));
-      }
-      // Keep last good data on partial failure: a transient backend stall
-      // (single event loop shared with the evolution cycle) must never blank
-      // the page — only successful payloads update state. An EMPTY list is
-      // treated as suspicious too: under load the backend may briefly fail
-      // to read the candidate store and answer 200 with zero items; accept
-      // it only when we have nothing to lose (initial load).
-      if (st) setStatus(st);
-      if (sto) setStorage(sto);
-      if (loadedSkills) setSkillList(loadedSkills);
-      setSkillError(skillResult.status === "rejected"
-        ? skillResult.reason?.message || "Skill 列表请求失败" : "");
-      if (connectionResult.status === "fulfilled") setMaConnections(connectionResult.value.connections || []);
-      if (cs === null) {
-        // request failed — keep previous list
-      } else if (cs.length === 0 && cands.length > 0) {
-        // suspicious empty response while a list is on screen — keep old data
-      } else {
-        setCands(nextCands);
-      }
-      setCandidateTotal(candidatePayload?.total ?? candidateTotal);
-      setLastUpdate(
-        "更新于 " + new Date().toLocaleTimeString("zh-CN", { hour12: false })
-      );
-      inflight.current = false;
-      // auto-evaluate un-cached candidates
-      for (const c of nextCands) {
-        if (!mergedCache[c.job_id] && !evaluatingRef.current[c.job_id]) {
-          evaluate(c.job_id, false);
-        }
-      }
+      if (sequence === refreshSequence.current) inflight.current = false;
     },
-    [candidatePage, cands.length, evaluate, cloudConnection]
+    [candidatePage, evaluate, cloudConnection]
   );
 
   // poll
@@ -328,11 +325,7 @@ export default function DashboardView({
 
   // ---- actions ---- //
   async function validate(jobId: string, mode: "auto" | "force", revision?: number) {
-    const msg =
-      mode === "force"
-        ? "确认强制采纳并发布该候选技能？将跳过重新评估和执行验证，保留原结论；仍检查内容与基线版本。"
-        : "确认按当前验证结论发布该候选技能？";
-    if (!window.confirm(msg)) return;
+    if (!window.confirm("确认按当前审核结论发布该候选？")) return;
     try {
       const r = await runSkillCommand<{
         status?: string; version?: number; accepted?: boolean; reason?: string;
@@ -581,12 +574,19 @@ export default function DashboardView({
               const ev = evalCache[c.job_id] || c.evaluation;
               const busy = evaluating[c.job_id] || c.review_status === "validating";
               const verdict = ev?.replay?.verdict;
+              const experiencePaths = candidateExperiencePaths(c);
               const open = () => openCandidate(c.job_id);
               return (
                 <tr key={c.job_id}>
                   <td className="link border-b border-line px-4 py-2.5 align-top" onClick={open}>
                     {c.skill_name}
                     <div className="mt-1 text-xs text-muted-foreground">{candidateBaseline(c)}</div>
+                    {experiencePaths.length > 0 && <div className="mt-1">
+                      <Pill tone="blue">经验 Markdown · {experiencePaths.length}</Pill>
+                      <div className="mt-1 break-all text-xs text-muted-foreground">
+                        {experiencePaths.map(path => path.slice(EXPERIENCE_PREFIX.length)).join("、")}
+                      </div>
+                    </div>}
                   </td>
                   <Td>
                     <Pill tone="blue">{c.proposed_action || "-"}</Pill>
@@ -596,22 +596,34 @@ export default function DashboardView({
                       <Pill tone="amber">
                         {c.publication_pending ? "发布中…" : `评估中${c.replay_progress ? ` ${c.replay_progress.completed}/${c.replay_progress.total}` : "…"}`}
                       </Pill>
+                    ) : c.operation_error ? (
+                      <Pill tone="red">{c.operation_error.phase === "publish" ? "发布失败" : "评估任务失败"}</Pill>
                     ) : ev ? (
-                      <Pill tone={ev.replay?.error ? "amber" : "blue"}>{ev.replay?.error ? "回放失败" : "评估结束"}</Pill>
+                      <Pill tone={ev.replay?.error ? "amber" : "blue"}>
+                        {ev.replay?.error
+                          ? ev.replay.validation_method === "candidate_execution" ? "候选执行失败" : "回放失败"
+                          : "评估结束"}
+                      </Pill>
                     ) : (
                       <Pill tone="gray">待评估</Pill>
                     )}
                   </td>
                   <td className="link border-b border-line px-4 py-2.5 align-top" onClick={open}>
                     {!busy && ev ? (
-                      verdict === "accept" || ev.recommended_publish ? (
+                      ev.replay?.validation_method === "experience_review" ? (
+                        <Pill tone="amber">历史结果 · 未回放</Pill>
+                      ) : ev.replay?.validation_method === "experience_only" ? (
+                        <Pill tone={ev.recommended_publish ? "green" : "red"}>{ev.recommended_publish ? "经验检查通过" : "经验检查未通过"}</Pill>
+                      ) : ev.replay?.validation_method === "candidate_execution" ? (
+                        <Pill tone="blue">候选执行验证 · 未对比</Pill>
+                      ) : ev.replay?.ab_verdict === "accept" && (ev.replay?.ab_completed ?? 0) > 0 ? (
                         <Pill tone="green">指标改善</Pill>
                       ) : verdict === "inconclusive" ? (
                         <Pill tone="amber">无法确定</Pill>
                       ) : verdict === "reject" ? (
                         <Pill tone="red">未通过</Pill>
                       ) : (
-                        <Pill tone="amber">持平 / 有增加</Pill>
+                        <Pill tone="amber">未形成 A/B 结论</Pill>
                       )
                     ) : (
                       <span className="text-xs text-muted-foreground">—</span>
@@ -769,9 +781,10 @@ export default function DashboardView({
       />
       <SessionModal
         sid={sessModal?.sid ?? null}
+        canDistill={canManage}
         initialTab={sessModal?.tab ?? "detail"}
         open={!!sessModal}
-        onClose={() => setSessModal(null)}
+        onClose={() => { clearEntityReference("session"); setSessModal(null); }}
       />
       <CandidateModal
         onFeedbackSaved={handleFeedbackSaved}
@@ -783,6 +796,7 @@ export default function DashboardView({
         detailError={candJobId ? detailErrors[candJobId] || "" : ""}
         onRetryDetail={() => candJobId && void loadCandidateDetail(candJobId)}
         open={!!candJobId}
+        readOnly={!canManage}
         showFeedback={false}
         onPublish={async (mode, revision) => { if (candJobId) await validate(candJobId, mode, revision); }}
         onClose={() => setCandJobId(null)}

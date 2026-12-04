@@ -48,14 +48,15 @@ An administrator calls `POST /api/skill-evolution/trigger` (optional `session_id
 - **Frozen input**: on first execution it selects, per `evolution_max_sessions` (default 100, max 200), Sessions stored before acceptance and not yet consumed, and saves the input set; a resumed run uses the same Sessions.
 - **Grouping**: Sessions are grouped by related Skill and each group is an independent branch; Sessions without a related Skill go to a new-Skill branch.
 - **Team evidence threshold**: each branch's evidence must cover at least `min_group_sessions` (default 2) Sessions and `min_group_users` (default 2) users, otherwise the branch is skipped this cycle.
-- **Planning**: the model decides `skip`, revise, create or `merge_skill` using grouped Sessions, original execution contracts, cross-cycle Evidence, successful experience patterns and the same tenant's unpublished Candidate catalog. A Candidate without a published version can be revised. The Merge stage consolidates overlapping proposals into one target and archives sources while retaining their history. Input status, revisions and file trees are checked transactionally; merging does not publish. Evidence routing rules are `_EVIDENCE_ROUTING_RULES` in `team_skills/evolution/stages/execute.py`; only `team_skill` evidence may change a shared Skill.
+- **Recurring source failures**: when two independent Sessions run the same Skill script and hit the same source exception, planning checks the original requests, tool receipts, and current source. If the Sessions are independent but the users cannot be distinguished, only a source repair citing both Sessions can become a Candidate. It can be evaluated but cannot publish automatically. If Case synthesis cannot produce a complete Dataset, the repair stays available for review with Replay marked unavailable, and no evaluation is submitted automatically.
+- **Planning**: the model decides `skip`, revise, create or `merge_skill` using grouped Sessions, original execution contracts, cross-cycle Evidence and the same tenant's unpublished Candidate catalog. A Candidate without a published version can be revised. The Merge stage consolidates overlapping proposals into one target and archives sources while retaining their history. Input status, revisions and file trees are checked transactionally; merging does not publish. Evidence routing rules are `_EVIDENCE_ROUTING_RULES` in `team_skills/evolution/stages/execute.py`; only `team_skill` evidence may change a shared Skill.
 - **Validation failure recovery**: before a new evolution cycle or validation submission, a Candidate whose bound `skill.validate` task failed or was cancelled returns to `open` with an audited failure reason. Content and revision remain unchanged, and no validation verdict is invented. Running tasks, pending retries and MA publication tasks are not released through this path.
-- **Concurrent Dataset synthesis**: once the evidence threshold passes, planning and Test Dataset synthesis start together from the same Evidence. Synthesis does not read this round's proposal or its classification. Both must finish before the Candidate is written and validation is submitted. A skipped proposal cancels unfinished synthesis; a failed branch leaves Evidence unconsumed, and retries reuse the frozen input.
+- **Concurrent Dataset synthesis**: once the evidence threshold passes, planning and Test Dataset synthesis start together from the same Evidence. Synthesis does not read this round's proposal or its classification. Normally both finish before the Candidate is written and validation is submitted. A skipped proposal cancels unfinished synthesis; a failed branch leaves Evidence unconsumed, and retries reuse the frozen input.
 - **Candidate generation**: writes `skill_candidates` and their files, recording Evidence Classification, edit summary, file changes, bundle diff and static check results; published versions are unaffected. If someone modified a Candidate of the same Skill during planning, the proposal is discarded.
 
 ### 4. Test Dataset
 
-Test Dataset synthesis runs independently alongside Skill planning. Each Candidate carries two Replay Cases derived from the same Evidence, each with `query`, `skill_ids`, 6–8 `checks` (Checklist) and `materials`. A new Skill's name is bound to the Cases after planning finishes; True Replay starts only when both branches are ready. Datasets can also be selected or synthesized from Sessions on the "Datasets" page; see [True Replay](./06-true-replay.md).
+Test Dataset synthesis runs independently alongside Skill planning. A Candidate ready for Replay carries two Replay Cases derived from the same Evidence, each with `query`, `skill_ids`, 6–8 `checks` (Checklist) and `materials`. A new Skill's name is bound to the Cases after planning finishes; True Replay starts only when both branches are ready. Datasets can also be selected or synthesized from Sessions on the "Datasets" page; see [True Replay](./06-true-replay.md).
 
 ### 5. Validation
 
@@ -65,11 +66,10 @@ With `auto_evaluate` (default `true`) in the `skills` configuration, `evaluate` 
 | --- | --- | --- |
 | `POST /api/skill-candidates/{id}/evaluate` | `evaluate` | Evaluate only, no publish |
 | `POST /api/skill-candidates/{id}/validate` `{"mode":"auto"}` | `auto` | Publishes when static checks and the runtime gate pass and the verdict is accept; rejects on reject |
-| `POST /api/skill-candidates/{id}/validate` `{"mode":"force"}` | `force` | Publishes when static checks and the runtime gate pass, without requiring accept |
 
 `skill.validate` pins Candidate revision, Baseline version, current Evidence, Replay configuration and
-adapter revision. The Worker chooses experience review or one relevant Candidate execution; full A/B
-runs only when explicitly selected. Failed static checks reject the Candidate. A missing gate for the
+adapter revision. The Worker chooses between a relevant Candidate replay and full A/B.
+Failed static checks reject the Candidate. A missing gate for the
 chosen method downgrades acceptance to inconclusive. Candidate completion and A/B efficiency are saved
 independently; historical Cases are no longer appended by default.
 
@@ -80,7 +80,7 @@ Administrators review Evidence, diff, static checks and Candidate Validation res
 - Edit content: `PUT /api/skill-candidates/{id}/content` (with `candidate_revision` for optimistic locking)
 - Mark feedback: `PATCH /api/skill-candidates/{id}/feedback`
 - Reject: `POST /api/skill-candidates/{id}/reject`
-- Publish: `validate` in `auto` or `force` mode
+- Publish: `validate` in `auto` mode after replay validation passes
 
 Publish writes the new `skill_versions`, files and `skill_mutations` in one transaction; see [Publish and Rollback](./08-publish-rollback.md).
 
@@ -99,7 +99,6 @@ Agents request `GET /sync/skills?user_id=...` before model calls; with `If-None-
 | Manual | Console or `POST /api/skill-evolution/trigger`, optionally with `session_ids` |
 | Automatic | With `evolution_trigger_mode=automatic`, the Worker checks for unevolved Sessions every `evolution_interval_seconds` |
 | Auto evaluation | With `auto_evaluate=true`, every new Candidate enters `evaluate` automatically |
-| Successful experiences | The Worker periodically scans analyzed Sessions, maintains the experience library and experience patterns, and feeds them into later planning; see [Successful Experience Sync](../guides/16-successful-experience-sync.md) |
 
 Automatic acceptance uses a PostgreSQL advisory lock and durable-task deduplication, so multiple Workers do not enqueue duplicate cycles for a tenant. Manual triggering remains available.
 

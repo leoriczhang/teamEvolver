@@ -32,10 +32,10 @@ A page can be opened directly with `?view=<key>`, for example `/?view=workspace`
 | Workbench | Runtime Status | `health` | Tenant administrator |
 | Agents & Capabilities | Platform Assets | `platform` | Tenant administrator |
 | Agents & Capabilities | Members & Access | `members` | Tenant administrator |
-| Agent Context | Experience Library | `experiences` | Member |
 | Agent Context | Memory Library | `memory-library` | Member |
 | Agent Context | Resource Library | `resource-library` | Member |
 | Evolution & Experiments | Datasets | `datasets` | Member |
+| Evolution & Experiments | Evolution Daily Report | `daily-evolution-report` | Tenant administrator |
 | Evolution & Experiments | Evolution Pipeline | `prompt-studio` | Tenant administrator |
 | Review & Publish | Review & Publish Entry | `review-center` | Member |
 | Review & Publish | Access Audit | `identity-audit` | Platform administrator |
@@ -74,7 +74,7 @@ The run overview has four tabs:
 | Evolution Audit | `audit` | Sessions consumed by each evolution cycle, Candidates produced and publish results |
 | Filter Audit | `filter` | valuable / chitchat classification of Sessions before queuing |
 
-A Candidate first passes the Checklist completion gate, then efficiency is compared by interaction turns, tool calls and token usage; see [Checklist](../concepts/07-checklist.md). Candidate review supports the user marks `reviewed` and `rejected`; publishing (including force publish) marks the Candidate `adopted` automatically.
+A Candidate must pass the replay Checklist gate. Full A/B also compares efficiency by interaction turns, tool calls and token usage; see [Checklist](../concepts/07-checklist.md). Candidate review supports the user marks `reviewed` and `rejected`; publishing marks the Candidate `adopted` automatically.
 
 ### Experiment Workbench
 
@@ -110,13 +110,14 @@ Agents connect with the tenant Key plus a declared `user_id`; console membership
 
 ## Agent Context
 
-### Experience Library
+### Experience notes in a Skill
 
-The experience library shows Skill defect experiences and exemplary practices produced by Session analysis, filterable by Skill and keyword. Experiences come from `used_skills` in Sessions; the Skill does not need to be uploaded. Tenant administrators can manage successful experience sync on the same page; see [Successful Experience Sync](./16-successful-experience-sync.md).
+See [Experience notes in a Skill](./16-skill-experience.md).
+
 
 ### Memory and Resource Libraries
 
-Memory Library switches between personal and team Memory; Resource Library switches between personal and team Resources. Both sit beside Experience Library and read existing scopes without moving files. Legacy `?view=agent-assets` links open Memory Library.
+Memory Library switches between personal and team Memory; Resource Library switches between personal and team Resources. Both read existing scopes without moving files. Legacy `?view=agent-assets` links open Memory Library.
 
 | Page | Space | Root URI |
 |------|------|--------|
@@ -131,9 +132,13 @@ Memory editing uses Edit, Finish Editing and Confirm Save to review diffs and su
 
 ## Evolution & Experiments
 
+### Evolution Daily Report
+
+The report defaults to yesterday in Beijing time for the selected tenant. Valuable traces are counted by ingestion time and deduplicated by MA connection and parent Session. Sessions used for evolution are counted separately by consumption time. Candidate activity shows Prompt diff excerpts for each revision and marks older revisions without retained evidence. Validation and actual publication appear in a separate tab.
+
 ### Datasets
 
-The datasets page creates Test Datasets from Sessions, edits the initial query, output Checklist and trajectory Checklist, exports datasets and starts batch replay validation. Batch replay concurrency is 1–2 and the per-case timeout is 30–1800 seconds.
+The datasets page creates Test Datasets from Sessions, edits the initial query, output Checklist and trajectory Checklist, exports datasets and starts batch replay validation. Batch replay concurrency is 1–2. The branch deadline defaults to 0 (unlimited); custom positive deadlines must be at least 30 seconds. Runs can be cancelled during execution.
 
 ### Evolution Pipeline
 

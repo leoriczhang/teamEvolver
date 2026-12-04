@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 from team_replay.repository import ReplayRepository
-from team_skills.candidates.repository import CandidateRepository
+from team_skills.candidates.repository import BASELINE_FUSION_ACTOR, CandidateRepository
 from team_skills.evolution.kernel.helpers import parse_skill_content
 from team_skills.library.bundle import decode_bundle_payload, diff_skill_bundles, encode_bundle_payload
 from team_skills.library.repository import SkillLibraryRepository
+from team_skills.library.store import snapshot
+from teamEvolver.runtime.repository import WorkerTaskRepository
 
 
 def skill_payload(name: str, bundle: dict, *, include_bundle: bool = True) -> dict | None:
@@ -48,7 +50,7 @@ def compact_evaluation(evaluation: dict | None) -> dict | None:
         "status", "verdict", "accepted", "reason", "error", "runtime_gate", "sampling",
         "efficiency", "no_regression", "total", "completed", "failed", "succeeded", "case_count",
         "validation_method", "validation_scope", "validation_scope_kind",
-        "candidate_completed", "ab_completed", "ab_verdict",
+        "candidate_completed", "ab_completed", "ab_verdict", "comparison",
         "basic_validation", "assessment", "issues", "validation_targets",
     ) if key in replay}
     if not compact.get("error"):
@@ -77,6 +79,7 @@ def compact_evaluation(evaluation: dict | None) -> dict | None:
             "status", "static_validation",
         ) if key in evaluation},
         "replay": compact, "summary_only": True,
+        **({"recommended_publish": False} if replay.get("validation_method") == "experience_review" else {}),
     }
 
 
@@ -149,12 +152,16 @@ async def candidate_payload(conn, tx, item: dict, *, compact: bool = False, incl
             "new" if item["proposed_action"] in {"create", "create_skill"} else "unknown",
         },
         "user_modified": bool(detail.get("user_modified")) or any(
-            event["kind"] == "revised" and event["actor"] != "evolution" for event in events
+            event["kind"] == "revised" and event["actor"] not in {"evolution", BASELINE_FUSION_ACTOR}
+            for event in events
         ),
         "candidate_skill_name": item["skill_name"], "proposed_action": item["proposed_action"],
         "candidate_revision": item["revision"], "review_status": item["status"],
         "publication_pending": False,
-        "replay_verdict": item["verdict"], "recommended_publish": item["verdict"] == "accept",
+        "replay_verdict": item["verdict"], "recommended_publish": (
+            item["verdict"] == "accept"
+            and ((item.get("evaluation") or {}).get("replay") or {}).get("validation_method") != "experience_review"
+        ),
         "feedback": feedback(item, events), "evaluation": item["evaluation"],
         "decision": item["decision"], "validation_job_id": item["validate_task_id"],
         "created_at": item["created_at"].isoformat(), "updated_at": item["updated_at"].isoformat(),
@@ -163,10 +170,29 @@ async def candidate_payload(conn, tx, item: dict, *, compact: bool = False, incl
     for key in ("session_evidence", "replay_cases", "evolution_context"):
         payload.pop(key, None)
     if not compact:
+        from team_skills.evolution.rebase import current_baseline, same_identity
+
+        cloud = snapshot(tx)
+        origin = detail.get("baseline_identity") or {}
+        head = None
+        if item["status"] == "open":
+            if cloud and origin:
+                head = next((entry for entry in cloud.entries if entry["name"] == item["skill_name"]
+                             and same_identity(item, entry)), None)
+            elif not cloud or item["skill_name"] not in cloud.ambiguous:
+                head = await SkillLibraryRepository(tx).get_skill(conn, item["skill_name"], include_deleted=True)
+        if (item["status"] == "open" and head and same_identity(item, head)
+                and not current_baseline(item, head)):
+            payload["latest_base_version"] = head["version"]
+            payload["recommended_publish"] = False
         payload["evaluation"] = (
             {**item["evaluation"], "cached": True} if include_replay and item["evaluation"]
             else detail_evaluation(item["evaluation"])
         )
+        if payload.get("latest_base_version") and payload["evaluation"]:
+            payload["evaluation"]["recommended_publish"] = False
+        if (payload["evaluation"] or {}).get("replay", {}).get("validation_method") == "experience_review":
+            payload["evaluation"] = {**payload["evaluation"], "recommended_publish": False}
     if not include_replay and isinstance(payload.get("decision"), dict):
         payload["decision"] = {
             key: value for key, value in payload["decision"].items() if key != "evaluation"
@@ -174,16 +200,29 @@ async def candidate_payload(conn, tx, item: dict, *, compact: bool = False, incl
     if item["status"] == "validating":
         from team_skills.evolution.repository import EvolutionRepository
         command = await EvolutionRepository(tx).command(conn, item["validate_task_id"])
-        payload["publication_pending"] = (
+        task = await WorkerTaskRepository(tx).get(conn, task_id=item["validate_task_id"])
+        failed = task is not None and task["status"] in {"failed", "cancelled"}
+        if failed:
+            payload["review_status"] = "open"
+            payload["operation_error"] = {
+                "job_id": task["task_id"], "status": task["status"], "code": task["error_code"],
+                "phase": "publish" if (command and command["payload"].get("mode") == "force"
+                                      or task["kind"] == "ma.skill") else "evaluate",
+            }
+        payload["publication_pending"] = not failed and (
             (command is not None and command["payload"].get("mode") == "force")
             or item["decision"].get("status") == "accepted"
         )
-        if not payload["publication_pending"]:
+        if not failed and not payload["publication_pending"]:
             frozen = command["payload"].get("detail", detail) if command else detail
-            assessment = await EvolutionRepository(tx).branch(conn, item["validate_task_id"], "assessment")
+            history = EvolutionRepository(tx)
+            assessment = (await history.branch(conn, item["validate_task_id"], "replay_assessment")
+                          or await history.branch(conn, item["validate_task_id"], "assessment"))
             method = (assessment or {}).get("method")
+            if method == "experience_review":
+                method = None
             payload["replay_progress"] = {
-                "total": 0 if method == "experience_review" else 1 if method == "candidate_execution"
+                "total": 1 if method == "candidate_execution" and frozen.get("replay_cases")
                 else len(frozen.get("replay_cases") or []),
                 "validation_method": method,
                 **await ReplayRepository(tx).progress(conn, "skill", item["validate_task_id"]),
@@ -194,6 +233,12 @@ async def candidate_payload(conn, tx, item: dict, *, compact: bool = False, incl
                     "candidate_skill_md", "current_skill_md"):
             payload.pop(key, None)
         payload["evaluation"] = compact_evaluation(item["evaluation"])
+        paths = item.get("changed_paths")
+        if isinstance(paths, str):
+            import json
+
+            paths = json.loads(paths)
+        payload["changed_paths"] = paths or (detail.get("static_validation") or {}).get("changed_files") or []
     else:
         bundle = await repo.read_bundle(conn, item["candidate_id"])
         baseline = {}

@@ -196,7 +196,7 @@ export default function SkillTransferModal({ direction, onClose, onImported, sel
       </fieldset>
       {error && <p role="alert" className="rounded-md bg-red-500/10 p-3 text-sm text-red-600">{error}</p>}
       {result && <div role="status" className="space-y-1 rounded-md border border-border p-3 text-xs">
-        {result.imported?.map(item => <p key={item.name}>{item.name} · v{item.version} · {{ created: "新增", updated: "更新", unchanged: "内容未变" }[item.status] || item.status}</p>)}
+        {result.imported?.map(item => <p key={item.name}>{item.name} · v{item.version} · {{ created: "新增", updated: "更新", unchanged: "内容未变", candidate_created: "已提交候选，等待审核" }[item.status] || item.status}</p>)}
         {result.skipped?.map(item => <p key={item.name}>{item.name} · 已跳过</p>)}
         {result.errors?.map(item => <p key={item.name} className="text-red-600">{item.name} · {item.error}</p>)}
         {!!result.exported?.length && <p>已导出 {result.exported.length} 个 Skill：{result.exported.join("、")}</p>}

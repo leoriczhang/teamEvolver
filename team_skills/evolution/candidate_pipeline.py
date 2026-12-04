@@ -8,15 +8,24 @@ from team_replay.adapters.repository import ReplayAdapterRepository
 from team_replay.config import load_replay_config
 from team_replay.datasets.candidate_selection import freeze_candidate_cases
 from team_replay.repository import ReplayRepository
-from team_skills.candidates.repository import CandidateRepository, CandidateStateError
+from team_skills.candidates.repository import BASELINE_FUSION_ACTOR, CandidateRepository, CandidateStateError
 from team_skills.candidates.static_checks import validate_candidate_bundle
 from team_skills.config import SkillsModuleConfig
-from team_skills.evolution.assessment import METHODS, assess, assessment_gate
+from team_skills.evolution.assessment import METHODS, REPLAY_METHODS, assess, assessment_gate
 from team_skills.evolution.history import skill_payload
+from team_skills.evolution.rebase import current_baseline, rebase_candidate
 from team_skills.evolution.repository import EvolutionRepository, digest, lock_key
-from team_skills.experiences.repository import ExperienceRepository
-from team_skills.library.bundle import decode_bundle_payload, encode_bundle_payload
+from team_skills.library.bundle import bundle_tree_sha256, decode_bundle_payload, encode_bundle_payload
+from team_skills.library.publication_policy import (
+    REPLAY_REQUIRED,
+    changed_paths,
+    experience_only,
+    experience_path,
+    experience_review_errors,
+    full_ab_passed,
+)
 from team_skills.library.repository import SkillLibraryError, SkillLibraryRepository
+from team_skills.library.store import snapshot
 from teamEvolver.config_runtime import ConfigRepository
 from teamEvolver.runtime import HandlerResult
 
@@ -92,40 +101,43 @@ async def submit_validation(conn, services, *, tenant_id: str, candidate_id: str
                             mode: str = "evaluate", validation_method: str = "auto") -> dict:
     if mode not in {"evaluate", "auto", "force"}:
         raise SkillLibraryError("mode must be evaluate, auto or force")
-    if validation_method not in METHODS:
-        raise SkillLibraryError("Unknown validation_method")
+    if mode == "force" and (actor == "evolution" or revision is None):
+        raise SkillLibraryError("Force publication requires an operator and the reviewed revision")
+    if not isinstance(validation_method, str) or validation_method not in METHODS:
+        raise SkillLibraryError("validation_method must be auto, candidate_execution or full_ab")
     if revision is not None and (type(revision) is not int or revision < 1):
         raise SkillLibraryError("candidate_revision must be a positive integer")
     repo = CandidateRepository(services.tx)
     preview = await repo.require(conn, candidate_id)
-    await SkillLibraryRepository(services.tx).lock_evolution_head(conn, preview["skill_name"])
+    head = await SkillLibraryRepository(services.tx).lock_evolution_head(conn, preview["skill_name"])
     item = await recover_failed_validation(conn, services, tenant_id=tenant_id, candidate_id=candidate_id)
     expected = item["revision"] if revision is None else revision
     requested_method = validation_method
-    if mode != "evaluate" and validation_method == "auto":
-        validation_method = (item.get("evaluation") or {}).get("replay", {}).get("validation_method", "auto")
     request = {"candidate_id": candidate_id, "revision": expected, "mode": mode}
     if requested_method != "auto":
         request["validation_method"] = requested_method
     await lock_key(conn, tenant_id, f"command:{command_id}")
     existing = await EvolutionRepository(services.tx).command(conn, command_id)
     if existing:
-        if existing["request_hash"] != digest(request):
+        retry = {**request, "revision": existing["payload"].get("revision")} if revision is None else request
+        if existing["request_hash"] != digest(retry):
             raise CandidateStateError("Idempotency-Key was used for a different validation")
         return existing
-    from team_skills.library.store import snapshot
-    cloud = snapshot(services.tx)
-    if cloud is not None and cloud.managed(item["skill_name"]):
-        head = cloud.head(item["skill_name"])
-        origin = item["detail"].get("baseline_identity") or {}
-        if ((not head and (item["base_version"] or origin))
-                or (head and (head["version"] != item["base_version"]
-                              or origin.get("skill_id") != head["skill_id"]
-                              or origin.get("connection_id") != head["connection_id"]))):
-            raise CandidateStateError("Cloud Skill baseline changed; regenerate the proposal from its latest version")
     repo._check_revision(item, expected)
     if item["status"] != "open":
         raise CandidateStateError("candidate is already validating or processed")
+    if not current_baseline(item, head):
+        if mode != "evaluate":
+            raise CandidateStateError("The Skill has a new version; re-evaluate to merge and review a new revision")
+        item = await rebase_candidate(
+            conn, services.tx, tenant_id=tenant_id, item=item, head=head, limits=config.bundle_limits,
+        )
+        expected = request["revision"] = item["revision"]
+    cloud = snapshot(services.tx)
+    publication_target = (
+        cloud.candidate_target(item["skill_name"], item["detail"])
+        if cloud is not None and cloud.connections and mode != "evaluate" else None
+    )
     bundle = await repo.read_bundle(conn, candidate_id)
     baseline = {}
     if item["base_version"]:
@@ -134,16 +146,36 @@ async def submit_validation(conn, services, *, tenant_id: str, candidate_id: str
                     else await SkillLibraryRepository(services.tx).read_version_bundle(
                         conn, item["skill_name"], item["base_version"], local=True,
                     ))
+    lightweight = experience_only(baseline, bundle)
+    if mode == "auto" and actor == "evolution" and any(
+        experience_path(path) and path in bundle for path in changed_paths(baseline, bundle)
+    ):
+        raise CandidateStateError("Candidates adding experience require a manual publication action")
+    if lightweight and mode == "auto":
+        review = item.get("evaluation") or {}
+        if (review.get("validation_method") != "experience_only"
+                or review.get("candidate_revision") != expected or review.get("recommended_publish") is not True):
+            raise CandidateStateError("Review the experience diff and run lightweight checks before publication")
+    if not lightweight and mode != "force":
+        if requested_method == "candidate_execution":
+            raise SkillLibraryError(REPLAY_REQUIRED)
+        validation_method = "full_ab"
     payload = {
         **request, "actor": actor, "config_revision": config.revision, "config": config.config,
         "bundle": encode_bundle_payload(bundle), "baseline": encode_bundle_payload(baseline) if baseline else None,
         "skill_name": item["skill_name"], "base_version": item["base_version"],
         "detail": item["detail"], "tree_sha256": item["tree_sha256"],
         "validation_method": validation_method,
-        "connection_id": cloud.selected if cloud is not None else "",
+        "connection_id": (publication_target["connection_id"] if publication_target
+                          else cloud.selected if cloud is not None else ""),
+        "publication_target": publication_target,
     }
     if mode == "force":
-        # A human publication decision does not submit another validation.
+        payload["operator_decision"] = "Operator selected force publication of this candidate revision"
+        return await enqueue_validation(conn, services, tenant_id, command_id, request, payload)
+    if lightweight:
+        if mode != "evaluate":
+            payload["experience_reviewed_revision"] = expected
         return await enqueue_validation(conn, services, tenant_id, command_id, request, payload)
     payload["evidence"] = await validation_evidence(conn, services.tx, item)
     manual = item["detail"].get("manual_reprocess") or {}
@@ -173,6 +205,11 @@ async def submit_validation(conn, services, *, tenant_id: str, candidate_id: str
         detail=item["detail"], seed=command_id, active_ma_connections=active_connections,
         execution_fingerprints=current_execution,
     )
+    if validation_method == "full_ab" and item["detail"].get("selected_methodology_ids"):
+        selected = {case["case_id"] for case in payload["detail"].get("replay_cases") or []}
+        payload["detail"]["excluded_methodology_cases"] = sorted(
+            {case["case_id"] for case in item["detail"].get("replay_cases") or []} - selected
+        )
     freeze_ma = services.extras.get("ma_freeze_replay")
     if freeze_ma:
         payload["ma_records"], payload["ma_errors"] = {}, {}
@@ -212,6 +249,29 @@ async def load_command(task, services) -> dict:
     return command
 
 
+async def refresh_validation_head(services, name):
+    cloud = snapshot(services.tx)
+    if cloud and cloud.managed(name):
+        await cloud.provider.refresh(cloud, name)
+
+
+async def release_stale_validation(conn, repo, task, p, head):
+    item = await repo.require(conn, p["candidate_id"], for_update=True)
+    if (item["revision"] != p["revision"] or item["status"] != "validating"
+            or item["validate_task_id"] != task.task_id):
+        return {"status": "stale"}
+    if not current_baseline(item, head):
+        result = {"status": "baseline_changed", "accepted": False,
+                  "reason": "Skill advanced during validation; merge and re-evaluate before publication"}
+        await repo.transition(
+            conn, tenant_id=task.tenant_id, candidate_id=p["candidate_id"], to_status="open",
+            actor=p["actor"], expected_revision=p["revision"], reason=result["reason"],
+            decision=result, validate_task_id="",
+        )
+        return result
+    return None
+
+
 async def run_validation(task, services) -> HandlerResult:
     command = await load_command(task, services)
     if command["result"] is not None:
@@ -226,14 +286,17 @@ async def run_validation(task, services) -> HandlerResult:
             await services.tasks.require_current(conn, task)
             await history.finish(conn, task.task_id, {"status": "stale"})
         return HandlerResult.succeed(task.task_id)
-    bundle = decode_bundle_payload(p["bundle"])
-    baseline = decode_bundle_payload(p["baseline"]) if p["baseline"] else {}
-    candidate = skill_payload(p["skill_name"], bundle)
-    candidate["file_changes"] = p["detail"].get("file_changes") or []
-    static = await asyncio.to_thread(validate_candidate_bundle, candidate)
-    if p["mode"] == "force":
-        # Also handles already accepted force commands from older Workers.
-        # Preserve the saved evaluation verbatim; no model, Cases or Replay run.
+    forced = p["mode"] == "force" and bool(p.get("operator_decision")) and p["actor"] != "evolution"
+    bundle = decode_bundle_payload(p["bundle"]) if p["mode"] != "force" or forced else {}
+    baseline = decode_bundle_payload(p["baseline"]) if p.get("baseline") else {}
+    lightweight = experience_only(baseline, bundle)
+    hands_off = p["actor"] == "evolution" and any(
+        experience_path(path) and path in bundle for path in changed_paths(baseline, bundle)
+    )
+    if not forced and not lightweight and p["mode"] != "evaluate" and (
+        p["mode"] == "force" or p.get("validation_method") != "full_ab"
+    ):
+        # Do not revive old queued overrides that predate this explicit publication path.
         async with services.tx.tenant_tx(task.tenant_id) as conn:
             await services.tasks.require_current(conn, task)
             await SkillLibraryRepository(services.tx).lock_evolution_head(conn, p["skill_name"])
@@ -244,19 +307,63 @@ async def run_validation(task, services) -> HandlerResult:
             else:
                 await repo.transition(
                     conn, tenant_id=task.tenant_id, candidate_id=p["candidate_id"], to_status="open",
-                    actor=p["actor"], expected_revision=p["revision"], reason="manual force publication",
+                    actor=p["actor"], expected_revision=p["revision"], reason="Replay is required",
+                    validate_task_id="",
                 )
-                if static["passed"]:
-                    result = await publish_candidate(conn, task, services, p, item, bundle,
-                                                     item["verdict"] or "not_run")
+                result = {"status": "blocked", "accepted": False,
+                          "reason": "Candidate publication requires replay; submit a new validation"}
+            await history.finish(conn, task.task_id, result)
+        return HandlerResult.succeed(task.task_id)
+    if bundle_tree_sha256(bundle) != item["tree_sha256"]:
+        raise CandidateStateError("Frozen Candidate bytes do not match the revision being validated")
+    candidate = skill_payload(p["skill_name"], bundle)
+    candidate["file_changes"] = p["detail"].get("file_changes") or []
+    static = await asyncio.to_thread(validate_candidate_bundle, candidate)
+    if errors := experience_review_errors(baseline, bundle):
+        static = {**static, "passed": False, "errors": [*static["errors"], *errors]}
+    if lightweight or forced:
+        await refresh_validation_head(services, p["skill_name"])
+        async with services.tx.tenant_tx(task.tenant_id) as conn:
+            await services.tasks.require_current(conn, task)
+            head = await SkillLibraryRepository(services.tx).lock_evolution_head(conn, p["skill_name"])
+            result = await release_stale_validation(conn, repo, task, p, head)
+            if result is None:
+                verdict = "accept" if static["passed"] else "reject"
+                evaluation = (item.get("evaluation") or {}) if forced else {
+                    "status": "evaluated", "candidate_revision": p["revision"],
+                    "recommended_publish": static["passed"], "static_validation": static,
+                    "validation_method": "experience_only",
+                    "replay": {"validation_method": "experience_only", "verdict": verdict, "status": "not_required"},
+                }
+                item = item if forced else await repo.record_verdict(
+                    conn, tenant_id=task.tenant_id, candidate_id=p["candidate_id"], revision=p["revision"],
+                    verdict=verdict, evaluation=evaluation, task_id=task.task_id,
+                )
+                if item is None:
+                    result = {"status": "stale"}
+                elif static["passed"] and (forced or (
+                    p["mode"] == "auto" and p["actor"] != "evolution"
+                    and p.get("experience_reviewed_revision") == p["revision"]
+                )):
+                    if forced:
+                        item = await repo.transition(
+                            conn, tenant_id=task.tenant_id, candidate_id=p["candidate_id"], to_status="open",
+                            actor=p["actor"], expected_revision=p["revision"],
+                            reason="Force publication package checked",
+                        )
+                    result = await publish_candidate(conn, task, services, p, item, bundle, verdict)
+                elif forced:
+                    await repo.transition(
+                        conn, tenant_id=task.tenant_id, candidate_id=p["candidate_id"], to_status="open",
+                        actor=p["actor"], expected_revision=p["revision"], validate_task_id="",
+                        reason="Force publication failed package checks",
+                    )
+                    result = {"status": "blocked", "accepted": False, "reason": "; ".join(static["errors"])}
+                elif p["mode"] != "evaluate":
+                    result = {"status": "blocked", "accepted": False, "evaluation": evaluation,
+                              "reason": "Experience publication requires review of this revision"}
                 else:
-                    result = {"status": "blocked", "accepted": False, "mode": "force",
-                              "reason": "Candidate static validation failed", "static_validation": static}
-                await ExperienceRepository(services.tx).candidate_outcome(
-                    conn, tenant_id=task.tenant_id, refs=p["detail"].get("pattern_refs") or [],
-                    outcome={"job_id": p["candidate_id"], "candidate_revision": p["revision"],
-                             "status": result["status"], "version": result.get("version")},
-                )
+                    result = {"status": "evaluated", "evaluation": evaluation}
             await history.finish(conn, task.task_id, result)
         return HandlerResult.succeed(task.task_id)
     replay = services.extras.get("skill_replay")
@@ -279,18 +386,26 @@ async def run_validation(task, services) -> HandlerResult:
     assessment = None
     if replay is None:
         async with services.tx.tenant_tx(task.tenant_id) as conn:
-            assessment = await history.branch(conn, task.task_id, "assessment")
-        if assessment is None:
-            if p.get("validation_method") == "full_ab":
+            assessment = (await history.branch(conn, task.task_id, "replay_assessment")
+                          or await history.branch(conn, task.task_id, "assessment"))
+        if (assessment is None or assessment.get("method") not in REPLAY_METHODS
+                or (p.get("validation_method") == "full_ab" and assessment.get("method") != "full_ab")):
+            requested = p.get("validation_method", "auto")
+            if requested not in METHODS:
+                requested = "auto"
+            if requested == "full_ab" or (requested == "candidate_execution" and not job.get("replay_cases")) or (
+                assessment is not None and requested == "auto"
+            ):
                 assessment = {
-                    "method": "full_ab", "verdict": "inconclusive", "reason": "用户显式选择完整 A/B",
-                    "scope": "完整任务与 A/B 效率", "evidence_refs": [], "issues": [], "source": "requested",
+                    "method": "full_ab" if requested == "auto" else requested,
+                    "verdict": "inconclusive", "reason": "按可用输入执行回放验证",
+                    "scope": "回放用例验证", "evidence_refs": [], "issues": [], "source": "policy",
                 }
             else:
                 from .model import model_for
                 client = await model_for(services, task.tenant_id, p["config"].get("model", {}))
                 assessment = await assess(
-                    job, evidence=p.get("evidence") or [], requested_method=p.get("validation_method", "auto"),
+                    job, evidence=p.get("evidence") or [], requested_method=requested,
                     client=client,
                     timeout_seconds=SkillsModuleConfig(p["config_revision"], p["config"]).get(
                         "assessment_timeout_seconds",
@@ -299,18 +414,16 @@ async def run_validation(task, services) -> HandlerResult:
             async with services.tx.tenant_tx(task.tenant_id) as conn:
                 await services.tasks.require_current(conn, task)
                 await history.save_branch(conn, tenant_id=task.tenant_id, command_id=task.task_id,
-                                          key="assessment", session_ids=[], result=assessment)
+                                          key="replay_assessment", session_ids=[], result=assessment)
         job.update(validation_method=assessment["method"], validation_scope=assessment["scope"],
                    assessment=assessment)
-        if assessment["method"] == "candidate_execution":
+        if assessment["method"] == "candidate_execution" and job.get("replay_cases"):
             cases = [c for c in job["replay_cases"] if c["case_id"] == assessment["case_id"]]
             selected = dict(cases[0])
             selected["checks"] = [r for r in selected["checks"] if r["id"] in assessment["check_ids"]]
             job["validation_scope_kind"] = (
                 "complete_task" if len(selected["checks"]) == len(cases[0]["checks"]) else "stage"
             )
-            if job["validation_scope_kind"] == "stage":
-                job["execution_timeout_seconds"] = 300
             job["replay_cases"] = [selected]
             job["required_targets"] = []
             job["runtime_validation_policy"] = {}
@@ -325,24 +438,23 @@ async def run_validation(task, services) -> HandlerResult:
             conn, tenant_id=task.tenant_id, domain="skill", run_id=task.task_id,
             subject_id=p["skill_name"], request={"validation_command": task.task_id}, payload=replay_input,
         )
-    if assessment and (assessment["method"] == "experience_review" or assessment["verdict"] == "reject"):
-        evaluation = {
-            "verdict": assessment["verdict"], "validation_method": assessment["method"],
-            "validation_scope": assessment["scope"], "assessment": assessment, "reason": assessment["reason"],
-            "runtime_gate": {"status": "not_required", "reason": "Evidence review does not assert Runtime execution"},
-            "basic_validation": {"status": "passed" if assessment["verdict"] == "accept" else assessment["verdict"]},
-            "ab_verdict": "not_run", "candidate_completed": 0,
-            "validation_targets": p.get("required_targets") or [],
-        }
-    elif replay is not None:
+    if replay is not None:
         evaluation = await replay(job, SkillsModuleConfig(p["config_revision"], p["config"]))
     else:
-        evaluation = await evaluate_fixed_job(job, task, services)
+        evaluation = {"assessment": assessment, "validation_scope": job["validation_scope"],
+                      **await evaluate_fixed_job(job, task, services)}
     verdict = str(evaluation.get("verdict") or "inconclusive")
     if verdict not in {"accept", "reject", "inconclusive"}:
         raise ValueError("central validator returned an invalid verdict")
     runtime_ok = assessment_gate(evaluation)
-    if not static["passed"]:
+    if p["mode"] != "evaluate" or p.get("validation_method") == "full_ab":
+        runtime_ok = full_ab_passed(evaluation)
+    if p["detail"].get("selected_methodology_ids"):
+        winner = (evaluation.get("comparison") or {}).get("winner")
+        runtime_ok = runtime_ok and evaluation.get("validation_method") == "full_ab" and winner == "candidate"
+        if winner in {None, "inconclusive", "mixed"}:
+            verdict = "inconclusive"
+    if not static["passed"] or (assessment and assessment["verdict"] == "reject"):
         verdict = "reject"
     elif not runtime_ok and verdict == "accept":
         verdict = "inconclusive"
@@ -353,16 +465,22 @@ async def run_validation(task, services) -> HandlerResult:
         "static_validation": static,
         "validation_method": evaluation.get("validation_method", "full_ab"),
     }
+    await refresh_validation_head(services, p["skill_name"])
     async with services.tx.tenant_tx(task.tenant_id) as conn:
         await services.tasks.require_current(conn, task)
-        await SkillLibraryRepository(services.tx).lock_evolution_head(conn, p["skill_name"])
+        head = await SkillLibraryRepository(services.tx).lock_evolution_head(conn, p["skill_name"])
+        stale = await release_stale_validation(conn, repo, task, p, head)
+        if stale:
+            await history.finish(conn, task.task_id, stale)
+            await replay_history.finish(conn, "skill", task.task_id, evaluation)
+            return HandlerResult.succeed(task.task_id)
         item = await repo.record_verdict(
             conn, tenant_id=task.tenant_id, candidate_id=p["candidate_id"], revision=p["revision"],
             verdict=verdict, evaluation=evaluation, task_id=task.task_id,
         )
         result = {"status": "stale"} if item is None else {"status": "evaluated", "evaluation": evaluation}
         if item is not None and p["mode"] != "evaluate":
-            publish = static["passed"] and runtime_ok and verdict == "accept"
+            publish = static["passed"] and runtime_ok and verdict == "accept" and not hands_off
             if publish:
                 result = await publish_candidate(conn, task, services, p, item, bundle, verdict)
             elif verdict == "reject":
@@ -373,34 +491,40 @@ async def run_validation(task, services) -> HandlerResult:
                 )
             else:
                 result = {"status": "inconclusive", "evaluation": evaluation}
-        if item is not None:
-            await ExperienceRepository(services.tx).candidate_outcome(
-                conn, tenant_id=task.tenant_id, refs=p["detail"].get("pattern_refs") or [],
-                outcome={"job_id": p["candidate_id"], "candidate_revision": p["revision"],
-                         "status": result["status"], "version": result.get("version")},
-            )
         await history.finish(conn, task.task_id, result)
         await replay_history.finish(conn, "skill", task.task_id, evaluation)
     return HandlerResult.succeed(task.task_id)
 
 
 async def publish_candidate(conn, task, services, p, item, bundle, verdict):
-    """One publication path for validated and explicitly forced Candidates."""
+    """Publish the reviewed Candidate revision with its matching validation."""
     repo = CandidateRepository(services.tx)
-    evaluation = item.get("evaluation") or {}
-    overridden = p["mode"] == "force" and not evaluation.get("recommended_publish", False)
-    review_overridden = overridden and (evaluation.get("replay") or {}).get("validation_method") == "experience_review"
-    decision = {"mode": p["mode"], "review_overridden": review_overridden,
-                "validation_overridden": overridden, "validation_verdict": verdict}
+    decision = {"mode": p["mode"], "validation_verdict": "not_run" if p["mode"] == "force" else verdict}
+    baseline = decode_bundle_payload(p["baseline"]) if p["baseline"] else {}
+    replay = (item.get("evaluation") or {}).get("replay") or {}
+    lightweight = experience_only(baseline, bundle)
+    forced = p["mode"] == "force" and bool(p.get("operator_decision")) and p["actor"] != "evolution"
+    if forced:
+        decision["operator_decision"] = p["operator_decision"]
+    if not (forced or full_ab_passed(replay) or (
+        lightweight and replay.get("validation_method") == "experience_only" and verdict == "accept"
+    )):
+        raise CandidateStateError(REPLAY_REQUIRED)
     mutation_id = f"candidate:{p['candidate_id']}:r{p['revision']}:{task.task_id}"
     commit = await SkillLibraryRepository(services.tx).commit_bundle(
         conn, tenant_id=task.tenant_id, name=p["skill_name"], bundle=bundle,
         mutation_id=mutation_id, limits=SkillsModuleConfig(p["config_revision"], p["config"]).bundle_limits,
         actor=p["actor"], source="candidate-review", base_version=p["base_version"],
         metadata={"candidate_id": p["candidate_id"], "revision": p["revision"],
-                  "publish_mode": p["mode"], **{k: v for k, v in decision.items() if k != "mode"},
+                  "publication_target": p.get("publication_target"),
+                  "validation_method": "operator_override" if forced else replay["validation_method"],
+                  **({"operator_replay_skipped": True, "operator_decision": p["operator_decision"],
+                      "validation_verdict": "not_run"} if forced else {}),
+                  "publish_mode": p["mode"], "validation_verdict": "not_run" if forced else verdict,
                   "user_modified": bool(item["detail"].get("user_modified")) or any(
-                      e["kind"] == "revised" and e["actor"] != "evolution"
+                      e["kind"] == "revised" and e["actor"] not in {
+                          "evolution", "experience-distillation", BASELINE_FUSION_ACTOR,
+                      }
                       for e in await repo.events(conn, p["candidate_id"])
                   )},
     )
@@ -426,11 +550,14 @@ async def evaluate_fixed_job(job, task, services):
 
     if not job.get("replay_cases"):
         return {"verdict": "inconclusive", "reason": "No eligible Case for execution",
-                "validation_method": job.get("validation_method", "full_ab")}
+                "validation_method": job.get("validation_method", "full_ab"),
+                "comparison": {"winner": "inconclusive", "basis": "no_eligible_cases",
+                               "excluded_case_ids": job.get("excluded_methodology_cases") or []}}
     failures = [job["ma_errors"][c["case_id"]] for c in job["replay_cases"] if c["case_id"] in job.get("ma_errors", {})]
-    if failures:
+    if len(failures) == len(job["replay_cases"]):
         return {"verdict": "inconclusive", "reason": "; ".join(failures),
                 "validation_method": job.get("validation_method", "full_ab"),
+                "comparison": {"winner": "inconclusive", "basis": "case_preparation_blocked"},
                 "basic_validation": {"status": "blocked"}, "candidate_completed": 0}
     slot = None
     owner = f"{task.owner_id}:{task.task_id}:{task.fence}"

@@ -24,13 +24,16 @@ const incomplete: EvalResult = {
   replay: { verdict: "inconclusive", error: "MA Replay branch deadline exceeded" },
 };
 
-function show(cand: Candidate, ev: EvalResult, extra = {}) {
+function show(cand: Candidate, ev: EvalResult | null, extra = {}) {
   return render(<CandidateModal jobId={cand.job_id} cand={cand} ev={ev} open
     evaluating={false} onClose={vi.fn()} onEvaluate={vi.fn()}
     onFeedbackSaved={vi.fn()} onPublish={vi.fn()} showFeedback={false} {...extra} />);
 }
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  mocks.api.mockReset();
+});
 
 describe("CandidateModal feedback placement", () => {
   const props = {
@@ -79,31 +82,55 @@ describe("candidate detail completeness", () => {
   it("shows publishing progress and keeps a failed publication visible", async () => {
     let reject!: (reason: Error) => void;
     const onPublish = vi.fn(() => new Promise<void>((_, fail) => { reject = fail; }));
-    show(candidate, incomplete, { onPublish });
-    fireEvent.click(screen.getByRole("button", { name: "强制发布" }));
+    show(candidate, { recommended_publish: true, replay: {
+      validation_method: "full_ab", verdict: "accept", ab_verdict: "accept", ab_completed: 1,
+      runtime_gate: { status: "passed" }, checklist: {
+        baseline: { all_satisfied: true, total: 1 }, candidate: { all_satisfied: true, total: 1 },
+      },
+    } }, { onPublish });
+    fireEvent.click(screen.getByRole("button", { name: "按验证结论发布" }));
     expect((screen.getByRole("button", { name: "发布中…" }) as HTMLButtonElement).disabled).toBe(true);
-    expect(onPublish).toHaveBeenCalledWith("force", 4);
+    expect(onPublish).toHaveBeenCalledWith("auto", 4);
     reject(new Error("执行验证门禁未通过"));
     await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("执行验证门禁未通过"));
     expect(screen.getByRole("dialog")).toBeTruthy();
-    expect((screen.getByRole("button", { name: "强制发布" }) as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByRole("button", { name: "按验证结论发布" }) as HTMLButtonElement).disabled).toBe(false);
     expect(onPublish).toHaveBeenCalledTimes(1);
   });
-  it("shows recorded models and environments alongside business and ingest times", () => {
+  it("links to the original MA session and Agent while showing the recorded environment as text", async () => {
+    const archiveId = "session_ma_b05529aca3eb10d53cb0316678cb9294";
+    const nativeId = "sesn-20261124063555-wawcjh7oro";
+    const agentId = "agent-20261126104811-nkltvtjqv9";
+    mocks.api.mockResolvedValueOnce({ meta: { ma_parent_session_id: nativeId } });
     show({ ...candidate, execution_provenance: [{
-      session_id: "source-ma-session", business_time: "2026-11-20T08:46:50Z",
+      session_id: archiveId, business_time: "2026-11-20T08:46:50Z",
       ingested_at: "2026-11-20T09:20:26Z",
-      agents: [{ id: "source-agent", version: 30, model: { id: "gpt-6.2-sol" } }],
+      agents: [{ id: agentId, version: 30, model: { id: "gpt-6.2-sol" } }],
       environment: { id: "source-environment", name: "ecommerce-cloud-recovery" },
+      execution_fingerprint: { environment_hash: "recorded-hash" },
     }] }, incomplete);
+    expect(mocks.api).not.toHaveBeenCalled();
     fireEvent.click(screen.getByText("进化来源 · 1 份执行快照"));
+    const link = await screen.findByRole("link", { name: `在 MA 打开会话：${nativeId}` });
+    expect(link.getAttribute("href")).toBe(
+      `https://console.volcengine.com/ark/region:cn-beijing/managed-agents/sessions/${nativeId}/view`,
+    );
+    expect(mocks.api).toHaveBeenCalledWith(`/api/sessions/${archiveId}`, expect.anything());
     expect(screen.getByText(/模型：gpt-6.2-sol/)).toBeTruthy();
     expect(screen.getByText(/ecommerce-cloud-recovery/)).toBeTruthy();
     expect(screen.getByText(/业务时间：2026-11-20T08:46:50Z/).textContent)
       .toContain("入库时间：2026-11-20T09:20:26Z");
+    const agent = screen.getByRole("link", { name: `在 MA 打开智能体：${agentId}` });
+    expect(agent.getAttribute("href")).toBe(
+      `https://console.volcengine.com/ark/region:cn-beijing/managed-agents/agents/${agentId}`,
+    );
+    expect(agent.getAttribute("target")).toBe("_blank");
+    expect(screen.queryByRole("button", { name: "source-environment" })).toBeNull();
+    expect(screen.queryByRole("link", { name: /source-environment/ })).toBeNull();
+    expect(screen.getByText(/环境配置哈希：recorded-hash/)).toBeTruthy();
   });
 
-  it("allows supported experience review without requiring MA or A/B Checklist", () => {
+  it("requires replay before publishing even if historical experience review passed", () => {
     show(candidate, {
       status: "evaluated", recommended_publish: true,
       replay: { verdict: "accept", validation_method: "experience_review",
@@ -111,9 +138,26 @@ describe("candidate detail completeness", () => {
         assessment: { reason: "引用实际依赖错误，补充暂停条件", evidence_refs: ["source-session"],
           scope: "权限缺失处理", verdict: "accept", source: "model" }, ab_verdict: "not_run" },
     });
-    expect((screen.getByRole("button", { name: "按验证结论发布" }) as HTMLButtonElement).disabled).toBe(false);
-    expect(screen.getByText("经验审阅不要求创建业务 Session。")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "按验证结论发布" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText("需要完成回放验证")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "强制发布" })).toBeTruthy();
     expect(screen.queryByText(/缺少 Checklist 判定/)).toBeNull();
+  });
+
+  it("lets the operator explicitly force-publish the current revision", () => {
+    const onPublish = vi.fn();
+    show(candidate, null, { onPublish });
+    expect((screen.getByRole("button", { name: "按验证结论发布" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "强制发布" }));
+    expect(onPublish).toHaveBeenCalledWith("force", candidate.candidate_revision);
+  });
+
+  it("allows a checked experience-only change to publish without A/B", () => {
+    const onPublish = vi.fn();
+    show(candidate, { recommended_publish: true, replay: { verdict: "accept", validation_method: "experience_only" } }, { onPublish });
+    expect(screen.getByText(/无需 A\/B 回放/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "发布参考经验" }));
+    expect(onPublish).toHaveBeenCalledWith("auto", 4);
   });
 
   it("separates one completed Candidate scope from an undetermined A/B comparison", () => {
@@ -128,10 +172,12 @@ describe("candidate detail completeness", () => {
         checklist: { candidate: { all_satisfied: true, total: 1, satisfied_count: 1,
           judge: "model", items: [{ id: "R1", text: "完成分镜", satisfied: true, evidence: "已归档分镜" }] } } },
     }, { onEvaluate });
-    expect((screen.getByRole("button", { name: "按验证结论发布" }) as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByRole("button", { name: "按验证结论发布" }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText("基础验证通过")).toBeTruthy();
     expect(screen.getByText(/候选已完成 1 个场景/).textContent).toContain("未判定");
-    fireEvent.click(screen.getByRole("button", { name: "完整 A/B" }));
+    expect(screen.queryByRole("button", { name: "重新评估" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "完整 A/B" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "重新执行 A/B 评估" }));
     expect(onEvaluate).toHaveBeenCalledWith(true, "full_ab");
   });
 
@@ -145,7 +191,7 @@ describe("candidate detail completeness", () => {
     expect(screen.queryByText(/评估受阻/)).toBeNull();
     expect(screen.queryByText(/Discover the configured/)).toBeNull();
     expect((screen.getByRole("button", { name: "评估中…" }) as HTMLButtonElement).disabled).toBe(true);
-    expect((screen.getByRole("button", { name: "强制发布" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "按验证结论发布" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("shows pending publication after reopening without claiming to evaluate cases", () => {
@@ -155,7 +201,7 @@ describe("candidate detail completeness", () => {
     expect(screen.queryByText(/已完成 0 \/ 2/)).toBeNull();
     expect(screen.queryByText("正在评估")).toBeNull();
     expect((screen.getByRole("button", { name: "发布中…" }) as HTMLButtonElement).disabled).toBe(true);
-    expect((screen.getByRole("button", { name: "完整 A/B" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "重新执行 A/B 评估" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("blocks normal publish when a failed replay has no Checklist evidence", () => {
@@ -163,6 +209,16 @@ describe("candidate detail completeness", () => {
     expect(screen.getByText("缺少 Checklist 判定，无法确认任务完成；不能按回放发布。")).toBeTruthy();
     expect(screen.queryByText(/发布门禁仅参考三项效率指标/)).toBeNull();
     expect((screen.getByRole("button", { name: "按验证结论发布" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText("回放失败，无法确定")).toBeTruthy();
+  });
+
+  it("shows a terminal publication failure with retry enabled and the original verdict", () => {
+    show({ ...candidate, review_status: "open", publication_pending: false,
+      operation_error: { job_id: "failed", status: "failed", code: "retries_exhausted", phase: "publish" } },
+    incomplete);
+    expect(screen.getByRole("alert").textContent).toContain("上次发布失败");
+    expect(screen.queryByText(/正在发布候选/)).toBeNull();
+    expect((screen.getByRole("button", { name: "重新执行 A/B 评估" }) as HTMLButtonElement).disabled).toBe(false);
     expect(screen.getByText("回放失败，无法确定")).toBeTruthy();
   });
 
@@ -178,6 +234,12 @@ describe("candidate detail completeness", () => {
     expect(screen.getByText("Runtime Bundle contains no files for configured paths")).toBeTruthy();
     expect(screen.getByText("MA HTTP 400: InvalidParameter")).toBeTruthy();
     expect((screen.getByRole("button", { name: "按验证结论发布" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("labels a candidate execution failure instead of a replay failure", () => {
+    show(candidate, { ...incomplete, replay: { ...incomplete.replay, validation_method: "candidate_execution" } });
+    expect(screen.getByText("候选执行失败：MA Replay branch deadline exceeded")).toBeTruthy();
+    expect(screen.queryByText("回放失败：MA Replay branch deadline exceeded")).toBeNull();
   });
 
   it("shows loading instead of absent Skill content for a compact list evaluation", () => {
@@ -201,7 +263,8 @@ describe("candidate detail completeness", () => {
       items: [{ id: "1", text: "交付视频", satisfied: true, evidence: "真实产物已核对" }] };
     show(candidate, {
       recommended_publish: true,
-      replay: { verdict: "accept", checklist: { baseline: report, candidate: report },
+      replay: { verdict: "accept", validation_method: "full_ab", ab_verdict: "accept", ab_completed: 1,
+        runtime_gate: { status: "passed" }, checklist: { baseline: report, candidate: report },
         decision_policy: { verdict: "accept", decision_basis: "interaction_turns_decreased" } },
     });
     expect((screen.getByRole("button", { name: "按验证结论发布" }) as HTMLButtonElement).disabled).toBe(false);

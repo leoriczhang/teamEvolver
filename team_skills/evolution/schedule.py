@@ -42,8 +42,16 @@ async def evolution_tick(services, *, tenant_id: str) -> dict:
         counts = await conn.fetchrow(
             "SELECT count(DISTINCT CASE WHEN s.meta->>'ma_parent_session_id' IS NOT NULL "
             "THEN 'ma:'||(s.meta->>'ma_connection_id')||':'||(s.meta->>'ma_parent_session_id') "
-            "ELSE s.session_id END) AS sessions,count(DISTINCT s.user_id) AS users "
-            f"FROM {services.tx.pool.schema}.sessions s WHERE s.decision='valuable' AND NOT EXISTS ("
+            "ELSE s.session_id END) AS sessions,count(DISTINCT s.user_id) FILTER "
+            "(WHERE s.user_id<>'' AND s.user_id NOT LIKE 'unknown.%' AND "
+            "COALESCE(s.meta->>'user_attribution','')<>'connection_default') AS users, "
+            "count(DISTINCT (s.meta->>'ma_connection_id',s.meta->>'ma_parent_session_id')) FILTER "
+            "(WHERE (s.user_id='' OR s.user_id LIKE 'unknown.%' OR s.meta->>'user_attribution'='connection_default') "
+            "AND s.meta->>'ma_parent_session_id' IS NOT NULL AND s.meta->>'ma_connection_id' IS NOT NULL) "
+            "AS anonymous_ma_sessions "
+            f"FROM {services.tx.pool.schema}.sessions s WHERE (s.decision='valuable' OR "
+            "(s.decision='skipped' AND s.content_ref<>'' AND s.content_hash<>'' "
+            "AND s.judge->>'source'='llm' AND s.filter_audit->>'mode'='merged')) AND NOT EXISTS ("
             f"SELECT 1 FROM {services.tx.pool.schema}.skill_evolution_sessions e "
             "WHERE e.session_id=s.session_id AND e.content_hash=s.content_hash)"
         )
@@ -52,7 +60,8 @@ async def evolution_tick(services, *, tenant_id: str) -> dict:
         if (
             not int(counts["sessions"] or 0)
             or (min_sessions and int(counts["sessions"] or 0) < min_sessions)
-            or (min_users and int(counts["users"] or 0) < min_users)
+            or (int(counts["users"] or 0) < min_users
+                and int(counts["anonymous_ma_sessions"] or 0) < max(2, min_sessions))
         ):
             return {"state": "insufficient_sessions"}
         command_id = "evolve:auto:" + uuid4().hex

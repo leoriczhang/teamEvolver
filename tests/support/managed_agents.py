@@ -1,6 +1,7 @@
 """Stateful MA HTTP fake shared by client, collector and Replay contract tests."""
 
 import copy
+import hashlib
 import io
 import json
 import zipfile
@@ -8,6 +9,7 @@ import zipfile
 import httpx
 
 from teamEvolver.managed_agents import MAClient
+from teamEvolver.storage.artifacts import mime_type
 
 
 class _Stream(httpx.AsyncByteStream):
@@ -97,7 +99,9 @@ class FakeEffects:
 
 
 async def save_artifact(name, data, owner):
-    return {"path": name, "size": len(data), "object_ref": f"fake/{owner}/{name}"}
+    sha = hashlib.sha256(data).hexdigest()
+    return {"path": name, "size": len(data), "object_ref": f"replay-artifacts/{sha}",
+            "sha256": sha, "mime_type": mime_type(name), "owner_id": owner}
 
 
 def skill_zip(name="note-craft", body="Write useful notes."):

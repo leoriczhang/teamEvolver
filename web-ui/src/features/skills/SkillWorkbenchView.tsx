@@ -1,12 +1,13 @@
 import { api,getSkillConnectionId,setSkillConnectionId } from "@/api/client";
 import { MarkdownDocument } from "@/components/MarkdownWorkspace";
+import { readEntityReference } from "@/components/EntityReferences";
 import { DiffView } from "@/components/WorkspaceDiffView";
 import { Button } from "@/components/ui/button";
 import { Dialog,DialogContent,DialogHeader,DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { type UserProfile } from "@/features/admin/api/client";
 import { type WorkbenchRun } from "@/features/replay/api/client";
-import { cloudNote,type CloudResult } from "@/features/skills/api/client";
+import type { CloudResult } from "@/features/skills/api/client";
 import SkillTransferModal from "@/features/skills/skills/SkillTransferModal";
 import WorkbenchView from "@/features/skills/workbench/ReplayPanel";
 import { RunDetail } from "@/features/skills/workbench/ReplayPanelShared";
@@ -21,7 +22,7 @@ const CodeEditor = lazy(() => import("@/features/skills/workbench/CodeEditor"));
 
 type SkillFolder = { name: string; relative_path: string; description?: string; files: string[]; version?: number };
 type Workspace = { name: string; root: string; skills: SkillFolder[] };
-type FileResponse = { path: string; content?: string; sha256?: string; version?: number; editable: boolean; reason?: string; cloud?: CloudResult };
+type FileResponse = { path: string; content?: string; sha256?: string; version?: number; editable: boolean; reason?: string; cloud?: CloudResult; candidate_id?: string };
 type Document = FileResponse & { id: string; skill: string; content: string; saved: string; isNew?: boolean };
 type FileNode = { path: string; name: string; children: FileNode[]; directory: boolean };
 const fileId = (skill: string, path: string) => `${skill}/${path}`;
@@ -47,6 +48,8 @@ export default function SkillWorkbenchView({ active, user }: {
   active: boolean; user?: UserProfile | null;
 }) {
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
+  const [linkedSkill] = useState(() => readEntityReference("skill"));
+  const openedLink = useRef(false);
   const [connections, setConnections] = useState<{ connection_id: string; config?: { display_name?: string } }[]>([]);
   const [cloudConnection, setCloudConnection] = useState(getSkillConnectionId);
   const connectionRef = useRef(cloudConnection);
@@ -193,6 +196,11 @@ export default function SkillWorkbenchView({ active, user }: {
   }, [active, chooseConnection]);
   useEffect(() => { if (active) void refresh(); }, [active, refresh]);
   useEffect(() => {
+    if (!active || !linkedSkill || openedLink.current || !workspace?.skills.some(skill => skill.name === linkedSkill)) return;
+    openedLink.current = true;
+    void openFile(linkedSkill, "SKILL.md");
+  }, [active, linkedSkill, workspace, openFile]);
+  useEffect(() => {
     if (!skillName) return;
     void readFile(skillName, "SKILL.md").catch((error) => toastErr("读取 Skill 入口失败", error.message));
   }, [skillName, readFile]);
@@ -213,7 +221,8 @@ export default function SkillWorkbenchView({ active, user }: {
         body: JSON.stringify({ path: snapshot.path, content: snapshot.content, expected_sha256: snapshot.sha256 ?? null }),
       });
       setDocuments((current) => ({ ...current, [snapshot.id]: { ...current[snapshot.id], sha256: response.sha256, version: response.version, saved: snapshot.content, isNew: false } }));
-      toastOk("文件已保存", cloudNote(response.cloud) || snapshot.path);
+      toastOk(response.candidate_id ? "已提交候选，等待审核" : "文件没有变更",
+        response.candidate_id ? "请在候选审核中查看，线上版本未变更。" : snapshot.path);
       void refresh();
     } catch (error: any) { toastErr("保存失败，修改已保留", error.message); }
     finally { setSavingId(""); }
@@ -373,6 +382,8 @@ export default function SkillWorkbenchView({ active, user }: {
           <div className="wb-tree">
             {loading && !workspace && <p className="wb-muted">正在读取 Skills 当前版本…</p>}
             {loadError && <div className="wb-error">{loadError}<button onClick={() => void refresh()}>重试</button></div>}
+            {linkedSkill && workspace && !openedLink.current && !workspace.skills.some(skill => skill.name === linkedSkill) &&
+              <p role="status" className="wb-muted">当前工作区未找到 Skill：{linkedSkill}</p>}
             {workspace?.skills.map((skill) => {
               const matching = files.filter((file) => file.skill === skill.name && file.id.toLowerCase().includes(filter.toLowerCase()));
               if (filter && !matching.length) return null;

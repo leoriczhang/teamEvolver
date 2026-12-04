@@ -1,4 +1,5 @@
 import { api } from "@/api/client";
+import { EntityReferences, type MASessionReference } from "@/components/EntityReferences";
 import {
 Empty,
 ErrorText,
@@ -44,7 +45,9 @@ function casePill(score?: number | null) {
   );
 }
 
-function ValueJudgeBadges({ value }: { value?: SessionDetail["value_judge"] }) {
+type ReferenceContext = { connectionId?: string; maSession?: MASessionReference };
+
+function ValueJudgeBadges({ value, ...references }: ReferenceContext & { value?: SessionDetail["value_judge"] }) {
   if (!value || !value.decision) return null;
   const tone =
     value.decision === "valuable" ? "green" : value.decision === "chitchat" ? "gray" : "amber";
@@ -60,7 +63,7 @@ function ValueJudgeBadges({ value }: { value?: SessionDetail["value_judge"] }) {
           置信度 {Math.round(value.confidence * 100)}%
         </span>
       )}
-      {value.reason && <span className="text-muted-foreground">· {value.reason}</span>}
+      {value.reason && <span className="text-muted-foreground">· <EntityReferences text={value.reason} {...references} /></span>}
     </div>
   );
 }
@@ -72,7 +75,7 @@ const JUDGE_DIMENSIONS: [keyof SessionJudgeReasons & keyof SessionJudgeDetail, s
   ["tool_usage", "工具使用"],
 ];
 
-function JudgeCard({ judge }: { judge?: SessionJudgeDetail }) {
+function JudgeCard({ judge, ...references }: ReferenceContext & { judge?: SessionJudgeDetail }) {
   if (!judge || (judge.overall_score == null && !judge.rationale && !judge.reasons)) return null;
   const score = judge.overall_score;
   const reasons = judge.reasons || {};
@@ -112,7 +115,7 @@ function JudgeCard({ judge }: { judge?: SessionJudgeDetail }) {
               </div>
               <ul className="ml-4 list-disc space-y-0.5 leading-relaxed text-muted-foreground">
                 {(reasons[key] || []).map((item, i) => (
-                  <li key={i}>{item}</li>
+                  <li key={i}><EntityReferences text={item} {...references} /></li>
                 ))}
               </ul>
             </div>
@@ -120,7 +123,7 @@ function JudgeCard({ judge }: { judge?: SessionJudgeDetail }) {
         </div>
       )}
       {judge.rationale && (
-        <div className="leading-relaxed text-muted-foreground">{judge.rationale}</div>
+        <div className="leading-relaxed text-muted-foreground"><EntityReferences text={judge.rationale} {...references} /></div>
       )}
     </div>
   );
@@ -182,11 +185,13 @@ export default function SessionModal({
   initialTab,
   open,
   onClose,
+  canDistill = false,
 }: {
   sid: string | null;
   initialTab: SessTab;
   open: boolean;
   onClose: () => void;
+  canDistill?: boolean;
 }) {
   const [tab, setTab] = useState<SessTab>(initialTab);
   const [detail, setDetail] = useState<SessionDetail | null>(null);
@@ -224,6 +229,11 @@ export default function SessionModal({
   }, [open, sid, tab]);
 
   const title = detail?.summary?.title || "会话详情";
+  const experienceUrl = new URL(window.location.href);
+  experienceUrl.searchParams.set("view", "experience-library");
+  experienceUrl.searchParams.delete("session_ref");
+  experienceUrl.searchParams.delete("tab");
+  if (sid) experienceUrl.searchParams.set("experience_session", sid);
 
   return (
     <Dialog open={open} onOpenChange={(v) => !v && onClose()}>
@@ -248,6 +258,9 @@ export default function SessionModal({
               {t === "detail" ? "会话内容" : "进化过程"}
             </button>
           ))}
+          {canDistill && sid && <a href={experienceUrl.search} className="rounded-md border border-border px-3.5 py-1 text-xs font-semibold hover:bg-muted">
+            提炼为 Skill 经验
+          </a>}
         </div>
 
         {loading ? (
@@ -255,7 +268,7 @@ export default function SessionModal({
         ) : error ? (
           <ErrorText>加载失败：{error}</ErrorText>
         ) : tab === "detail" ? (
-          <DetailBody d={detail} />
+          <DetailBody d={detail} archiveId={sid || ""} />
         ) : (
           <ProcessBody p={process} sid={sid || ""} />
         )}
@@ -264,13 +277,18 @@ export default function SessionModal({
   );
 }
 
-function DetailBody({ d }: { d: SessionDetail | null }) {
+function DetailBody({ d, archiveId }: { d: SessionDetail | null; archiveId: string }) {
   const summary = d?.summary || {};
   const meta = d?.meta || {};
   const metrics = d?.metrics || {};
   const turns = d?.turns || [];
   const turnsPager = usePagedItems(turns);
   if (!d) return null;
+  const sourceId = meta.ma_parent_session_id || d.runtime_context?.source_session_id;
+  const references = {
+    connectionId: d.runtime?.connection_id,
+    maSession: sourceId && archiveId ? { archiveId, sourceId } : undefined,
+  };
   const identity: [string, string][] = [
     ["User ID", meta.user_id || ""],
     ["Trace ID", meta.trace_id || ""],
@@ -300,8 +318,14 @@ function DetailBody({ d }: { d: SessionDetail | null }) {
               ))}
           </div>
         )}
-        <ValueJudgeBadges value={d.value_judge} />
-        <JudgeCard judge={d.judge} />
+        {d._summary && <div className="mt-3 space-y-1 text-xs">
+          <h4 className="font-semibold">分析摘要</h4>
+          <p className="whitespace-pre-wrap break-words text-muted-foreground">
+            <EntityReferences text={d._summary} {...references} />
+          </p>
+        </div>}
+        <ValueJudgeBadges value={d.value_judge} {...references} />
+        <JudgeCard judge={d.judge} {...references} />
       </div>
       <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
         {[
@@ -473,7 +497,7 @@ function ProcessBody({ p, sid }: { p: SessionProcess | null; sid: string }) {
                           {e.version != null && <span className="text-xs text-muted-foreground">v{e.version}</span>}
                         </div>
                         {reason ? (
-                          <div className="mt-2 text-xs leading-relaxed text-muted-foreground">{reason}</div>
+                          <div className="mt-2 text-xs leading-relaxed text-muted-foreground"><EntityReferences text={reason} /></div>
                         ) : null}
                         <EvidenceRouting value={e.evidence_classification} />
                       </div>

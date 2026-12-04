@@ -9,15 +9,20 @@ from unittest.mock import AsyncMock
 import pytest
 
 from team_skills.config import SkillsModuleConfig
-from team_skills.evolution import candidate_pipeline, cycle
+from team_skills.evolution import candidate_pipeline, cycle, experience_staging
 from team_skills.evolution.prompt_studio import pipeline_graph
+from team_skills.evolution.stages import execute
 
 
 @pytest.fixture
 def branch(monkeypatch):
     @asynccontextmanager
+    async def transaction():
+        yield
+
+    @asynccontextmanager
     async def tenant_tx(tenant_id):
-        yield None
+        yield SimpleNamespace(transaction=transaction)
 
     sessions = [
         {"session_id": "s1", "content_hash": "h1", "user_alias": "alice"},
@@ -36,20 +41,21 @@ def branch(monkeypatch):
         get_skill=AsyncMock(return_value=None),
     )
     async def lock_evolution_head(conn, name):
-        return await library.get_skill(conn, name)
+        item = await library.get_skill(conn, name)
+        return {**item, "name": name} if item else None
     library.lock_evolution_head = AsyncMock(side_effect=lock_evolution_head)
     candidates = SimpleNamespace(
         list=AsyncMock(return_value=([], 0)),
         live_for_skill=AsyncMock(return_value=None),
-        create=AsyncMock(return_value={"candidate_id": "candidate", "revision": 1}),
+        published_for_head=AsyncMock(return_value=None),
+        record_experience_batch=AsyncMock(),
+        create=AsyncMock(return_value={"candidate_id": "candidate", "revision": 1, "status": "open", "detail": {}}),
     )
     monkeypatch.setattr(cycle, "EvolutionRepository", lambda tx: repo)
     monkeypatch.setattr(cycle, "SkillLibraryRepository", lambda tx: library)
     monkeypatch.setattr(cycle, "CandidateRepository", lambda tx: candidates)
     monkeypatch.setattr(candidate_pipeline, "CandidateRepository", lambda tx: candidates)
-    monkeypatch.setattr(
-        cycle, "ExperienceRepository", lambda tx: SimpleNamespace(patterns=AsyncMock(return_value=[])),
-    )
+    monkeypatch.setattr(experience_staging, "CandidateRepository", lambda tx: candidates)
     monkeypatch.setattr(cycle, "_inputs", AsyncMock(return_value=sessions))
     monkeypatch.setattr(cycle, "load_sessions", AsyncMock(return_value=sessions))
     monkeypatch.setattr(cycle, "groups", lambda value: {cycle.NO_SKILL_KEY: value})
@@ -60,14 +66,16 @@ def branch(monkeypatch):
     guard = SimpleNamespace(heartbeat=AsyncMock(return_value=True))
     task = SimpleNamespace(tenant_id="default", task_id="evolve")
 
-    async def run(planner, synthesizer, *, parallel_groups=4):
+    async def run(planner, synthesizer, *, parallel_groups=4, config_overrides=None, payload=None):
         return await cycle._cycle(
-            task, services, {}, SkillsModuleConfig(1, {"auto_evaluate": False,
-                                                     "evolution_parallel_groups": parallel_groups}),
+            task, services, payload or {}, SkillsModuleConfig(1, {"auto_evaluate": False,
+                                                              "evolution_parallel_groups": parallel_groups,
+                                                              **(config_overrides or {})}),
             planner, synthesizer, None, guard, None,
         )
 
-    return SimpleNamespace(run=run, candidates=candidates, repo=repo, guard=guard, sessions=sessions, library=library)
+    return SimpleNamespace(run=run, candidates=candidates, repo=repo, guard=guard, sessions=sessions,
+                           library=library, services=services)
 
 
 def proposal():
@@ -76,6 +84,536 @@ def proposal():
         "skill": {"name": "new-skill", "description": "Use for shared tasks", "content": "Reusable steps"},
         "evidence_classification": {"team_skill": [{"claim": "candidate-only claim"}]},
     }
+
+
+@pytest.mark.asyncio
+async def test_planner_timeout_keeps_distilled_notes_and_finishes_cycle(branch, monkeypatch):
+    name = "existing"
+    monkeypatch.setattr(cycle, "groups", lambda sessions: {name: sessions})
+    branch.library.get_skill.return_value = {"version": 3}
+    branch.library.read_version_bundle = AsyncMock(return_value={
+        "SKILL.md": b"---\nname: existing\ndescription: Shared tasks\n---\nOptional: `references/experience/`.\n",
+    })
+    notes = [{
+        "path": "references/experience/example.md", "markdown": "# Example\nReview the result.",
+        "sources": [{"session_id": "s1", "turn": 2}],
+    }]
+    branch.services.extras = {"skill_experience_distiller": AsyncMock(return_value=notes)}
+    await branch.run(AsyncMock(side_effect=TimeoutError), AsyncMock(), payload={"retry_round": 2})
+    checkpoints = {call.kwargs["key"]: call.kwargs["result"] for call in branch.repo.save_branch.call_args_list}
+    assert checkpoints[f"__experience__:{name}"]["notes"] == notes
+    result = branch.repo.finish.call_args.args[-1]
+    assert result["status"] == "partial"
+    assert result["evolutions"][0]["action"] == "planning_deferred"
+    assert branch.repo.consume.call_args.kwargs["sessions"] == []
+
+
+@pytest.mark.asyncio
+async def test_experience_is_staged_before_planning_and_waits_for_manual_publication(branch, monkeypatch):
+    name = "existing"
+    monkeypatch.setattr(cycle, "groups", lambda sessions: {name: sessions})
+    branch.library.get_skill.return_value = {"version": 3}
+    branch.library.read_version_bundle = AsyncMock(return_value={
+        "SKILL.md": b"---\nname: existing\ndescription: Shared tasks\n---\nOptional: `references/experience/`.\n",
+    })
+    notes = [{
+        "path": "references/experience/example.md", "markdown": "# Example\nTry this technique on long jobs.",
+        "sources": [{"session_id": "s1", "turn": 2}],
+    }]
+    distill = AsyncMock(return_value=notes)
+    branch.services.extras = {"skill_experience_distiller": distill}
+
+    async def planner(**kwargs):
+        assert branch.repo.save_branch.call_args.kwargs["key"] == f"__experience__:{name}"
+        assert kwargs["context"]["experience_inputs"] == notes
+        # A stale planner prompt attempting to supply an experience edit
+        # cannot replace the independently produced Markdown.
+        return {"action": "improve_skill", "skill": {"file_changes": [{
+            "path": notes[0]["path"], "operation": "upsert", "content": "# Invented", "reason": "test",
+        }]}}
+
+    synthesizer, validation = AsyncMock(return_value=[]), AsyncMock()
+    monkeypatch.setattr(cycle, "submit_validation", validation)
+
+    @asynccontextmanager
+    async def transaction():
+        yield
+
+    @asynccontextmanager
+    async def tenant_tx(tenant_id):
+        yield SimpleNamespace(transaction=transaction)
+
+    branch.services.tx.tenant_tx = tenant_tx
+    await branch.run(planner, synthesizer, config_overrides={"auto_evaluate": True, "publish_mode": "automatic"})
+    synthesizer.assert_not_awaited()
+    validation.assert_not_awaited()
+    candidate = branch.candidates.create.call_args.kwargs
+    assert candidate["bundle"][notes[0]["path"]] == notes[0]["markdown"].encode()
+    assert not candidate["detail"].get("replay_cases")
+    assert candidate["detail"]["experience"]["sources"] == [
+        {"path": notes[0]["path"], "sources": notes[0]["sources"]},
+    ]
+    assert branch.repo.save_branch.call_args.kwargs["result"]["experience"]["status"] == "candidate_created"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("count", [1, 2])
+async def test_first_reference_entry_keeps_full_replay_gate(branch, monkeypatch, count):
+    name = "existing"
+    monkeypatch.setattr(cycle, "groups", lambda sessions: {name: sessions[:count]})
+    branch.library.get_skill.return_value = {"version": 3}
+    original = b"---\nname: existing\ndescription: Shared tasks\n---\nRequired workflow.\n"
+    branch.library.read_version_bundle = AsyncMock(return_value={"SKILL.md": original})
+    note = {"path": "references/experience/example.md", "markdown": "# Example\nTry step A.",
+            "sources": [{"session_id": "s1", "turn": 2}]}
+    branch.services.extras = {"skill_experience_distiller": AsyncMock(return_value=[note])}
+    planner = AsyncMock(return_value={"action": "skip", "rationale": "No workflow change"})
+    synthesis = AsyncMock(return_value=[
+        {"case_id": "one", "provenance": {"session_id": "s1"}},
+        {"case_id": "two", "provenance": {"session_id": "s2"}},
+    ])
+    await branch.run(planner, synthesis)
+    record = branch.repo.save_branch.call_args.kwargs["result"]
+    assert record["experience"]["status"] == "candidate_created"
+    synthesis.assert_not_awaited()
+    bundle = branch.candidates.create.call_args.kwargs["bundle"]
+    assert bundle["SKILL.md"].startswith(original)
+    assert bundle[note["path"]] == note["markdown"].encode()
+    assert not cycle.experience_only({"SKILL.md": original}, bundle)
+
+
+@pytest.mark.asyncio
+async def test_invalid_note_path_reaches_neither_candidate_nor_planner(branch, monkeypatch):
+    monkeypatch.setattr(cycle, "groups", lambda sessions: {"existing": sessions})
+    monkeypatch.setattr(cycle, "enqueue_command", AsyncMock())
+    branch.library.get_skill.return_value = {"version": 3}
+    branch.library.read_version_bundle = AsyncMock(return_value={"SKILL.md": b"# Existing workflow\n"})
+    note = {"path": "references/outside.md", "markdown": "# Example\nAnother stage's work.",
+            "sources": [{"session_id": "s1", "turn": 2}]}
+    branch.services.extras = {"skill_experience_distiller": AsyncMock(return_value=[note])}
+
+    async def planner(**kwargs):
+        assert "experience_inputs" not in kwargs["context"]
+        return {"action": "skip"}
+
+    await branch.run(planner, AsyncMock(return_value=[]))
+    branch.candidates.create.assert_not_awaited()
+    assert branch.repo.save_branch.call_args.kwargs["result"]["experience"]["status"] == "invalid_experience"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [cycle.MethodologyOutputError("invalid signals array"),
+                                   TimeoutError("model request budget exhausted")])
+async def test_bad_evidence_preserves_other_candidates_and_leaves_inputs_unconsumed(branch, monkeypatch, error):
+    entry = b"---\nname: existing\ndescription: Shared tasks\n---\nOptional: `references/experience/`.\n"
+    branch.library.get_skill.side_effect = lambda conn, name: {"version": 3} if name == "existing" else None
+    branch.library.read_version_bundle = AsyncMock(return_value={"SKILL.md": entry})
+    branch.services.extras = {
+        "skill_experience_distiller": AsyncMock(side_effect=error),
+    }
+    monkeypatch.setattr(cycle, "groups", lambda sessions: {
+        "existing": sessions[:1], cycle.NO_SKILL_KEY: sessions,
+    })
+    enqueue = AsyncMock(return_value=({}, True))
+    monkeypatch.setattr(cycle, "enqueue_command", enqueue)
+    await branch.run(AsyncMock(return_value=proposal()), AsyncMock(return_value=[{"case_id": "held-out"}]))
+
+    final = branch.repo.finish.call_args.args[2]
+    assert final["status"] == "partial"
+    assert final["candidates_queued"] == 1
+    failed = next(record for record in final["evolutions"] if record["skill_name"] == "existing")
+    assert failed["action"] == "evidence_extraction_failed"
+    assert failed["session_ids"] == ["s1"]
+    assert branch.repo.consume.call_args.kwargs["sessions"] == branch.sessions[1:]
+    retry = enqueue.await_args.kwargs
+    assert retry["request"]["session_ids"] == ["s1"]
+    assert retry["request"]["reprocess"] is True
+    assert retry["payload"]["retry_round"] == 1
+    assert final["retry_job_id"] == retry["command_id"]
+
+
+@pytest.mark.asyncio
+async def test_failed_evidence_does_not_retry_past_the_round_limit(branch, monkeypatch):
+    branch.library.get_skill.side_effect = lambda conn, name: {"version": 3} if name == "existing" else None
+    entry = b"---\nname: existing\ndescription: Shared tasks\n---\nOptional: `references/experience/`.\n"
+    branch.library.read_version_bundle = AsyncMock(return_value={"SKILL.md": entry})
+    branch.services.extras = {
+        "skill_experience_distiller": AsyncMock(side_effect=TimeoutError("model request budget exhausted")),
+    }
+    monkeypatch.setattr(cycle, "groups", lambda sessions: {"existing": sessions[:1]})
+    enqueue = AsyncMock(return_value=({}, True))
+    monkeypatch.setattr(cycle, "enqueue_command", enqueue)
+    await branch.run(AsyncMock(return_value=proposal()), AsyncMock(return_value=[]), payload={"retry_round": 2})
+    enqueue.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("overlap", [False, True])
+async def test_formal_candidate_includes_staged_note_bytes(branch, monkeypatch, overlap):
+    name = "existing"
+    monkeypatch.setattr(cycle, "groups", lambda sessions: {name: sessions})
+    branch.library.get_skill.return_value = {"version": 3}
+    entry = b"---\nname: existing\ndescription: Shared tasks\n---\nOptional: `references/experience/`.\n"
+    path = "references/experience/preview.md"
+    published_note = b"# Preview\nInspect timing in a low cost draft."
+    published = {"SKILL.md": entry, **({path: published_note} if overlap else {})}
+    branch.library.read_version_bundle = AsyncMock(return_value=published)
+    notes = [{"path": "references/experience/example.md", "markdown": "# Example\nTry step A.",
+              "sources": [{"session_id": "s1", "turn": 2}]}]
+    branch.services.extras = {"skill_experience_distiller": AsyncMock(return_value=notes)}
+
+    async def planner(**kwargs):
+        assert kwargs["context"]["experience_inputs"] == notes
+        branch.candidates.live_for_skill.return_value = {
+            "candidate_id": "candidate", "revision": 1, "status": "open", "detail": {},
+        }
+        return {"action": "improve_skill", "skill": {"content": "Formal rule B."}}
+
+    synthesizer = AsyncMock(return_value=[{"case_id": "held-out"}])
+    await branch.run(planner, synthesizer)
+    candidate = branch.candidates.create.call_args.kwargs
+    if overlap:
+        assert candidate["bundle"][path] == published_note
+    assert candidate["bundle"][notes[0]["path"]] == notes[0]["markdown"].encode()
+    assert b"Formal rule B." in candidate["bundle"]["SKILL.md"]
+    assert candidate["detail"]["replay_cases"] == [{"case_id": "held-out", "skill_ids": [name]}]
+    assert branch.repo.save_branch.call_args.kwargs["result"]["experience"]["status"] == "candidate_created"
+
+
+@pytest.mark.asyncio
+async def test_missing_cross_session_cases_preserves_formal_draft_without_enqueuing_validation(branch, monkeypatch):
+    planner = AsyncMock(return_value=proposal())
+    synthesizer = AsyncMock(side_effect=cycle.CrossSessionCaseSynthesisError(
+        "Skill Candidate requires 2 cross-Session Replay Cases; received 1"))
+    submit = AsyncMock()
+    monkeypatch.setattr(cycle, "submit_validation", submit)
+
+    await branch.run(planner, synthesizer, config_overrides={"auto_evaluate": True, "publish_mode": "automatic"})
+
+    detail = branch.candidates.create.call_args.kwargs["detail"]
+    assert detail["replay_preparation"]["status"] == "unavailable"
+    assert detail["replay_cases"] == []
+    submit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_promotion_removes_existing_note_in_the_formal_replay_candidate(branch, monkeypatch):
+    name, path = "existing", "references/experience/example.md"
+    monkeypatch.setattr(cycle, "groups", lambda sessions: {name: sessions})
+    branch.library.get_skill.return_value = {"version": 3}
+    entry = "Optional: `references/experience/`."
+    branch.library.read_version_bundle = AsyncMock(return_value={
+        "SKILL.md": f"---\nname: existing\ndescription: Shared tasks\n---\n{entry}\n".encode(),
+        path: b"# Optional\nTry checking the handoff.",
+    })
+    branch.services.extras = {"skill_experience_distiller": AsyncMock(return_value=[])}
+    planner = AsyncMock(return_value={"action": "improve_skill", "skill": {
+        "content": f"{entry}\n\nBefore delivery, check the handoff.",
+        "file_changes": [{"path": path, "operation": "delete", "reason": "Absorbed by the formal handoff rule"}],
+    }})
+    synthesis = AsyncMock(return_value=[{"case_id": "held-out"}])
+    await branch.run(planner, synthesis, config_overrides={"bundle_allow_delete": True})
+    candidate = branch.candidates.create.call_args.kwargs
+    assert path not in candidate["bundle"]
+    assert b"Before delivery, check the handoff." in candidate["bundle"]["SKILL.md"]
+    assert candidate["detail"]["replay_cases"][0]["case_id"] == "held-out"
+    assert "experience" not in candidate["detail"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model_valid", [True, False])
+async def test_topic_merge_keeps_original_sources_and_falls_back_without_blocking(branch, monkeypatch, model_valid):
+    name, old_path = "existing", "references/experience/subtitle-timing.md"
+    new_path, topic = "references/experience/shot-cuts.md", "references/experience/Narration and subtitles.md"
+    monkeypatch.setattr(cycle, "groups", lambda sessions: {name: sessions})
+    branch.library.get_skill.return_value = {"version": 3}
+    published = {
+        "SKILL.md": b"---\nname: existing\ndescription: Shared tasks\n---\nOptional: `references/experience/`.\n",
+        old_path: b"# Subtitle timing\nCheck sentence boundaries against subtitles.\n",
+    }
+    branch.library.read_version_bundle = AsyncMock(return_value=published)
+    old, new = {"session_id": "s1", "turn": 1}, {"session_id": "s2", "turn": 2}
+    branch.candidates.published_for_head.return_value = {"detail": {"experience_batch": {
+        "sources": [{"path": old_path, "sources": [old]}], "incorporated": {"earlier": old_path},
+    }}}
+
+    async def compose(*, name, bundle, config):
+        assert old_path in bundle and new_path in bundle
+        return [{
+            "paths": [old_path, new_path],
+            "title": "Narration and subtitles",
+            "markdown": "# Narration and subtitles\n\nApplicable scenarios: When timing narrated clips.\n\n"
+                        "## Measure sentence boundaries\n\nAlign subtitles and shot cuts to the measured times.\n"
+                        + ("" if model_valid else "\n## Measure sentence boundaries\n\nRepeated heading."),
+        }]
+
+    branch.services.extras = {
+        "skill_experience_distiller": AsyncMock(return_value=[{
+            "path": new_path, "markdown": "# Shot cuts\nCheck cuts against narration.\n", "sources": [new],
+        }]),
+        "skill_experience_topic_merger": compose,
+    }
+    await branch.run(AsyncMock(return_value={"action": "skip"}), AsyncMock(return_value=[]))
+    candidate = branch.candidates.create.call_args.kwargs
+    bundle, batch = candidate["bundle"], candidate["detail"]["experience_batch"]
+    if model_valid:
+        assert {p for p in bundle if p.startswith("references/")} == {topic}
+        assert b"Applicable scenarios" in bundle[topic] and b"Narration%20and%20subtitles.md" in bundle["SKILL.md"]
+        assert set(batch["incorporated"].values()) == {topic}
+        assert batch["sources"] == [{"path": topic, "sources": [old, new]}]
+        assert cycle.recurring_experiences(batch, bundle, branch.sessions) == []
+    else:
+        assert {p for p in bundle if p.startswith("references/")} == {old_path, new_path}
+        assert batch["sources"] == [{"path": old_path, "sources": [old]}, {"path": new_path, "sources": [new]}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("same_parent", [False, True])
+async def test_covered_experience_accumulates_sources_and_routes_to_formal_replay(branch, monkeypatch, same_parent):
+    name, path = "existing", "references/experience/handoff.md"
+    monkeypatch.setattr(cycle, "groups", lambda sessions: {name: sessions})
+    monkeypatch.setattr(cycle, "submit_validation", queued := AsyncMock())
+    for i, session in enumerate(branch.sessions):
+        session["_independent_session_id"] = f"parent-{0 if same_parent else i}"
+        session["user_alias"] = ""
+    historical, current = branch.sessions
+    monkeypatch.setattr(cycle, "load_sessions", AsyncMock(return_value=[current]))
+    branch.repo.evidence.side_effect = lambda conn, name, **options: (
+        [historical] if options.get("session_ids") == ["s1"] else []
+    )
+    branch.library.get_skill.return_value = {"version": 3}
+    markdown = "# Handoff\nVerify the artifact is accessible before delivery.\n"
+    entry = "Optional: `references/experience/`."
+    published = {"SKILL.md": f"---\nname: existing\ndescription: Shared tasks\n---\n{entry}\n".encode(),
+                 path: markdown.encode()}
+    branch.library.read_version_bundle = AsyncMock(return_value=published)
+    old = {"session_id": "s1", "turn": 1}
+    new = {"session_id": "s2", "turn": 2}
+    previous = {"candidate_id": "released", "detail": {"experience_batch": {
+        "sources": [{"path": path, "sources": [old]}],
+    }}}
+    branch.candidates.published_for_head.return_value = previous
+
+    branch.services.extras = {
+        "skill_experience_distiller": AsyncMock(return_value=[{"path": path, "markdown": markdown, "sources": [new]}]),
+    }
+
+    async def propose(**kwargs):
+        assert kwargs["context"]["recurring_experiences"] == [
+            {"path": path, "independent_sessions": 2, "sources": [old, new]},
+        ]
+        return {"action": "improve_skill", "skill": {"content": f"{entry}\n\nVerify accessibility before delivery."},
+                "evidence_classification": {"team_skill": [
+                    {"experience_path": path, "supporting_session_ids": ["s1", "s2"]},
+                ]}}
+
+    planner = AsyncMock(side_effect=propose)
+    synthesize = AsyncMock(return_value=[{"case_id": "held-out"}])
+    await branch.run(planner, synthesize, config_overrides={"auto_evaluate": True, "publish_mode": "automatic"})
+    assert branch.repo.evidence.call_args.kwargs["session_ids"] == ["s1"]
+    batch = branch.candidates.record_experience_batch.call_args.args[-1]
+    assert batch["sources"] == [{"path": path, "sources": [old, new]}]
+    if same_parent:
+        planner.assert_not_awaited()
+        branch.candidates.create.assert_not_awaited()
+        queued.assert_not_awaited()
+    else:
+        branch.candidates.create.assert_awaited_once()
+        candidate = branch.candidates.create.call_args.kwargs
+        assert b"Verify accessibility before delivery." in candidate["bundle"]["SKILL.md"]
+        assert candidate["detail"]["experience_batch"] == batch
+        assert synthesize.call_args.kwargs["evidence_context"]["recurrence_replay_guidance"]
+        assert queued.call_args.kwargs["mode"] == "evaluate"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provisional_failed", [False, True])
+async def test_worker_uses_corroborated_method_for_candidate_and_replay_without_auto_publish(
+    branch, monkeypatch, provisional_failed,
+):
+    for index, source in enumerate(branch.sessions, 1):
+        source.update(user_alias=f"unknown.{index}", runtime={"type": "managed-agents", "connection_id": "ma"},
+                      runtime_context={"source_session_id": f"native-{index}"})
+    methods = [{
+        "methodology_id": "method-1", "identity_scope": "cross_session_identity_unknown",
+        "when": "A repeated request", "procedure": "Check handoff before delivery", "acceptance": "Confirm files",
+        "evidence": [{"session_id": sid, "turn": 2, "quote": "Check files"} for sid in ("s1", "s2")],
+    }]
+    discover = AsyncMock(return_value=methods)
+    branch.services.extras = {"skill_methodology_miner": discover}
+    queued = AsyncMock()
+    monkeypatch.setattr(cycle, "submit_validation", queued)
+    monkeypatch.setattr(cycle, "RESOURCE_HEARTBEAT_SECONDS", 0.01)
+    provisional_finished = asyncio.Event()
+    synthesis_calls = []
+
+    async def planner(**kwargs):
+        assert kwargs["context"]["corroborated_methodologies"] == methods
+        if provisional_failed:
+            await provisional_finished.wait()
+            await asyncio.sleep(0.02)
+        result = proposal()
+        result["evidence_classification"]["team_skill"] = [{
+            "methodology_id": "method-1", "supporting_session_ids": ["s1", "s2"],
+        }]
+        return result
+
+    async def synthesize(**kwargs):
+        assert kwargs["candidate_skill"] == {}
+        assert kwargs["evidence_context"]["corroborated_methodologies"] == methods
+        require_coverage = kwargs["evidence_context"]["require_methodology_coverage"]
+        synthesis_calls.append(require_coverage)
+        if provisional_failed and not require_coverage:
+            provisional_finished.set()
+            raise cycle.CrossSessionCaseSynthesisError("provisional cases did not ground the method")
+        return [{"case_id": "held-out", "provenance": {"methodology_id": "method-1"}}]
+
+    @asynccontextmanager
+    async def conn_transaction():
+        yield
+
+    @asynccontextmanager
+    async def tenant_tx(tenant_id):
+        yield SimpleNamespace(transaction=conn_transaction)
+
+    branch.services.tx.tenant_tx = tenant_tx
+    await branch.run(planner, synthesize, config_overrides={"auto_evaluate": True, "publish_mode": "automatic"})
+    detail = branch.candidates.create.call_args.kwargs["detail"]
+    assert detail["generation"] == {"actor": "evolution", "command_id": "evolve"}
+    assert detail["selected_methodology_ids"] == ["method-1"]
+    assert detail["replay_cases"][0]["provenance"]["methodology_id"] == "method-1"
+    assert detail["identity_limited"] is True
+    assert queued.call_args.kwargs["mode"] == "evaluate"
+    assert synthesis_calls == ([False, True] if provisional_failed else [False])
+
+
+@pytest.mark.asyncio
+async def test_worker_replaces_operator_seed_from_published_bundle(branch, monkeypatch):
+    skill = "existing"
+    monkeypatch.setattr(cycle, "groups", lambda sessions: {skill: sessions})
+    branch.library.get_skill.return_value = {"version": 1}
+    branch.library.read_version_bundle = AsyncMock(return_value={
+        "SKILL.md": b"---\nname: existing\ndescription: Shared tasks\n---\nPublished procedure\n",
+        "runtime/helper.bin": b"\x00preserve",
+    })
+    operator_seed = {
+        "candidate_id": "manual", "skill_name": skill, "revision": 2, "status": "open", "base_version": 1,
+        "detail": {"rollforward_method": "operator proposal"}, "evaluation": {},
+    }
+    branch.candidates.list.return_value = ([operator_seed], 1)
+    branch.candidates.live_for_skill.return_value = operator_seed
+    branch.candidates.events = AsyncMock(return_value=[{"kind": "created", "actor": "manual-methodology-reprocess"}])
+    branch.candidates.read_bundle = AsyncMock(side_effect=AssertionError("operator proposal must not be read"))
+    branch.candidates.archive_for_skill = AsyncMock()
+
+    async def planner(**kwargs):
+        assert "Published procedure" in kwargs["current"]["content"]
+        assert kwargs["candidate_reader"] is None
+        assert kwargs["context"]["active_candidate_job_id"] == ""
+        return {"action": "improve_skill", "skill": {"content": "Worker procedure"}}
+
+    await branch.run(planner, AsyncMock(return_value=[]))
+    branch.candidates.archive_for_skill.assert_awaited_once()
+    written = branch.candidates.create.call_args.kwargs
+    assert b"Worker procedure" in written["bundle"]["SKILL.md"]
+    assert written["bundle"]["runtime/helper.bin"] == b"\x00preserve"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("mode", "case_failure"), [
+    ("repair", False), ("repair", True), ("unrelated", False), ("methodology", False),
+])
+async def test_worker_routes_anonymous_delivery_evidence(branch, monkeypatch, mode, case_failure):
+    skill = "existing"
+    monkeypatch.setattr(cycle, "groups", lambda sessions: {skill: sessions})
+    branch.library.get_skill.return_value = {"version": 1}
+    branch.library.read_version_bundle = AsyncMock(return_value={
+        "SKILL.md": b"---\nname: existing\ndescription: Shared tasks\n---\nPublished procedure\n",
+        "run.py": b"raise ValueError('blocked')\n",
+    })
+    for index, source in enumerate(branch.sessions, 1):
+        source.update(
+            user_alias=f"unknown.{index}", runtime={"type": "managed-agents", "connection_id": "ma"},
+            runtime_context={"source_session_id": f"native-{index}"},
+            turns=[{
+                "prompt_text": "Deliver the final video",
+                "tool_calls": [{"id": "call", "function": {
+                    "arguments": {"command": "python /mnt/skills/existing/run.py"},
+                }}],
+                "tool_results": [{"tool_call_id": "call", "has_error": False,
+                                  "content": 'Traceback (most recent call last):\n'
+                                             '  File "/mnt/skills/existing/run.py", line 1\n'
+                                             'ValueError: blocked\n'}],
+            }],
+        )
+    queued = AsyncMock()
+    monkeypatch.setattr(cycle, "submit_validation", queued)
+    methods = [{
+        "methodology_id": "method-1", "identity_scope": "cross_session_identity_unknown",
+        "when": "Publishing a requested video", "procedure": "Verify handoff", "acceptance": "Open the final file",
+        "evidence": [{"session_id": sid, "turn": 1, "quote": "Deliver the final video"} for sid in ("s1", "s2")],
+    }]
+    discover = AsyncMock(return_value=methods)
+    branch.services.extras = {"skill_methodology_miner": discover}
+
+    @asynccontextmanager
+    async def tenant_tx(tenant_id):
+        @asynccontextmanager
+        async def transaction():
+            yield
+        yield SimpleNamespace(transaction=transaction)
+
+    branch.services.tx.tenant_tx = tenant_tx
+    model = SimpleNamespace(chat=AsyncMock(return_value=(
+        '{"action":"improve_skill","rationale":"Repeated failure","supporting_session_ids":["s1","s2"],'
+        '"edits":[{"path":"run.py","old":"raise ValueError","new":"print"}]}'
+    )))
+
+    async def fallback(*args, **kwargs):
+        assert kwargs["evolution_context"]["corroborated_methodologies"] == methods
+        result = {"action": "improve_skill", "skill": {"content": "Verify handoff before reporting completion."}}
+        if mode == "methodology":
+            result["evidence_classification"] = {"team_skill": [{
+                "methodology_id": "method-1", "supporting_session_ids": ["s1", "s2"],
+            }]}
+        return result
+
+    if mode != "repair":
+        model.chat.return_value = '{"action":"skip"}'
+    fallback_mock = AsyncMock(side_effect=fallback)
+    monkeypatch.setattr(execute, "evolve_skill_from_sessions", fallback_mock)
+
+    async def synthesize(**kwargs):
+        if kwargs["evidence_context"].get("corroborated_methodologies"):
+            return [{"case_id": "held-out", "provenance": {"methodology_id": "method-1"}}]
+        if case_failure:
+            raise cycle.CrossSessionCaseSynthesisError("Incomplete held-out Dataset")
+        return []
+
+    await branch.run(cycle.LLMSkillPlanner(model), synthesize,
+                     config_overrides={"auto_evaluate": True, "publish_mode": "automatic"})
+    discover.assert_awaited_once()
+    model.chat.assert_awaited_once()
+    assert fallback_mock.await_count == (0 if mode == "repair" else 1)
+    if mode == "unrelated":
+        branch.candidates.create.assert_not_awaited()
+        queued.assert_not_awaited()
+        return
+    created = branch.candidates.create.call_args.kwargs
+    assert created["detail"]["identity_limited"] is True
+    if mode == "methodology":
+        assert created["detail"]["selected_methodology_ids"] == ["method-1"]
+        assert created["detail"]["replay_cases"][0]["provenance"]["methodology_id"] == "method-1"
+        assert created["bundle"]["run.py"] == b"raise ValueError('blocked')\n"
+    else:
+        assert created["bundle"]["run.py"] == b"print('blocked')\n"
+    if case_failure:
+        assert created["detail"]["replay_preparation"] == {
+            "status": "unavailable", "reason": "Incomplete held-out Dataset",
+        }
+        queued.assert_not_awaited()
+    else:
+        assert queued.call_args.kwargs["mode"] == "evaluate"
 
 
 @pytest.mark.asyncio

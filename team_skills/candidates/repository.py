@@ -34,6 +34,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Mapping
 
+from team_skills.candidates.change_evidence import prompt_changes
 from team_skills.config import BundleLimits
 from team_skills.evolution.repository import lock_key
 from team_skills.library.bundle import bundle_tree_sha256
@@ -52,6 +53,7 @@ STATUSES = ("open", "validating", "published", "rejected", "archived")
 TERMINAL = frozenset({"published", "rejected", "archived"})
 VERDICTS = ("accept", "reject", "inconclusive")
 MARKS = ("reviewed", "adopted", "rejected")
+BASELINE_FUSION_ACTOR = "system:baseline-fusion"
 
 TRANSITIONS: dict[str, frozenset[str]] = {
     "open": frozenset({"validating", "published", "rejected", "archived"}),
@@ -103,7 +105,12 @@ class CandidateRepository:
         "detail,",
         "(detail - ARRAY['session_evidence', 'replay_cases', 'evolution_context', "
         "'bundle_diff', 'skill_diff', 'file_changes', 'candidate_skill', 'current_skill', "
-        "'candidate_skill_md', 'current_skill_md']::text[]) AS detail,",
+        "'candidate_skill_md', 'current_skill_md']::text[]) AS detail, "
+        "CASE WHEN jsonb_typeof(detail #> '{bundle_diff,files}') = 'array' "
+        "THEN jsonb_path_query_array(detail, '$.bundle_diff.files[*] ? (@.status != \"unchanged\" "
+        "&& @.status != \"deleted\").path') "
+        "ELSE jsonb_path_query_array(detail, '$.file_changes[*].path') END "
+        "AS changed_paths,",
     )
 
     @staticmethod
@@ -164,6 +171,28 @@ class CandidateRepository:
             skill_name,
         )
         return self._row(row) if row is not None else None
+
+    async def published_for_head(self, conn: Any, head: dict[str, Any]) -> dict[str, Any] | None:
+        """Resolve publication evidence for the exact backend, resource and version."""
+        native = head.get("backend") == "managed-agents"
+        row = await conn.fetchrow(
+            f"SELECT {self._COLUMNS} FROM {self._schema}.skill_candidates "
+            "WHERE skill_name=$1 AND published_version=$2 AND status='published' AND ("
+            "($3 AND detail->'baseline_identity'->>'connection_id'=$4 "
+            "AND detail->'baseline_identity'->>'skill_id'=$5) "
+            "OR (NOT $3 AND NOT (detail ? 'baseline_identity'))) "
+            "ORDER BY updated_at DESC LIMIT 1",
+            head["name"], head["version"], native, head.get("connection_id") or "", head.get("skill_id") or "",
+        )
+        return self._row(row) if row is not None else None
+
+    async def record_experience_batch(self, conn, item, batch):
+        """Record additional sources without changing bundle revision or Replay verdict."""
+        await conn.execute(
+            f"UPDATE {self._schema}.skill_candidates SET detail = detail || $2::jsonb WHERE candidate_id=$1",
+            item["candidate_id"],
+            json.dumps({"experience_batch": batch, "experience": {"sources": batch["sources"]}}),
+        )
 
     async def read_bundle(self, conn: Any, candidate_id: str) -> dict[str, bytes]:
         rows = await conn.fetch(
@@ -333,7 +362,8 @@ class CandidateRepository:
         await self._write_files(conn, tenant_id=tenant_id, candidate_id=candidate_id, bundle=clean)
         await self._event(
             conn, tenant_id=tenant_id, candidate_id=candidate_id, kind="created",
-            to_status="open", revision=1, actor=actor, detail={"tree_sha256": tree},
+            to_status="open", revision=1, actor=actor,
+            detail={"tree_sha256": tree, "prompt_changes": prompt_changes(detail or {}, tree_sha256=tree)},
         )
         return await self.require(conn, candidate_id)
 
@@ -356,7 +386,7 @@ class CandidateRepository:
             raise CandidateStateError("candidate is validating; wait for Replay to finish before revising")
         revision = int(item["revision"]) + 1
         merged = {**item["detail"], **(detail or {})}
-        if actor != "evolution":
+        if actor not in {"evolution", "experience-distillation", BASELINE_FUSION_ACTOR}:
             merged["user_modified"] = True
         await conn.execute(
             f"UPDATE {self._schema}.skill_candidates SET revision = $2, tree_sha256 = $3, "
@@ -374,9 +404,34 @@ class CandidateRepository:
         await self._event(
             conn, tenant_id=tenant_id, candidate_id=candidate_id, kind="revised",
             from_status=item["status"], to_status="open", revision=revision, actor=actor,
-            detail={"tree_sha256": tree},
+            detail={
+                "tree_sha256": tree,
+                "prompt_changes": prompt_changes(detail or {}, tree_sha256=tree) if actor == "evolution" else None,
+                **({"baseline_fusion": detail["baseline_fusion"]} if detail and detail.get("baseline_fusion") else {}),
+                **({"experience_batch": detail["experience_batch"]} if detail and detail.get("experience_batch")
+                   else {}),
+            },
         )
         return await self.require(conn, candidate_id)
+
+    async def rebase(self, conn, *, tenant_id, item, bundle, limits, base_version, detail, actor=BASELINE_FUSION_ACTOR):
+        experience_merge = actor != BASELINE_FUSION_ACTOR and bool(detail.get("experience_batch"))
+        if (item["status"] != "open" and not (
+            experience_merge and item["status"] == "validating"
+            and not item["validate_task_id"].startswith("ma-skill:")
+            and item["decision"].get("status") != "accepted"
+        )):
+            raise CandidateStateError("Only an open Candidate may be fused")
+        clean = validate_bundle(item["skill_name"], bundle, limits)
+        revised = await self._revise(
+            conn, tenant_id=tenant_id, item=item, bundle=clean, tree=bundle_tree_sha256(clean),
+            detail=detail, base_version=base_version, actor=actor,
+        )
+        await conn.execute(
+            f"UPDATE {self._schema}.skill_candidates SET reviewed=false WHERE candidate_id=$1",
+            revised["candidate_id"],
+        )
+        return {**revised, "reviewed": False}
 
     async def revise_content(
         self,
@@ -521,6 +576,12 @@ class CandidateRepository:
         if task_id and item["validate_task_id"] != task_id:
             return None
         to_status = "open"
+        replay = evaluation.get("replay") or {}
+        audit = {"verdict": verdict, **{
+            key: replay[key] for key in ("validation_method", "ab_verdict") if key in replay
+        }}
+        from teamEvolver.storage.artifacts import ArtifactStore
+        evaluation = await ArtifactStore(self._tx, tenant_id).pack_result(conn, evaluation)
         await conn.execute(
             f"UPDATE {self._schema}.skill_candidates SET status = $2, verdict = $3, "
             "  evaluation = $4::jsonb, updated_at = now() WHERE candidate_id = $1",
@@ -532,7 +593,7 @@ class CandidateRepository:
         await self._event(
             conn, tenant_id=tenant_id, candidate_id=candidate_id, kind="verdict",
             from_status=item["status"], to_status=to_status, revision=int(revision), actor=actor,
-            detail={"verdict": verdict},
+            detail=audit,
         )
         return await self.require(conn, candidate_id)
 

@@ -90,6 +90,7 @@ def test_team_replay_is_the_only_replay_directory():
         and "build" not in path.parts
         and "runtime" not in path.parts
         and "__pycache__" not in path.parts
+        and path.relative_to(root).as_posix() != "teamEvolver/prompts/replay"
     )
 
     assert replay_dirs == ["team_replay"]

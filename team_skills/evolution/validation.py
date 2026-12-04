@@ -6,6 +6,7 @@ import copy
 from dataclasses import replace
 
 from team_replay._util import stable_hash
+from team_replay.comparison import compare_replay_pair
 from team_replay.completion import candidate_complete
 from team_replay.config import DEFAULT_REPLAY_CONFIG
 from team_replay.contracts import skill_replay_spec
@@ -36,6 +37,17 @@ class TrueReplayValidator:
         async def execute(window, index):
             case = spec.cases[index]
             case_id = case["case_id"]
+            preparation_error = (job.get("ma_errors") or {}).get(case_id)
+            if preparation_error:
+                result = {
+                    "status": "blocked", "case_id": case_id, "case_count": 1,
+                    "verdict": "inconclusive", "accepted": False, "cases": [],
+                    "reason": preparation_error,
+                    "comparison": {"winner": "inconclusive", "basis": "case_preparation_blocked"},
+                }
+                if on_case is not None:
+                    await on_case(case, result)
+                return window, result
             if case_id in saved:
                 result = saved[case_id]
                 if any(pair.get(branch, {}).get("status") == "assessment_pending"
@@ -44,6 +56,13 @@ class TrueReplayValidator:
                     rejudge = getattr(self.gateway, "rejudge", None)
                     if rejudge:
                         result = await asyncio.to_thread(rejudge, spec, case_index=index, result=result)
+                pairs = result.get("cases") or []
+                if not result.get("comparison") and len(pairs) == 1 and result.get("checklist"):
+                    result = {**result, "comparison": compare_replay_pair(
+                        pairs[0], result["checklist"], result.get("efficiency") or {},
+                        runtime_type=result.get("runtime_type", ""), method=method,
+                        materials=case.get("materials") or [], subject_kind=spec.subject_kind,
+                    )}
                 if on_case is not None and (result.get("reused_from") or result.get("assessment_only")):
                     await on_case(case, result)
                 return window, result
@@ -51,9 +70,10 @@ class TrueReplayValidator:
                 try:
                     result = await asyncio.to_thread(
                         self.gateway.evaluate, spec, case_index=index,
-                        timeout_seconds=min(1800, max(30, int(job.get("execution_timeout_seconds") or config.get(
-                            "timeout_seconds", config.get("replay_timeout_seconds", 600),
-                        )))),
+                        timeout_seconds=int(job.get("execution_timeout_seconds", config.get(
+                            "timeout_seconds", config.get("replay_timeout_seconds",
+                                                          DEFAULT_REPLAY_CONFIG["timeout_seconds"]),
+                        ))),
                         max_interactions=min(2 if lightweight else 20, max(1, int(config.get(
                             "max_interactions", config.get(
                                 "replay_max_interactions", DEFAULT_REPLAY_CONFIG["max_interactions"],
@@ -110,6 +130,16 @@ class TrueReplayValidator:
             results = await asyncio.gather(*(execute(window, index) for window, index in selected))
         runtime_results = [result for _, result in results]
         summary = aggregate_results(results)
+        if not lightweight and (excluded := job.get("excluded_methodology_cases")):
+            summary.update(verdict="inconclusive", accepted=False, no_regression=False,
+                           reason="One or more methodology Cases could not be frozen")
+            summary["comparison"] = {
+                **summary["comparison"], "winner": "inconclusive", "basis": "incomplete_case_evidence",
+                "excluded_case_ids": excluded,
+            }
+            summary["decision_policy"] = {
+                **summary.get("decision_policy", {}), "verdict": "inconclusive", "accepted": False,
+            }
         policy = copy.deepcopy(job.get("runtime_validation_policy") or {})
         if not policy.get("required_runtimes"):
             policy["required_runtimes"] = sorted({

@@ -10,6 +10,18 @@ from __future__ import annotations
 import json
 from typing import Optional
 
+from team_skills.library.publication_policy import experience_path
+from teamEvolver.prompts.skills.agent import (
+    CORROBORATED_METHODS_CARD,
+    CURRENT_EXPERIENCE_CARD,
+    DISTILLED_EXPERIENCE_CARD,
+    PENDING_CANDIDATE_GUIDANCE,
+    RECURRING_EXPERIENCE_CARD,
+    RECURRING_SCENARIO_CARD,
+    SKILL_OUTLINE_READ_GUIDANCE,
+    SUBMIT_NOTICE,
+)
+
 
 def _compact(value: str, limit: int) -> str:
     text = " ".join(str(value or "").split())
@@ -81,20 +93,23 @@ def build_session_index(sessions: list[dict], max_sessions: int = 200) -> str:
     lines = [
         f"## Session evidence index ({len(sessions)} sessions)",
         "",
-        "每行一个会话的紧凑索引。需要完整内容时用 read_session 工具按需加载"
-        "（part=summary / trajectory / tail / full），用 search_sessions 检索关键词。",
+        "每行一个会话的紧凑索引。user-N 只在本组内标记同一用户；缺少标记的会话不能用于确认用户独立性。"
+        "用 read_session(part=user_turns) 查看需求变化，用 trajectory / tail / full 核对执行与产出。",
         "",
     ]
+    user_refs: dict[str, int] = {}
     for session in sessions[:max_sessions]:
         session_id = str(session.get("session_id") or "?")
         entry = f"- `{session_id}`"
-        flags = _evidence_flags(session)
-        if flags:
-            entry += f" | {flags}"
+        if alias := str(session.get("user_alias") or "").strip():
+            entry += f" | user-{user_refs.setdefault(alias, len(user_refs) + 1)}"
         gist = _gist(session)
         if gist:
             entry += f" | gist: {gist}"
-        elif not flags:
+        flags = _evidence_flags(session)
+        if flags:
+            entry += f" | {flags}"
+        if not gist and not flags:
             entry += " | (no data)"
         lines.append(entry)
     if len(sessions) > max_sessions:
@@ -142,7 +157,7 @@ def build_skill_outline_card(skill: Optional[dict]) -> str:
         )
     parts.append("")
     parts.append(
-        "正文全文需要用 read_skill 工具获取（propose_edits 的锚点必须从那里逐字节复制）。"
+        SKILL_OUTLINE_READ_GUIDANCE
     )
     return "\n".join(parts)
 
@@ -168,6 +183,16 @@ def build_scratchpad_header(state: dict) -> str:
     return "## Loop state\n" + json.dumps(state, ensure_ascii=False)
 
 
+def methodology_card(context):
+    rows = (context or {}).get("corroborated_methodologies") or []
+    if not rows:
+        return ""
+    return (
+        CORROBORATED_METHODS_CARD
+        + json.dumps(rows, ensure_ascii=False)
+    )
+
+
 def render_observation_message(
     state: dict,
     observations: list[dict],
@@ -188,8 +213,7 @@ def render_observation_message(
         parts.extend(
             [
                 "",
-                "注意：轮数即将耗尽。下一轮必须输出 final（type=final 的最终决策），"
-                "不要再调用工具。",
+                SUBMIT_NOTICE,
             ]
         )
     return "\n".join(parts)
@@ -203,6 +227,7 @@ def build_round1_user_msg(
     current_skill: Optional[dict],
     existing_skill_names: list[str],
     evolution_context: Optional[dict],
+    compact_source_contracts: bool = False,
 ) -> str:
     """Round-1 user message for evolve/create (progressive disclosure card)."""
     # Lazy import avoids a circular module dependency (execute imports the
@@ -213,19 +238,39 @@ def build_round1_user_msg(
     )
 
     parts: list[str] = []
+    if methods := methodology_card(evolution_context):
+        parts.append(methods)
+    if notes := (evolution_context or {}).get("experience_inputs"):
+        parts.append(
+            DISTILLED_EXPERIENCE_CARD
+            + json.dumps(notes, ensure_ascii=False)
+        )
+    if leads := (evolution_context or {}).get("recurring_experiences"):
+        parts.append(
+            RECURRING_EXPERIENCE_CARD
+            + json.dumps(leads, ensure_ascii=False)
+        )
+        if queries := (evolution_context or {}).get("recurring_query_context"):
+            parts.append(
+                RECURRING_SCENARIO_CARD
+                + json.dumps(queries, ensure_ascii=False)
+            )
     from team_skills.evolution.source_context import contract_card
-    if contract := contract_card(sessions):
+    if contract := contract_card(sessions, index_only=compact_source_contracts):
         parts.append(contract)
     pending = (evolution_context or {}).get("pending_candidates") or []
     if pending:
-        parts.append("## Unpublished Candidate catalog (same tenant)\n\n"
-                     "These are existing proposals, not validated truth. Read relevant candidates with "
-                     "read_candidate before deciding. Reuse a matching candidate via improve_skill and "
-                     "target_candidate_id; consolidate duplicates via merge_skill. Do not create another "
-                     "alias for the same capability. Explain distinct scope if a new Skill is necessary.\n"
+        parts.append(PENDING_CANDIDATE_GUIDANCE
                      + json.dumps(pending, ensure_ascii=False))
     if stage == "evolve_skill":
         parts.append(build_skill_outline_card(current_skill))
+        paths = sorted(path for path in (current_skill or {}).get("_editable_bundle_files", {})
+                       if experience_path(path))
+        if paths:
+            parts.append(
+                CURRENT_EXPERIENCE_CARD
+                + "\n".join(paths)
+            )
     cross_cycle = _build_cross_cycle_context(evolution_context)
     if cross_cycle:
         parts.append(cross_cycle)

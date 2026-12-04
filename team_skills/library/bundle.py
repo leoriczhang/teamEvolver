@@ -260,6 +260,7 @@ def attach_bundle_payload(
     bundle_files: Mapping[str, bytes | bytearray | str],
     *,
     file_changes: Iterable[Mapping[str, object]] | None = None,
+    preserve_entrypoint: bool = False,
 ) -> dict[str, object]:
     """Return a copy of *skill* carrying a canonical complete bundle."""
     payload = dict(skill)
@@ -267,7 +268,8 @@ def attach_bundle_payload(
     bundle = coerce_skill_bundle(bundle_files)
     from team_skills.library.render import build_skill_md
 
-    bundle[_BUNDLE_ENTRYPOINT] = build_skill_md(payload).encode("utf-8")
+    if not preserve_entrypoint:
+        bundle[_BUNDLE_ENTRYPOINT] = build_skill_md(payload).encode("utf-8")
     payload["bundle"] = encode_bundle_payload(bundle)
     if file_changes is not None:
         payload["file_changes"] = [dict(item) for item in file_changes]

@@ -17,6 +17,10 @@ def test_compact_list_keeps_metadata_without_loading_evidence(pg_env):
         "session_evidence": {"transcript": "x" * 1_000_000},
         "replay_cases": [{"messages": "y" * 1_000_000}],
         "current_skill": {"bundle": "z" * 1_000_000},
+        "bundle_diff": {"files": [
+            {"path": "references/experience/old.md", "status": "deleted"},
+            {"path": "references/experience/topic.md", "status": "added"},
+        ]},
     }
 
     async def check(conn):
@@ -31,6 +35,7 @@ def test_compact_list_keeps_metadata_without_loading_evidence(pg_env):
             "rationale": detail["rationale"], "static_validation": detail["static_validation"],
         }
         assert len(json.dumps(rows[0], default=str)) < 2_000
+        assert json.loads(rows[0]["changed_paths"]) == ["references/experience/topic.md"]
         assert (await repo.require(conn, candidate_id))["detail"] == detail
         assert (await repo.list(conn))[0][0]["detail"] == detail
 

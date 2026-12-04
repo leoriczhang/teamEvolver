@@ -20,9 +20,9 @@ TASK_KINDS: tuple[str, ...] = (
     "session.archive",
     # Skill / Experience 
     "skill.evolve",
+    "skill.experience",
     "skill.validate",
     "skill.transfer",
-    "experience.sync",
     # Replay / Dataset 
     "replay.run",
     "dataset.run",

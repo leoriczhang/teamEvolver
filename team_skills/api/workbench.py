@@ -16,6 +16,7 @@ from team_replay.repository import ReplayRepository
 from teamEvolver.tenants.registry import current_tenant_id
 
 from ..config import load_skills_config
+from ..evolution.manual_candidate import stage_edit
 from ..library.bundle import bundle_tree_sha256, encode_bundle_payload
 from ..library.editor import validate_skill_name
 from ..library.repository import SkillLibraryError, SkillLibraryRepository
@@ -195,16 +196,12 @@ def create_router(services):
                 actual = hashlib.sha256(bundle[path]).hexdigest() if path in bundle else None
                 if actual != raw["expected_sha256"]:
                     raise HTTPException(409, "Skill file changed; reload before saving")
-                bundle[path] = data
-                commit = await library.commit_bundle(
-                    conn, tenant_id=current_tenant_id(), name=name, bundle=bundle,
-                    mutation_id=identity(request, "file"),
-                    limits=config.bundle_limits, actor=reviewer, source="workbench", base_version=head["version"],
+                result = await stage_edit(
+                    conn, tx, tenant_id=current_tenant_id(), name=name, head=head,
+                    baseline=bundle, bundle={**bundle, path: data},
+                    limits=config.bundle_limits, actor=reviewer,
                 )
-                from team_skills.evolution.reset import retire_manual_commit
-                await retire_manual_commit(conn, tx, commit, tenant_id=current_tenant_id(), actor=reviewer)
-            return {**file_payload(path, data), **commit.to_response(), "version": commit.version,
-                    "cloud": {"synced": commit.status != "accepted"}}
+            return {**file_payload(path, data), **result}
         except errors as exc:
             raise error(exc) from exc
 
@@ -212,23 +209,28 @@ def create_router(services):
     async def save_skill(name: str, request: Request):
         actor(request)
         raw = await body(request)
-        if set(raw) != {"candidate_skill_md", "expected_sha256"}:
-            raise HTTPException(400, "expected candidate_skill_md and expected_sha256")
+        if (not {"candidate_skill_md", "expected_sha256"} <= set(raw)
+                or set(raw) - {"candidate_skill_md", "expected_sha256", "candidate_files", "delete_files"}):
+            raise HTTPException(400, "expected candidate_skill_md, expected_sha256 and optional file changes")
         try:
             async with tx.tenant_tx(current_tenant_id()) as conn:
                 config = await load_skills_config(services.extras["config_repo"], conn)
                 head, bundle = await library.read_current_bundle(conn, name)
                 if hashlib.sha256(bundle["SKILL.md"]).hexdigest() != raw["expected_sha256"]:
                     raise HTTPException(409, "Skill changed; reload before saving")
-                bundle = draft_bundle(name, bundle, raw["candidate_skill_md"])
-                commit = await library.commit_bundle(
-                    conn, tenant_id=current_tenant_id(), name=name, bundle=bundle,
-                    mutation_id=identity(request, "save"),
-                    limits=config.bundle_limits, actor=actor(request), source="workbench", base_version=head["version"],
+                draft = draft_bundle(name, bundle, raw["candidate_skill_md"], raw.get("candidate_files"))
+                delete_files = raw.get("delete_files", [])
+                if not isinstance(delete_files, list) or len(delete_files) > 100:
+                    raise ValueError("delete_files must contain at most 100 paths")
+                for path in map(safe_path, delete_files):
+                    if path == "SKILL.md" or path not in bundle or path in (raw.get("candidate_files") or {}):
+                        raise ValueError(f"Invalid deletion in Candidate: {path}")
+                    draft.pop(path)
+                return await stage_edit(
+                    conn, tx, tenant_id=current_tenant_id(), name=name, head=head,
+                    baseline=bundle, bundle=draft,
+                    limits=config.bundle_limits, actor=actor(request),
                 )
-                from team_skills.evolution.reset import retire_manual_commit
-                await retire_manual_commit(conn, tx, commit, tenant_id=current_tenant_id(), actor=actor(request))
-            return commit.to_response()
         except errors as exc:
             raise error(exc) from exc
 

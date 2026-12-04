@@ -22,6 +22,12 @@ from team_skills.library.bundle import (
     coerce_skill_bundle,
 )
 from team_skills.library.editor import validate_skill_name as _validate_skill_name
+from team_skills.library.publication_policy import (
+    REPLAY_REQUIRED,
+    changed_paths,
+    experience_only,
+    experience_review_errors,
+)
 from teamEvolver.database.transaction import TransactionManager
 
 _ENTRYPOINT = "SKILL.md"
@@ -48,6 +54,34 @@ class SkillVersionConflict(SkillLibraryError):
     """The skill moved past the caller's expected base version."""
 
     status_code = 409
+
+
+def require_validated_update(baseline, candidate, source, metadata):
+    if not changed_paths(baseline, candidate):
+        return
+    metadata = metadata or {}
+    if errors := experience_review_errors(baseline, candidate):
+        raise SkillVersionConflict("; ".join(errors))
+    # Explicit operator decision: publish the reviewed bundle without Replay.
+    # The mutation record keeps the actor, source and stated reason for audit.
+    if ((source == "operator-release" or (
+        source == "candidate-review" and metadata.get("candidate_id") and metadata.get("publish_mode") == "force"
+    )) and metadata.get("operator_replay_skipped") is True
+            and str(metadata.get("operator_decision") or "").strip()):
+        return
+    if experience_only(baseline, candidate):
+        if (source == "experience-review" and metadata.get("review_type") == "experience_review"
+                and (metadata.get("experience") or {}).get("sources")):
+            return
+        required = "experience_only"
+        message = "Review the experience diff and run lightweight checks before publication"
+    else:
+        required = "full_ab"
+        message = REPLAY_REQUIRED
+    if not (source == "candidate-review" and metadata.get("candidate_id")
+            and metadata.get("validation_method") == required
+            and metadata.get("validation_verdict") == "accept"):
+        raise SkillVersionConflict(message)
 
 
 class SkillBundleTooLarge(SkillLibraryError):
@@ -561,6 +595,9 @@ class SkillLibraryRepository:
             )
             return SkillCommit(name, action, "unchanged", current, current, mutation_id,
                                record=await self.get_skill(conn, name) or {})
+        if live:
+            before = await self.read_version_bundle(conn, name, current, local=True)
+            require_validated_update(before, clean, source, metadata)
         version = current + 1
         await self._append_version(
             conn, tenant_id=tenant_id, name=name, version=version, action=action, bundle=clean,
@@ -571,7 +608,7 @@ class SkillLibraryRepository:
             status="published", version=version, previous_version=current,
             request_hash=request_hash, actor=actor, source=source, metadata=metadata,
         )
-        if current and source != "candidate-review":
+        if current and source not in {"candidate-review", "experience-review"}:
             await self.reset_evolution(conn, name)
         return SkillCommit(name, action, "published", version, current, mutation_id,
                            record=await self.get_skill(conn, name) or {})
@@ -606,6 +643,8 @@ class SkillLibraryRepository:
         bundle = await self.read_version_bundle(conn, name, target)
         meta = bundle_metadata(name, bundle)
         current = int(head["current_version"])
+        before = await self.read_version_bundle(conn, name, current, local=True)
+        require_validated_update(before, bundle, source, metadata)
         version = current + 1
         await self._append_version(
             conn, tenant_id=tenant_id, name=name, version=version, action="rollback", bundle=bundle,

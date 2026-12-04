@@ -20,6 +20,7 @@ import SessionFilterView from "@/features/sessions/SessionFilterView";
 import AuditView from "@/features/skills/AuditView";
 import CandidateReviewView from "@/features/skills/CandidateReviewView";
 import DashboardView from "@/features/skills/DashboardView";
+import DailyEvolutionReportView from "@/features/skills/DailyEvolutionReportView";
 import EvolutionWorkspaceView from "@/features/skills/EvolutionWorkspaceView";
 import ExperienceLibraryView from "@/features/skills/ExperienceLibraryView";
 import SkillWorkbenchView from "@/features/skills/SkillWorkbenchView";
@@ -31,7 +32,7 @@ import { toastErr,toastOk } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import KnowledgeBaseMiningView from "@knowledge-miner/KnowledgeBaseMiningView";
 import MiningView, { type MinePage } from "@skill-miner/MiningView";
-import { Activity,BookMarked,BookOpenText,Building2,ChevronsUpDown,ClipboardCheck,Database,DownloadCloud,Filter,FolderTree,HardDrive,History,LayoutDashboard,ListChecks,LogOut,RefreshCw,SlidersHorizontal,TerminalSquare,Users } from "lucide-react";
+import { Activity,BookOpenText,Building2,CalendarDays,ChevronsUpDown,ClipboardCheck,Database,DownloadCloud,Filter,FolderTree,HardDrive,History,LayoutDashboard,ListChecks,LogOut,RefreshCw,SlidersHorizontal,TerminalSquare,Users } from "lucide-react";
 import { useCallback,useEffect,useState,type ReactNode } from "react";
 
 type ViewKey =
@@ -41,7 +42,7 @@ type ViewKey =
   | "mine-knowledge-base"
   | "review-center"
   | "dashboard"
-  | "experiences"
+  | "daily-evolution-report"
   | "datasource"
   | "managed-agents"
   | "datasets"
@@ -50,6 +51,7 @@ type ViewKey =
   | "health"
   | "workspace"
   | "memory-library"
+  | "experience-library"
   | "resource-library"
   | "platform"
   | "tenants"
@@ -98,11 +100,12 @@ const NAV_SECTIONS: {
     { key: "members", label: "成员与接入", icon: Users, adminOnly: true },
   ] },
   { id: "knowledge", label: "Agent 上下文", items: [
-    { key: "experiences", label: "经验库", icon: BookMarked },
     { key: "memory-library", label: "记忆库", icon: BookOpenText },
+    { key: "experience-library", label: "经验库", icon: ClipboardCheck },
     { key: "resource-library", label: "资源库", icon: FolderTree },
   ] },
   { id: "evolution", label: "进化与实验", items: [
+    { key: "daily-evolution-report", label: "进化日报", icon: CalendarDays, adminOnly: true },
     { key: "datasets", label: "数据集", icon: FolderTree },
     { key: "prompt-studio", label: "进化链路", icon: TerminalSquare, adminOnly: true },
   ] },
@@ -159,6 +162,11 @@ type StandalonePageConfig = {
 
 const STANDALONE_PAGES: StandalonePageConfig[] = [
   {
+    key: "daily-evolution-report", title: "进化日报", description: "按天查看当前租户的有效轨迹、Skill Prompt 改动、验证和发布。",
+    badge: "Skill Evolution", scope: "tenant",
+    render: ({ activeTenantId }) => <DailyEvolutionReportView tenantId={activeTenantId || ""} />,
+  },
+  {
     key: "managed-agents", title: "MA 接入", description: "采集真实会话、验证 Skill 进化并同步完整发布版本。",
     badge: "Managed Agents", scope: "tenant",
     render: ({ active, user }) => <ManagedAgentsView active={active} canManage={user?.role === "admin"} />,
@@ -191,15 +199,6 @@ const STANDALONE_PAGES: StandalonePageConfig[] = [
       ) : openVikingConfigured ? (
         <KnowledgeBaseMiningView active={active} />
       ) : null,
-  },
-  {
-    key: "experiences",
-    title: "经验库",
-    description: "查看 Session 已生成的 Skill 错误经验和优秀实践，不依赖 Skill 是否已上传。",
-    badge: "进化闭环",
-    scope: "tenant",
-    render: ({ active, activeTenantId, user }) => <ExperienceLibraryView key={`${activeTenantId}:${user?.id}`}
-      active={active} canManageSync={user?.role === "admin"} />,
   },
   {
     key: "datasets",
@@ -259,6 +258,15 @@ const STANDALONE_PAGES: StandalonePageConfig[] = [
     badge: "OpenViking",
     scope: "tenant",
     render: ({ active, user }) => <OpenVikingWorkspaceView active={active} user={user} library="memory" />,
+  },
+  {
+    key: "experience-library",
+    title: "经验库",
+    description: "独立审核新经验，或按 Skill 阅读已发布的参考笔记。",
+    badge: "Skill 参考",
+    scope: "tenant",
+    render: ({ active, activeTenantId, user }) => <ExperienceLibraryView key={activeTenantId}
+      active={active} canManage={user?.role === "admin"} />,
   },
   {
     key: "resource-library",
@@ -357,6 +365,14 @@ export default function App() {
   // Tenant switches reload the app (see switchTenant), so plain state read at
   // mount is enough; there is no in-place mutation to track.
   const [activeTenantId, setCurrentTenant] = useState(() => getActiveTenantId());
+
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    if (view === "daily-evolution-report" || url.searchParams.get("view") === "daily-evolution-report") {
+      url.searchParams.set("view", view);
+      window.history.replaceState(null, "", url.toString());
+    }
+  }, [view]);
 
   const refreshAuth = useCallback(async (silent = false) => {
     setCheckingAuth(true);
@@ -684,10 +700,16 @@ export default function App() {
           <div className={cn(dashTab !== "overview" && "hidden")}>
             <DashboardView
               active={view === "dashboard" && dashTab === "overview"}
+              canManage={isAdmin}
               onNavigate={(next) => setView(next as ViewKey)}
             />
           </div>
           <div className={cn(dashTab !== "candidates" && "hidden")}>
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border px-4 py-3">
+              <span className="text-sm text-muted-foreground">经验笔记有独立待审列表，无需等待正式候选。</span>
+              <button type="button" className="text-sm font-medium text-primary hover:underline"
+                onClick={() => setView("experience-library")}>查看独立待审经验</button>
+            </div>
             <CandidateReviewView active={view === "dashboard" && dashTab === "candidates"} canManage={isAdmin} />
           </div>
           <div className={cn(dashTab !== "audit" && "hidden")}>

@@ -14,6 +14,7 @@ from team_skills.library.repository import (
     SkillNotFound,
     SkillVersionConflict,
     bundle_metadata,
+    require_validated_update,
 )
 from teamEvolver.managed_agents import MAClient, MAError
 
@@ -44,15 +45,62 @@ class CloudSnapshot:
             raise SkillMutationConflict("Same-name cloud Skills require an explicit connection_id")
         return name in self.bindings or name in self.heads
 
-    def target(self, name):
+    def target(self, name, *, connection_id=""):
         self.managed(name)
+        if connection_id and self.selected and connection_id != self.selected:
+            raise SkillMutationConflict("Publication target differs from the selected MA connection")
         if name in self.bindings:
-            return self.bindings[name]
+            binding = self.bindings[name]
+            if connection_id and connection_id != binding["connection"]["connection_id"]:
+                raise SkillMutationConflict("Publication target differs from the cloud Skill binding")
+            if not binding["connection"]["enabled"]:
+                raise SkillMutationConflict("Publication MA connection is disabled")
+            return binding
+        selected = connection_id or self.selected
         eligible = [c for c in self.connections if c["enabled"]
-                    and (not self.selected or c["connection_id"] == self.selected)]
+                    and (not selected or c["connection_id"] == selected)]
         if len(eligible) != 1:
-            raise SkillMutationConflict("Choose one MA connection with connection_id before creating a cloud Skill")
+            raise SkillMutationConflict(
+                "Publication MA connection is unavailable" if selected else
+                "Choose one MA connection with connection_id before creating a cloud Skill",
+            )
         return {"connection": eligible[0], "record": {"name": name, "agents": []}}
+
+    def candidate_target(self, name, detail):
+        """Freeze new-Skill recipients from primary Evidence, not planning history."""
+        agents, session_ids = [], sorted(set(detail.get("session_ids") or []))
+        connection_id = (detail.get("baseline_identity") or {}).get("connection_id", "")
+        if not self.managed(name) and not connection_id:
+            provenance = detail.get("execution_provenance") or []
+            sources = [p for p in provenance if p.get("session_id") in session_ids]
+            if sources:
+                if (any(not p.get("connection_id") or not p.get("entry_agent_id") for p in sources)
+                        or set(session_ids) != {p["session_id"] for p in sources}):
+                    raise SkillMutationConflict("Candidate source Session publication identity is incomplete")
+                connections = {p["connection_id"] for p in sources}
+                if self.selected:
+                    sources = [p for p in sources if p["connection_id"] == self.selected]
+                    if not sources:
+                        raise SkillMutationConflict("Selected MA connection differs from Candidate source Sessions")
+                    connection_id = self.selected
+                elif len(connections) != 1:
+                    raise SkillMutationConflict("Candidate source Sessions span MA connections; select connection_id")
+                else:
+                    connection_id = next(iter(connections))
+                agents = sorted({p["entry_agent_id"] for p in sources})
+                session_ids = sorted({p["session_id"] for p in sources})
+            elif provenance and session_ids:
+                raise SkillMutationConflict("Candidate source Session publication identity is unavailable")
+        binding = self.target(name, connection_id=connection_id)
+        record = binding["record"]
+        if record.get("id") or "desired_agents" in record:
+            agents = record.get("desired_agents", record.get("agents")) or []
+        elif not agents:
+            agents = record.get("agents") or [binding["connection"]["config"]["entry_agent_id"]]
+        if not agents:
+            raise SkillMutationConflict("Choose at least one MA member before publishing a Candidate")
+        return {"connection_id": binding["connection"]["connection_id"], "agent_ids": sorted(set(agents)),
+                "source_session_ids": session_ids}
 
     def head(self, name):
         self.managed(name)
@@ -71,7 +119,8 @@ class CloudSnapshot:
 
     async def queue(self, conn, *, name, action, mutation_id, bundle=None, base_version=None,
                     actor="", source="console", metadata=None, target_version=None):
-        binding = self.target(name)
+        publication_target = (metadata or {}).get("publication_target") or {}
+        binding = self.target(name, connection_id=publication_target.get("connection_id", ""))
         operation_id = "ma-skill:" + digest([binding["connection"]["connection_id"], mutation_id])[:40]
         existing = await self.provider.repo.operation(conn, operation_id)
         if existing:
@@ -96,11 +145,16 @@ class CloudSnapshot:
         expected = previous if base_version is None else int(base_version)
         if expected != previous:
             raise SkillVersionConflict(f"{name} is at cloud v{previous}, not expected v{expected}")
+        if current and action in {"update", "rollback"}:
+            before = await self.bundle(conn, name, previous)
+            after = await self.bundle(conn, name, target_version) if action == "rollback" else bundle
+            require_validated_update(before, after, source, metadata)
         record = binding["record"]
         agents = record.get("desired_agents", record.get("agents")) or []
         if (metadata or {}).get("candidate_id"):
             if not record.get("id") and "desired_agents" not in record and not agents:
-                agents = [binding["connection"]["config"]["entry_agent_id"]]
+                agents = (publication_target.get("agent_ids")
+                          or [binding["connection"]["config"]["entry_agent_id"]])
             if not agents:
                 raise SkillMutationConflict("Choose at least one MA member before publishing a Candidate")
         payload = {

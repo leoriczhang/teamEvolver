@@ -1,272 +1,319 @@
 import { api } from "@/api/client";
-import {
-Empty,
-ListViewport,
-PaginationControls,
-Panel,
-Pill,
-StatCard,
-} from "@/components/common";
+import { Empty, ErrorText } from "@/components/common";
+import { MarkdownDocument } from "@/components/MarkdownWorkspace";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Tabs,TabsList,TabsTrigger } from "@/components/ui/tabs";
-import { type SkillExperience,type SkillExperienceListResp } from "@/features/skills/api/client";
-import ExperiencePatternPanel from "@/features/skills/ExperiencePatternPanel";
-import ExperienceSyncPanel from "@/features/skills/ExperienceSyncPanel";
-import { fmtTime } from "@/lib/format";
-import { toastErr } from "@/lib/toast";
-import {
-AlertTriangle,
-CheckCircle2,
-Layers3,
-Library,
-RefreshCw,
-Search,
-} from "lucide-react";
-import { useCallback,useEffect,useRef,useState } from "react";
+import { type SkillListResp } from "@/features/skills/api/client";
+import { EXPERIENCE_PREFIX, isExperiencePath } from "@/features/skills/experiencePaths";
+import { ArrowLeft, BookOpenText, FileText, RefreshCw } from "lucide-react";
+import { useEffect, useState } from "react";
+import ManualExperiencePanel from "./ManualExperiencePanel";
 
-const PAGE_SIZE = 50;
+type Connection = { connection_id: string; enabled: boolean; config?: { display_name?: string } };
+type Skill = { name: string; version?: number; paths: string[]; connection: string; source: string };
+type Note = { content?: string; version?: number };
+type Draft = {
+  draft_id: string;
+  connection_id?: string;
+  skill_name: string;
+  path: string;
+  title: string;
+  markdown: string;
+  status: "ready_for_review" | "blocked" | "first_entry_replay" | "skill_unavailable" | "candidate" | "published"
+    | "candidate_publishing";
+  target_candidate_id?: string;
+  sources: { session_id: string; turn: number }[];
+  source_groups?: string[];
+};
+const DRAFT_LABEL: Record<Draft["status"], string> = {
+  ready_for_review: "待合入 Skill 候选",
+  blocked: "待合入 Skill 候选",
+  first_entry_replay: "待合入候选 · 将补查阅入口",
+  skill_unavailable: "暂未找到目标 Skill",
+  candidate: "已在候选中", published: "已发布",
+  candidate_publishing: "候选正在写入云端，待回读后可再处理",
+};
+const draftScope = (draft: Draft) => JSON.stringify([draft.connection_id || "", draft.skill_name]);
 
-export default function ExperienceLibraryView({ active, canManageSync = false }: {
-  active: boolean; canManageSync?: boolean;
-}) {
-  const [tab, setTab] = useState("sessions");
-
-  return (
-    <>
-      <div className="mx-auto max-w-[1200px] px-[22px] pt-[18px]">
-        <Tabs value={tab} onValueChange={setTab}>
-          <TabsList aria-label="经验库视图">
-            <TabsTrigger value="sessions" onClick={() => setTab("sessions")}>
-              <Library className="size-3.5" />
-              Session 经验
-            </TabsTrigger>
-            <TabsTrigger value="patterns" onClick={() => setTab("patterns")}>
-              <Layers3 className="size-3.5" />
-              归纳模式
-            </TabsTrigger>
-          </TabsList>
-        </Tabs>
-      </div>
-      {tab === "sessions" ? (
-        <SessionExperienceList active={active} canManageSync={canManageSync} />
-      ) : (
-        <ExperiencePatternPanel
-          active={active}
-          canCompile={canManageSync}
-        />
-      )}
-    </>
-  );
+async function connections(signal: AbortSignal) {
+  const result: Connection[] = [];
+  let after = "";
+  do {
+    const page = await api<{ connections: Connection[]; next_after?: string | null }>(
+      `/api/ma/connections?limit=100&after=${encodeURIComponent(after)}`, { signal },
+    );
+    result.push(...page.connections);
+    after = page.next_after || "";
+  } while (after && !signal.aborted);
+  return result.filter(connection => connection.enabled);
 }
 
-function SessionExperienceList({ active, canManageSync = false }: {
-  active: boolean; canManageSync?: boolean;
-}) {
-  const [data, setData] = useState<SkillExperienceListResp | null>(null);
-  const [kind, setKind] = useState("");
-  const [skill, setSkill] = useState("");
-  const [query, setQuery] = useState("");
-  const [search, setSearch] = useState("");
-  const [page, setPage] = useState(1);
-  const [loading, setLoading] = useState(false);
+export default function ExperienceLibraryView({ active, canManage = false }: { active: boolean; canManage?: boolean }) {
+  const [skills, setSkills] = useState<Skill[]>([]);
+  const [selection, setSelection] = useState<Skill | null>(null);
+  const [path, setPath] = useState("");
+  const [note, setNote] = useState<Note | null>(null);
+  const [noteError, setNoteError] = useState("");
   const [error, setError] = useState("");
-  const requestId = useRef(0);
-
-  const load = useCallback(async (refresh = false) => {
-    if (!active) return;
-    const id = ++requestId.current;
-    setLoading(true);
-    setError("");
-    setData(null);
-    try {
-      const params = new URLSearchParams({
-        limit: String(PAGE_SIZE),
-        offset: String((page - 1) * PAGE_SIZE),
-      });
-      if (kind) params.set("kind", kind);
-      if (skill) params.set("skill", skill);
-      if (search) params.set("search", search);
-      if (refresh) params.set("refresh", "true");
-      const result = await api<SkillExperienceListResp>(`/api/skill-experiences?${params}`);
-      if (id !== requestId.current) return;
-      if (result.reason) throw new Error(result.reason);
-      setData(result);
-    } catch (error: any) {
-      if (id !== requestId.current) return;
-      setError(error.message || "请稍后重试");
-      toastErr("加载经验库失败", error.message);
-    } finally {
-      if (id === requestId.current) setLoading(false);
-    }
-  }, [active, kind, page, search, skill]);
+  const [unavailable, setUnavailable] = useState<string[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [query, setQuery] = useState("");
+  const [refresh, setRefresh] = useState(0);
+  const [drafts, setDrafts] = useState<Draft[]>([]);
+  const [draftError, setDraftError] = useState("");
+  const [showDistill, setShowDistill] = useState(() =>
+    new URLSearchParams(window.location.search).has("experience_session"));
 
   useEffect(() => {
-    void load();
-    return () => { requestId.current += 1; };
-  }, [load]);
-
-  const applySearch = () => {
-    setPage(1);
-    setSearch(query.trim());
-  };
-  const stats = data?.stats || {};
-  const total = data?.total || 0;
-  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
-  const currentPage = Math.min(page, totalPages);
-  const items = data?.items || [];
-
-  return (
-    <div className="mx-auto max-w-[1200px] px-[22px] py-[22px]">
-      {canManageSync && <ExperienceSyncPanel active={active} />}
-      <p className="mb-4 text-xs leading-6 text-muted-foreground">
-        展示 Session 分析中已生成的 Skill 错误经验和优秀实践，不要求对应 Skill 已上传到平台。
-      </p>
-      <div className="mb-5 grid grid-cols-[repeat(auto-fit,minmax(160px,1fr))] gap-3.5">
-        <StatCard label="经验条目" value={stats.total_experiences ?? "—"} />
-        <StatCard label="错误发生" value={stats.defect_occurrences ?? "—"} />
-        <StatCard label="优秀实践" value={stats.exemplary_occurrences ?? "—"} />
-        <StatCard label="涉及 Skill" value={stats.skills ?? "—"} />
-      </div>
-
-      <Panel
-        title="Skill 使用经验"
-        count={`${total} 条`}
-        extra={
-          <Button variant="outline" size="sm" onClick={() => void load(true)} disabled={loading}>
-            <RefreshCw className={loading ? "size-3.5 animate-spin" : "size-3.5"} />
-            {loading ? "刷新中…" : "刷新"}
-          </Button>
+    if (!active) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    setLoading(true);
+    setError("");
+    setUnavailable([]);
+    setSelection(null);
+    setPath("");
+    setSkills([]);
+    async function load() {
+      const sources = (await connections(signal)).map(connection => ({
+        id: connection.connection_id,
+        label: connection.config?.display_name || connection.connection_id,
+      }));
+      if (!sources.length) sources.push({ id: "", label: "团队 Skill" });
+      const lists = await Promise.allSettled(sources.map(source =>
+        api<SkillListResp>(`/api/skills?connection_id=${encodeURIComponent(source.id)}`, {
+          headers: { "X-MA-Connection-Id": source.id }, signal,
+        }),
+      ));
+      if (signal.aborted) return;
+      const index = new Map<string, Skill>();
+      lists.forEach((list, i) => {
+        if (list.status === "rejected") return;
+        for (const skill of list.value.skills) {
+          const paths = (skill.files ?? [])
+            .map(file => typeof file === "string" ? file : file.path)
+            .filter(isExperiencePath).sort();
+          const connection = skill.connection_id || "";
+          index.set(`${connection}:${skill.name}`, {
+            name: skill.name, version: skill.version, paths, connection,
+            source: sources.find(source => source.id === connection)?.label || "团队 Skill",
+          });
         }
-      >
-        <div className="flex flex-wrap items-end gap-2 border-b border-line bg-surface-subtle/50 p-3">
-          <label className="block min-w-[150px]">
-            <span className="mb-1 block text-[11px] font-semibold text-muted-foreground">类型</span>
-            <select
-              value={kind}
-              onChange={(event) => {
-                setKind(event.target.value);
-                setPage(1);
-              }}
-              className="h-8 w-full rounded-lg border border-border bg-background px-2 text-xs font-semibold outline-none"
-            >
-              <option value="">全部经验</option>
-              <option value="defect">错误经验</option>
-              <option value="exemplary">优秀实践</option>
-            </select>
-          </label>
-          <label className="block min-w-[220px]">
-            <span className="mb-1 block text-[11px] font-semibold text-muted-foreground">Skill</span>
-            <select
-              value={skill}
-              onChange={(event) => {
-                setSkill(event.target.value);
-                setPage(1);
-              }}
-              className="h-8 w-full rounded-lg border border-border bg-background px-2 text-xs font-semibold outline-none"
-            >
-              <option value="">全部 Skill</option>
-              {Object.entries(data?.skill_counts || {}).map(([name, count]) => (
-                <option key={name} value={name}>{name} ({count})</option>
-              ))}
-            </select>
-          </label>
-          <label className="min-w-[260px] flex-1">
-            <span className="mb-1 block text-[11px] font-semibold text-muted-foreground">搜索</span>
-            <Input
-              value={query}
-              placeholder="搜索经验或 Skill"
-              className="h-8"
-              onChange={(event) => setQuery(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") applySearch();
-              }}
-            />
-          </label>
-          <Button size="sm" onClick={applySearch}>
-            <Search className="size-3.5" />
-            查询
-          </Button>
-        </div>
+      });
+      setSkills([...index.values()].sort((a, b) => a.name.localeCompare(b.name) || a.source.localeCompare(b.source)));
+      setUnavailable(lists.flatMap((list, i) => list.status === "rejected" ? [sources[i].label] : []));
+    }
+    void load().catch((e: Error) => {
+      if (!signal.aborted) setError(e.message);
+    }).finally(() => {
+      if (!signal.aborted) setLoading(false);
+    });
+    return () => controller.abort();
+  }, [active, refresh]);
 
-        {error ? (
-          <div role="alert" className="p-6 text-sm text-destructive">
-            加载经验库失败：{error}。请点击刷新重试。
-          </div>
-        ) : !items.length ? (
-          <Empty>
-            {loading || !data
-              ? "正在加载经验库…"
-              : kind || skill || search
-                ? "暂无匹配的经验，请调整筛选条件。"
-                : "暂无 Skill 使用经验。接入包含 used_skills 的 Session 并完成分析后，即使 Skill 尚未上传，经验也会自动出现在这里。"}
-          </Empty>
-        ) : (
-          <>
-            <ListViewport maxHeight="680px">
-              <div className="divide-y divide-line">
-                {items.map((item) => (
-                  <ExperienceRow key={item.id} item={item} />
-                ))}
-              </div>
-            </ListViewport>
-            <PaginationControls
-              page={currentPage}
-              totalPages={totalPages}
-              visiblePages={Math.min(10, totalPages)}
-              total={total}
-              start={(currentPage - 1) * PAGE_SIZE}
-              end={(currentPage - 1) * PAGE_SIZE + items.length}
-              onPageChange={setPage}
-            />
-          </>
-        )}
-      </Panel>
-    </div>
+  useEffect(() => {
+    if (!active) return;
+    const controller = new AbortController();
+    setDraftError("");
+    api<{ drafts: Draft[] }>("/api/skill-evolution/experience/drafts?limit=1000", { signal: controller.signal })
+      .then(result => {
+        if (!controller.signal.aborted) setDrafts(result.drafts || []);
+      })
+      .catch((e: Error) => {
+        if (!controller.signal.aborted) setDraftError(e.message);
+      });
+    return () => controller.abort();
+  }, [active, refresh]);
+
+  useEffect(() => {
+    if (!active || !selection || !path) return;
+    const controller = new AbortController();
+    const args = new URLSearchParams({ path, connection_id: selection.connection });
+    api<Note>(`/api/replay-lab/workspace/${encodeURIComponent(selection.name)}/file?${args}`, {
+      headers: { "X-MA-Connection-Id": selection.connection }, signal: controller.signal,
+    }).then(file => {
+      if (!controller.signal.aborted) setNote(file);
+    }).catch((e: Error) => {
+      if (!controller.signal.aborted) setNoteError(e.message);
+    });
+    return () => controller.abort();
+  }, [active, selection, path]);
+
+  function openFile(value: string) {
+    if (value === path && selection) return;
+    setNote(null);
+    setNoteError("");
+    setPath(value);
+  }
+
+  if (!active) return null;
+  const search = query.trim().toLowerCase();
+  const visible = skills.filter(skill => skill.paths.length &&
+    [skill.name, skill.source, ...skill.paths].some(value => value.toLowerCase().includes(search)),
   );
-}
-
-function ExperienceRow({ item }: { item: SkillExperience }) {
-  const isDefect = item.kind === "defect";
+  const pendingDrafts = drafts.filter(draft => draft.status !== "published");
+  const draftsBySource = new Map<string, Set<Draft>>();
+  const sourceKeys = (draft: Draft) => draft.source_groups ||
+    draft.sources.map(({ session_id }) => JSON.stringify([draft.connection_id || "", session_id]));
+  for (const draft of drafts) {
+    for (const key of sourceKeys(draft)) {
+      if (!draftsBySource.has(key)) draftsBySource.set(key, new Set());
+      draftsBySource.get(key)?.add(draft);
+    }
+  }
+  function relatedTo(draft: Draft) {
+    return [...new Set(sourceKeys(draft).flatMap(key =>
+      [...(draftsBySource.get(key) || [])],
+    ))].filter(other => other.skill_name !== draft.skill_name).slice(0, 10);
+  }
+  const visibleDrafts = pendingDrafts.filter(draft => !search ||
+    [draft.skill_name, draft.title].some(value => value.toLowerCase().includes(search))
+  );
+  function addToScope(map: Map<string, Draft[]>, draft: Draft) {
+    const scope = draftScope(draft);
+    if (!map.has(scope)) map.set(scope, []);
+    map.get(scope)?.push(draft);
+  }
+  const grouped = new Map<string, Draft[]>();
+  for (const draft of visibleDrafts) {
+    addToScope(grouped, draft);
+  }
   return (
-    <article className="px-4 py-4">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex min-w-0 items-center gap-2">
-          {isDefect ? (
-            <AlertTriangle className="size-4 shrink-0 text-red-600" />
-          ) : (
-            <CheckCircle2 className="size-4 shrink-0 text-green-600" />
-          )}
-          <span className="mono break-all text-xs font-semibold">{item.skill_name}</span>
-          <Pill tone={isDefect ? "red" : "green"}>{isDefect ? "错误经验" : "优秀实践"}</Pill>
-        </div>
-        <Pill tone={isDefect ? "amber" : "blue"}>累计 {item.occurrence_count} 次</Pill>
+    <section aria-label="Skill 经验" className="rounded-lg border border-border bg-card">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-5 py-4">
+        {selection ? (
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+            <Button variant="ghost" size="sm" onClick={() => { setSelection(null); setPath(""); }}>
+              <ArrowLeft className="size-4" /> 返回 Skill 列表
+            </Button>
+            <div><h2 className="font-mono font-semibold">{selection.name}</h2>
+              <div className="text-xs text-muted-foreground">{selection.source}{selection.version ? ` · v${selection.version}` : ""}</div>
+            </div>
+          </div>
+        ) : (
+          <div className="flex flex-1 items-center gap-3">
+            <Input aria-label="搜索 Skill 或经验文件" placeholder="搜索 Skill 或经验文件" value={query}
+              onChange={event => setQuery(event.target.value)} className="max-w-xs" />
+            {!loading && <span className="text-xs text-muted-foreground">{visible.length} 个 Skill</span>}
+          </div>
+        )}
+        {canManage && <Button variant={showDistill ? "secondary" : "default"} size="sm"
+          aria-expanded={showDistill} onClick={() => setShowDistill(value => !value)}>
+          {showDistill ? "收起提炼任务" : "从会话提炼经验"}
+        </Button>}
+        <Button variant="outline" size="sm" onClick={() => setRefresh(value => value + 1)} disabled={loading}>
+          <RefreshCw className="size-4" /> 刷新
+        </Button>
       </div>
-      <p className="mt-3 text-[13px] leading-7 text-foreground">{item.description}</p>
-      <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-muted-foreground">
-        <span>首次 {fmtTime(item.first_observed_at)}</span>
-        <span>最近 {fmtTime(item.last_observed_at)}</span>
-        {item.last_ingested_at ? <span>最近入库 {fmtTime(item.last_ingested_at)}</span> : null}
-        <span>涉及用户 {(item.user_aliases || []).length}</span>
-        {item.latest_score != null ? <span>最近评分 {item.latest_score.toFixed(2)}</span> : null}
-      </div>
-      {(item.session_ids || []).length ? (
-        <div className="mt-2 flex flex-wrap gap-1.5">
-          {(item.session_ids || []).slice(-6).map((sessionId) => (
-            <span
-              key={sessionId}
-              className="mono rounded-md border border-border bg-surface-subtle px-2 py-1 text-[10px] text-muted-foreground"
-            >
-              {sessionId}
-            </span>
-          ))}
-          {(item.session_ids || []).length > 6 ? (
-            <span className="px-1 py-1 text-[10px] text-muted-foreground">
-              等 {(item.session_ids || []).length} 个会话
-            </span>
-          ) : null}
+      {canManage && showDistill && <ManualExperiencePanel targets={skills} loading={loading} />}
+      {(pendingDrafts.length > 0 || draftError) && (
+        <div className="border-b border-border">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3">
+            <div className="text-sm font-medium">
+              待发布经验
+              <span className="ml-2 text-xs font-normal text-muted-foreground">
+                {pendingDrafts.filter(draft => draft.status === "candidate").length} 条已在候选中
+              </span>
+            </div>
+            <span className="text-xs text-muted-foreground">经验随 Skill 候选一起发布</span>
+          </div>
+          {draftError && <p role="alert" className="px-5 pb-2 text-xs text-destructive">读取经验失败：{draftError}</p>}
+          <div className="max-h-[34rem] divide-y divide-border overflow-y-auto" aria-label="待发布经验列表">
+            {[...grouped].map(([scope, items]) => {
+              const first = items[0];
+              const label = `${first.skill_name}${first.connection_id ? ` · ${first.connection_id}` : ""}`;
+              return <section key={scope} aria-label={label}>
+                <div className="flex flex-wrap items-center justify-between gap-2 bg-muted/30 px-5 py-2">
+                  <span className="text-sm font-medium">{label}</span>
+                </div>
+                <ul className="divide-y divide-border">
+                {items.map(draft => (
+              <li key={draft.draft_id} className="flex items-start gap-2 px-5 py-3">
+                <details>
+                  <summary className="cursor-pointer break-words text-sm">
+                    {draft.title}
+                    <span className="ml-2 text-xs text-muted-foreground">
+                      {draft.skill_name} · {DRAFT_LABEL[draft.status]} · {draft.sources.length} 条来源轮次
+                    </span>
+                  </summary>
+                  <div className="ml-4 mt-3">
+                    <MarkdownDocument content={draft.markdown} />
+                    <ul className="mb-3 text-xs text-muted-foreground" aria-label="来源轮次">
+                      {draft.sources.map((source, idx) => (
+                        <li key={`${source.session_id}:${source.turn}:${idx}`}>
+                          {source.session_id} · 第 {source.turn} 轮
+                        </li>
+                      ))}
+                    </ul>
+                    {relatedTo(draft).map(other => (
+                      <details key={other.draft_id} className="mb-2 rounded border border-border px-2 py-1 text-xs">
+                        <summary className="cursor-pointer">
+                          同一会话的关联经验 · {other.skill_name} · {other.title} · {DRAFT_LABEL[other.status]}
+                        </summary>
+                        <MarkdownDocument content={other.markdown} />
+                      </details>
+                    ))}
+                  </div>
+                </details>
+              </li>
+                ))}
+                </ul>
+              </section>;
+            })}
+          </div>
+          {!visibleDrafts.length && pendingDrafts.length > 0 &&
+            <p className="px-5 py-3 text-sm text-muted-foreground">没有匹配的待审经验。</p>}
         </div>
-      ) : null}
-    </article>
+      )}
+      {loading ? <Empty>正在读取已发布 Skill…</Empty> : error ? <ErrorText>{error}</ErrorText> : (
+        <>
+          {!!unavailable.length && <p role="status" className="border-b border-border px-5 py-3 text-sm text-muted-foreground">
+            暂时无法读取：{unavailable.join("、")}。可刷新重试。
+          </p>}
+          {selection ? (
+            <div className="grid min-h-72 md:grid-cols-[minmax(14rem,1fr)_minmax(0,3fr)]">
+              <nav aria-label="经验文件" className="space-y-1 border-b border-border bg-muted/30 p-3 md:border-b-0 md:border-r">
+                {selection.paths.map(file => (
+                  <button key={file} type="button" aria-current={file === path ? "page" : undefined}
+                    onClick={() => openFile(file)}
+                    className="flex w-full items-start gap-2 rounded-md px-3 py-2 text-left text-xs hover:bg-muted aria-[current=page]:bg-muted aria-[current=page]:font-semibold">
+                    <FileText className="mt-0.5 size-4 shrink-0" />
+                    <span className="break-all">{file.slice(EXPERIENCE_PREFIX.length)}</span>
+                  </button>
+                ))}
+              </nav>
+              <div className="min-w-0 space-y-4 p-5">
+                <p className="break-all font-mono text-xs text-muted-foreground">{path}
+                  {note?.version && note.version !== selection.version ? ` · 当前 v${note.version}` : ""}
+                </p>
+                {noteError ? <ErrorText>读取经验失败：{noteError}</ErrorText>
+                  : note == null ? <Empty>正在读取 Markdown…</Empty>
+                    : typeof note.content === "string" ? <MarkdownDocument content={note.content} />
+                      : <Empty>此文件无法预览。</Empty>}
+              </div>
+            </div>
+          ) : visible.length ? (
+            <ul className="divide-y divide-border">
+              {visible.map(skill => (
+                <li key={`${skill.connection}:${skill.name}`}>
+                  <button type="button" onClick={() => {
+                    setSelection(skill);
+                    openFile(skill.paths[0]);
+                  }} className="flex w-full items-center gap-3 px-5 py-4 text-left hover:bg-muted/50">
+                    <BookOpenText className="size-5 shrink-0 text-muted-foreground" />
+                    <span className="min-w-0 flex-1">
+                      <span className="block break-all font-mono text-sm font-medium">{skill.name}</span>
+                      <span className="text-xs text-muted-foreground">{skill.source}{skill.version ? ` · v${skill.version}` : ""}</span>
+                    </span>
+                    <span className="text-xs text-muted-foreground">{skill.paths.length} 篇经验</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : <Empty>{search ? "没有匹配的 Skill 或经验文件。" : unavailable.length ? "目前未读到可浏览的经验。"
+            : "已发布 Skill 暂无经验 Markdown。候选中的经验发布后会显示在这里。"}</Empty>}
+        </>
+      )}
+    </section>
   );
 }

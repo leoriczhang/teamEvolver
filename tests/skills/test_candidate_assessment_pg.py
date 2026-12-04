@@ -1,4 +1,5 @@
 """Review publication and completion reuse through real fenced PG Worker tasks."""
+import base64
 import copy
 import json
 import os
@@ -7,15 +8,14 @@ from types import SimpleNamespace
 import pytest
 
 from team_replay.contracts import skill_job_from_spec
-from team_replay.datasets.repository import DatasetNotFound
 from team_replay.repository import ReplayRepository
 from team_replay.runner import evaluate_spec
-from team_skills.candidates.repository import CandidateRepository
+from team_skills.candidates.repository import CandidateRepository, CandidateStateError
 from team_skills.config import BundleLimits, load_skills_config
 from team_skills.evolution.candidate_pipeline import submit_validation
-from team_skills.evolution.history import candidate_payload
 from team_skills.evolution.repository import EvolutionRepository
 from team_skills.handlers import register_handlers
+from team_skills.library.repository import SkillLibraryRepository
 from teamEvolver.config_runtime import ConfigRepository
 from teamEvolver.runtime.services import build_services
 from teamEvolver.runtime.worker import process_once
@@ -39,7 +39,7 @@ def test_assessment_timeout_is_validated_tenant_scoped_and_frozen_at_acceptance(
     async def chat(messages, **kwargs):
         seen.append(kwargs["total_timeout_seconds"])
         return json.dumps({
-            "method": "experience_review", "verdict": "inconclusive", "scope": "工具指引",
+            "method": "full_ab", "verdict": "inconclusive", "scope": "工具指引",
             "reason": "No evidence", "evidence_refs": [], "issues": [],
         })
 
@@ -83,183 +83,145 @@ def test_assessment_timeout_is_validated_tenant_scoped_and_frozen_at_acceptance(
         assert candidate(pg_env, cid)["verdict"] == "inconclusive"
 
 
-@pytest.mark.parametrize("verdict", ["inconclusive", "reject"])
-@pytest.mark.parametrize("publish_method", ["experience_review", None])
-def test_force_publishes_saved_experience_review_without_changing_its_verdict(
-    pg_env, monkeypatch, verdict, publish_method,
-):
+def test_legacy_review_cannot_publish_without_replay(pg_env, tmp_path, monkeypatch):
     cid = seed_candidate(pg_env)
-    services = build_services(role="worker", tx=pg_env.tx, handlers=register_handlers(),
-                              extras={"config_repo": ConfigRepository(pg_env.tx)})
-    calls = []
-
-    async def chat(*args, **kwargs):
-        calls.append(True)
-        return json.dumps({
-            "method": "experience_review", "verdict": verdict, "scope": "工具参数指引",
-            "reason": "Evidence does not confirm the complete contract", "evidence_refs": ["source"],
-            "issues": ["The proposed contract has not been verified"],
-        })
-
-    async def model(*args, **kwargs):
-        return SimpleNamespace(chat=chat)
-
-    monkeypatch.setattr("team_skills.evolution.model.model_for", model)
-    _run(pg_env, "default", lambda conn: EvolutionRepository(pg_env.tx).record_evidence(
-        conn, tenant_id="default", name="demo",
-        sessions=[{"session_id": "source", "content_hash": "a" * 64, "_summary": "Tool parameter evidence"}],
+    repo = CandidateRepository(pg_env.tx)
+    review = {"recommended_publish": True, "replay": {"validation_method": "experience_review",
+              "verdict": "accept", "assessment": {"source": "model", "verdict": "accept", "evidence_refs": ["s"]}}}
+    _run(pg_env, "default", lambda conn: repo.record_verdict(
+        conn, tenant_id="default", candidate_id=cid, revision=1, verdict="accept", evaluation=review,
     ))
-
-    async def accept(conn, mode, command_id):
-        config = await load_skills_config(services.extras["config_repo"], conn)
-        method = "experience_review" if mode == "evaluate" else publish_method
-        return await submit_validation(conn, services, tenant_id="default", candidate_id=cid,
-                                       command_id=command_id, config=config, actor="admin",
-                                       revision=1, mode=mode,
-                                       **({"validation_method": method} if method else {}))
-
-    _run(pg_env, "default", lambda conn: accept(conn, "evaluate", "review-first"))
-    pg_env.tx.pool.run(process_once(services, owner_id="review-worker", kinds=["skill.validate"]))
-    reviewed = candidate(pg_env, cid)
-    assert reviewed["status"] == "open" and reviewed["verdict"] == verdict
-    _run(pg_env, "default", lambda conn: accept(conn, "force", "force-publish"))
-    pg_env.tx.pool.run(process_once(services, owner_id="publish-worker", kinds=["skill.validate"]))
-    published = candidate(pg_env, cid)
-    assert published["status"] == "published" and published["published_version"] == 1
-    assert published["verdict"] == verdict
-    assert published["evaluation"]["recommended_publish"] is False
-    assert (published["evaluation"]["replay"]["assessment"]["issues"]
-            == reviewed["evaluation"]["replay"]["assessment"]["issues"])
-    assert published["decision"]["mode"] == "force"
-    assert published["decision"]["review_overridden"] is True
-    from team_skills.library.repository import SkillLibraryRepository
-    version = _run(pg_env, "default", lambda conn: SkillLibraryRepository(pg_env.tx).get_version(conn, "demo", 1))
-    assert version["provenance"]["kind"] == "te"
-    assert version["provenance"]["actor"] == "admin"
-    assert version["provenance"]["candidate_id"] == cid
-    assert len(calls) == 1
-
-
-def test_experience_review_publishes_without_ma_resources_or_runtime_gate(pg_env, monkeypatch):
-    cid = seed_candidate(pg_env)
-    services = build_services(role="worker", tx=pg_env.tx, handlers=register_handlers(),
-                              extras={"config_repo": ConfigRepository(pg_env.tx)})
-
-    async def chat(*args, **kwargs):
-        return json.dumps({
-            "method": "experience_review", "verdict": "accept", "scope": "工具路由补充",
-            "reason": "Evidence supports the added method", "evidence_refs": ["source"], "issues": [],
-        })
-
-    async def model(*args, **kwargs):
-        return SimpleNamespace(chat=chat)
-
-    monkeypatch.setattr("team_skills.evolution.model.model_for", model)
-
-    async def seed_and_accept(conn):
-        await EvolutionRepository(pg_env.tx).record_evidence(
-            conn, tenant_id="default", name="demo",
-            sessions=[{"session_id": "source", "content_hash": "a" * 64,
-                       "_summary": "Resource routing was selected incorrectly; correct integration was available"}],
-        )
-        config = await load_skills_config(services.extras["config_repo"], conn)
-        return await submit_validation(conn, services, tenant_id="default", candidate_id=cid,
-                                       command_id="review-once", config=config, actor="admin", revision=1, mode="auto")
-    accepted = _run(pg_env, "default", seed_and_accept)
-    assert not accepted["result"]
-    pg_env.tx.pool.run(process_once(services, owner_id="review-worker", kinds=["skill.validate"]))
-    row = candidate(pg_env, cid)
-    assert row["status"] == "published"
-    assert row["evaluation"]["replay"]["runtime_gate"]["status"] == "not_required"
-    assert row["evaluation"]["replay"]["assessment"]["evidence_refs"] == ["source"]
-    assert _run(pg_env, "default", lambda c: c.fetchval(
-        f"SELECT count(*) FROM {pg_env.schema}.ma_external_effects",
-    )) == 0
-
-
-def test_force_publishes_blocked_execution_without_restarting_assessment(pg_env, monkeypatch):
-    cid = seed_candidate(pg_env)
-    blocked = {
-        "verdict": "inconclusive", "validation_method": "candidate_execution",
-        "reason": "Recorded MA configuration or input materials are incomplete",
-        "basic_validation": {"status": "blocked"}, "candidate_completed": 0,
-    }
+    methods = []
 
     async def evaluate(job, config):
-        return copy.deepcopy(blocked)
+        methods.append(job.get("validation_method"))
+        return {"verdict": "inconclusive", "validation_method": "full_ab", "reason": "No eligible replay case"}
 
     services = build_services(role="worker", tx=pg_env.tx, handlers=register_handlers(),
                               extras={"config_repo": ConfigRepository(pg_env.tx), "skill_replay": evaluate})
+    with _pod(pg_env, tmp_path, monkeypatch, pod="replay-required") as client:
+        _login(client, bootstrap=True)
+        url = f"/api/skill-candidates/{cid}"
+        response = client.post(url + "/evaluate", headers=H, json={"validation_method": "experience_review"})
+        assert response.status_code == 400
+        accepted = client.post(url + "/validate", headers=H, json={"mode": "auto"})
+        assert accepted.status_code == 202, accepted.text
+        saved = _run(pg_env, "default", lambda c: EvolutionRepository(pg_env.tx).command(c, accepted.json()["job_id"]))
+        assert saved["payload"]["validation_method"] == "full_ab"
+        pg_env.tx.pool.run(process_once(services, owner_id="replay-required", kinds=["skill.validate"]))
+    row = candidate(pg_env, cid)
+    assert len(methods) == 1
+    assert row["status"] == "open" and not row["published_version"]
+    assert row["evaluation"]["recommended_publish"] is False
 
-    async def accept(conn, mode, ident):
-        config = await load_skills_config(services.extras["config_repo"], conn)
-        return await submit_validation(conn, services, tenant_id="default", candidate_id=cid,
-                                       command_id=ident, config=config, actor="admin", revision=1, mode=mode)
 
-    _run(pg_env, "default", lambda c: accept(c, "evaluate", "blocked-review"))
-    pg_env.tx.pool.run(process_once(services, owner_id="review-worker", kinds=["skill.validate"]))
-    reviewed = candidate(pg_env, cid)
-    assert reviewed["status"] == "open" and reviewed["verdict"] == "inconclusive"
-    services.extras.pop("skill_replay")
-    calls = []
+def test_admin_can_force_current_revision_without_overwriting_replay_result(pg_env, tmp_path, monkeypatch):
+    cid = seed_candidate(pg_env)
+    repo = CandidateRepository(pg_env.tx)
+    evaluation = {"recommended_publish": False, "replay": {"verdict": "inconclusive"}}
+    _run(pg_env, "default", lambda conn: repo.record_verdict(
+        conn, tenant_id="default", candidate_id=cid, revision=1, verdict="inconclusive", evaluation=evaluation,
+    ))
 
-    async def unexpected(*args, **kwargs):
-        calls.append(True)
-        raise AssertionError("Force publication must not restart assessment or execution")
+    with _pod(pg_env, tmp_path, monkeypatch, pod="force-publication") as client:
+        _login(client, bootstrap=True)
+        url = f"/api/skill-candidates/{cid}/validate"
+        response = client.post(url, headers=H, json={"mode": "force", "candidate_revision": 1})
+        assert response.status_code == 202, response.text
+        services = build_services(role="worker", tx=pg_env.tx, handlers=register_handlers())
+        pg_env.tx.pool.run(process_once(services, owner_id="force-publication", kinds=["skill.validate"]))
+    row = candidate(pg_env, cid)
+    assert row["status"] == "published" and row["published_version"]
+    assert row["decision"]["validation_verdict"] == "not_run"
+    assert row["evaluation"] == evaluation and row["verdict"] == "inconclusive"
 
-    monkeypatch.setattr("team_skills.evolution.model.model_for", unexpected)
-    monkeypatch.setattr("team_skills.evolution.candidate_pipeline.evaluate_fixed_job", unexpected)
-    services.extras["ma_active_connections"] = unexpected
-    services.extras["ma_automatic_fingerprints"] = unexpected
-    services.extras["ma_freeze_replay"] = unexpected
-    accepted = _run(pg_env, "default", lambda c: accept(c, "force", "force-after-blocked"))
-    assert _run(pg_env, "default", lambda c: accept(c, "force", "force-after-blocked")) == accepted
-    pending = candidate(pg_env, cid)
-    shown = _run(pg_env, "default", lambda c: candidate_payload(c, pg_env.tx, pending, compact=True))
-    assert shown["publication_pending"] is True and "replay_progress" not in shown
-    pg_env.tx.pool.run(process_once(services, owner_id="publish-worker", kinds=["skill.validate"]))
-    published = candidate(pg_env, cid)
-    assert not calls, "Clicking force publish started another evaluation"
-    assert published["status"] == "published" and published["published_version"] == 1
-    assert published["evaluation"] == reviewed["evaluation"]
-    assert published["verdict"] == "inconclusive"
-    assert published["decision"]["mode"] == "force"
-    assert published["decision"]["validation_overridden"] is True
-    final = _run(pg_env, "default", lambda c: candidate_payload(c, pg_env.tx, published, compact=True))
-    assert final["publication_pending"] is False
-    with pytest.raises(DatasetNotFound):
-        _run(pg_env, "default", lambda c: ReplayRepository(pg_env.tx).get(c, "skill", "force-after-blocked"))
+
+def test_experience_note_publishes_only_after_same_revision_review(pg_env, tmp_path, monkeypatch):
+    repository = SkillLibraryRepository(pg_env.tx)
+    entry = _skill_md("demo", "Use the normal workflow.\n\nFor optional notes, see `References/Experience/`.")
+    path = "References/Experience/usage.md"
+    note = b"# Optional technique\nUse a sample for long drafts."
+    _run(pg_env, "default", lambda conn: repository.commit_bundle(
+        conn, tenant_id="default", name="demo", bundle={"SKILL.md": entry},
+        mutation_id="seed-skill", limits=BundleLimits(),
+    ))
+
+    async def unexpected_replay(*args):
+        pytest.fail("Experience notes do not need replay")
+
+    services = build_services(role="worker", tx=pg_env.tx, handlers=register_handlers(),
+                              extras={"config_repo": ConfigRepository(pg_env.tx), "skill_replay": unexpected_replay})
+    with _pod(pg_env, tmp_path, monkeypatch, pod="note-review") as client:
+        _login(client, bootstrap=True)
+        staged = client.post("/api/skills/demo/files", headers=H, json={
+            "files": [{"path": path, "content_b64": base64.b64encode(note).decode()}],
+        })
+        assert staged.status_code == 200, staged.text
+        assert staged.json()["status"] == "candidate_created"
+        cid = staged.json()["candidate_id"]
+        url = f"/api/skill-candidates/{cid}"
+        assert client.post(url + "/validate", headers=H, json={"mode": "auto"}).status_code == 409
+        accepted = client.post(url + "/evaluate", headers=H, json={})
+        assert accepted.status_code == 202, accepted.text
+        pg_env.tx.pool.run(process_once(services, owner_id="note-review", kinds=["skill.validate"]))
+        reviewed = candidate(pg_env, cid)
+        assert reviewed["evaluation"]["validation_method"] == "experience_only"
+        assert reviewed["status"] == "open" and not reviewed["published_version"]
+        accepted = client.post(url + "/validate", headers=H, json={"mode": "auto", "candidate_revision": 1})
+        assert accepted.status_code == 202, accepted.text
+        pg_env.tx.pool.run(process_once(services, owner_id="note-publish", kinds=["skill.validate"]))
+    assert candidate(pg_env, cid)["status"] == "published"
+    head, actual = _run(pg_env, "default", lambda conn: repository.read_current_bundle(conn, "demo"))
+    assert head["version"] == 2
+    assert actual == {"SKILL.md": entry.encode() if isinstance(entry, str) else entry, path: note}
 
 
 @pytest.mark.parametrize("changed_after_acceptance", [False, True])
-def test_force_keeps_static_and_candidate_revision_checks(pg_env, changed_after_acceptance):
+def test_legacy_force_command_is_blocked_without_publishing(pg_env, changed_after_acceptance):
+    from team_skills.evolution.candidate_pipeline import enqueue_validation
+
+    cid = seed_candidate(pg_env)
     services = build_services(role="worker", tx=pg_env.tx, handlers=register_handlers(),
                               extras={"config_repo": ConfigRepository(pg_env.tx)})
 
     async def prepare(conn):
-        repo = CandidateRepository(pg_env.tx)
-        item = await repo.create(
-            conn, tenant_id="default", skill_name="demo", limits=BundleLimits(), proposed_action="create",
-            bundle={"SKILL.md": _skill_md("demo"), "config.json": b'{"invalid":'},
-            detail={"file_changes": [{"path": "config.json", "operation": "upsert"}]},
-        )
-        config = await load_skills_config(services.extras["config_repo"], conn)
-        await submit_validation(conn, services, tenant_id="default", candidate_id=item["candidate_id"],
-                                command_id="force-check", config=config, actor="admin", revision=1, mode="force")
+        payload = {"candidate_id": cid, "revision": 1, "mode": "force", "skill_name": "demo",
+                   "actor": "admin", "config_revision": 1}
+        await enqueue_validation(conn, services, "default", "legacy-force", payload, payload)
         if changed_after_acceptance:
-            await repo.revise_content(
-                conn, tenant_id="default", candidate_id=item["candidate_id"],
-                bundle={"SKILL.md": _skill_md("demo"), "config.json": b"{}"},
+            await CandidateRepository(pg_env.tx).revise_content(
+                conn, tenant_id="default", candidate_id=cid, bundle={"SKILL.md": _skill_md("demo", "new body")},
                 limits=BundleLimits(), actor="admin", expected_revision=1,
             )
-        return item["candidate_id"]
 
-    cid = _run(pg_env, "default", prepare)
+    _run(pg_env, "default", prepare)
     pg_env.tx.pool.run(process_once(services, owner_id="publish-worker", kinds=["skill.validate"]))
-    item = candidate(pg_env, cid)
-    command = _run(pg_env, "default", lambda c: EvolutionRepository(pg_env.tx).command(c, "force-check"))
+    row = candidate(pg_env, cid)
+    command = _run(pg_env, "default", lambda c: EvolutionRepository(pg_env.tx).command(c, "legacy-force"))
     assert command["result"]["status"] == ("stale" if changed_after_acceptance else "blocked")
-    assert item["status"] == "open" and not item["published_version"] and not item["evaluation"]
+    assert row["status"] == "open" and not row["published_version"]
+
+
+@pytest.mark.parametrize("mode,method", [("force", "full_ab"), ("auto", "experience_review")])
+def test_pending_cloud_publish_cannot_bypass_replay(pg_env, mode, method):
+    from team_skills.evolution.cloud_publication import guard
+
+    cid = seed_candidate(pg_env)
+    repo = CandidateRepository(pg_env.tx)
+
+    async def check(conn):
+        await repo.record_verdict(
+            conn, tenant_id="default", candidate_id=cid, revision=1, verdict="accept",
+            evaluation={"recommended_publish": True, "replay": {"validation_method": method}},
+        )
+        await repo.transition(conn, tenant_id="default", candidate_id=cid, to_status="validating",
+                              actor="test", expected_revision=1, validate_task_id="pending-cloud")
+        with pytest.raises(CandidateStateError, match="full A/B replay"):
+            await guard(conn, pg_env.tx, SimpleNamespace(task_id="pending-cloud"), {
+                "metadata": {"candidate_id": cid, "revision": 1, "publish_mode": mode},
+            })
+
+    _run(pg_env, "default", check)
 
 
 def test_new_skill_review_uses_its_active_source_group_evidence(pg_env, monkeypatch):
@@ -270,7 +232,7 @@ def test_new_skill_review_uses_its_active_source_group_evidence(pg_env, monkeypa
         payload = json.loads(messages[1]["content"])
         assert [e["id"] for e in payload["evidence"]] == ["source"]
         return json.dumps({
-            "method": "experience_review", "verdict": "accept", "scope": "工具参数约束",
+            "method": "full_ab", "verdict": "accept", "scope": "工具参数约束",
             "reason": "The source group supports the new Skill", "evidence_refs": ["source"], "issues": [],
         })
 
@@ -305,7 +267,7 @@ def test_new_skill_review_uses_its_active_source_group_evidence(pg_env, monkeypa
     pg_env.tx.pool.run(process_once(services, owner_id="review-worker", kinds=["skill.validate"]))
     row = candidate(pg_env, original["candidate_id"])
     assert row["status"] == "open"
-    assert row["verdict"] == "accept"
+    assert row["verdict"] == "inconclusive"
     assert row["revision"] == original["revision"] and row["tree_sha256"] == original["tree_sha256"]
     assert row["evaluation"]["replay"]["assessment"]["evidence_refs"] == ["source"]
 

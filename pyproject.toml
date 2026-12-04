@@ -85,3 +85,7 @@ line-length = 120
 [tool.ruff.lint]
 select = ["E", "F", "I"]
 ignore = ["E731", "F403", "F405"]
+
+[tool.ruff.lint.per-file-ignores]
+# Keep Markdown and machine-readable examples in prompt strings intact.
+"teamEvolver/prompts/*/*.py" = ["E501"]

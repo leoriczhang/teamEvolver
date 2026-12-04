@@ -1,6 +1,6 @@
 # Team Skill Library API
 
-MA Skills use native cloud contents and versions through these endpoints. Select a connection with `connection_id`; it is required for same-name Skills across connections. Queries return `skill_backend: "managed-agents"`, native `skill_id`, latest `version` and actual `bound_version`. Writes return `202`, `job_id`, `status_url` and `result_url`; upload and Agent-reference readback must complete before publication. Rollback creates a new native version from historical contents, and deletion detaches before deleting. Old TE imports do not supply current contents. See [MA API](./24-managed-agents.md).
+MA Skills use native cloud contents and versions. Select a connection with `connection_id`; it is required for same-name Skills across connections. Queries return `skill_backend: "managed-agents"`, native `skill_id`, latest `version` and actual `bound_version`. Changes to existing Skills go through candidate review. Cloud publication requires version and Agent-reference readback. See [MA API](./24-managed-agents.md).
 
 A cloud version does not by itself mean an Agent has attached it. `bound_versions` records actual member references; an empty mapping means unattached. Job results distinguish deployment using `deployment_status` and `bound_agents`. New Candidates default to the selected connection's entry Agent; manual creation may remain unattached. Identical content reuses the existing version while still checking member references.
 
@@ -68,7 +68,7 @@ Create or update `SKILL.md`, keeping existing attachments.
 | `body` | Body |
 | `base_version` | Optional; returns 409 when the current version has changed |
 
-Structured edits keep other keys of the existing frontmatter. The response contains `version`, `files`, `file_count`, `created`, `runtime_cache`.
+Structured edits keep other keys of the existing frontmatter. Editing an existing Skill returns `status: "candidate_created"` and `candidate_id`. The `version` still identifies the published version.
 
 ### POST /api/skills/{name}/files
 
@@ -76,15 +76,15 @@ Structured edits keep other keys of the existing frontmatter. The response conta
 {"files": [{"path": "scripts/run.py", "content_b64": "..."}]}
 ```
 
-Adds or replaces attachments. Paths must be safe relative paths inside the bundle; `SKILL.md` can only be changed with `POST /api/skills`.
+Stages added or replaced attachments. Paths must be safe relative paths inside the bundle; `SKILL.md` can only be changed with `POST /api/skills`.
 
 ### DELETE /api/skills/{name}/files/{rel_path}
 
-Deletes one attachment; `SKILL.md` cannot be deleted.
+Stages the deletion of one attachment; `SKILL.md` cannot be deleted.
 
 ### POST /api/skills/{name}/rollback?target_version=N
 
-Publishes the content of version N as the new current version and returns `restored_from` and `new_version`.
+Stages version N as a candidate and returns `target_version` and `candidate_id`. The published version remains unchanged until review and publication.
 
 ### DELETE /api/skills/{name}
 

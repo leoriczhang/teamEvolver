@@ -12,6 +12,7 @@ from team_skills.library.bundle import (
     is_ignored_bundle_rel_path,
     normalize_bundle_rel_path,
 )
+from team_skills.library.experience_index import has_scene_index, sync_experience_index
 
 
 class BundleChangeError(ValueError):
@@ -159,10 +160,28 @@ def materialize_bundle_changes(
     seed.pop("_editable_bundle_files", None)
     from team_skills.library.render import build_skill_md
 
-    final_bundle["SKILL.md"] = build_skill_md(seed).encode("utf-8")
+    before_entry = current_bundle.get("SKILL.md")
+    if before_entry:
+        from team_skills.evolution.kernel.helpers import parse_skill_content
+
+        before_fields = parse_skill_content(str(seed.get("name", "unknown")), before_entry.decode("utf-8"))
+        if build_skill_md(seed) == build_skill_md(before_fields):
+            final_bundle["SKILL.md"] = before_entry
+        else:
+            final_bundle["SKILL.md"] = build_skill_md(seed).encode("utf-8")
+    else:
+        final_bundle["SKILL.md"] = build_skill_md(seed).encode("utf-8")
+    if final_bundle != current_bundle and (
+        has_scene_index(before_entry or b"") or has_scene_index(final_bundle["SKILL.md"])
+    ):
+        from team_skills.evolution.kernel.helpers import parse_skill_content
+
+        final_bundle = sync_experience_index(final_bundle, current_bundle)
+        seed.update(parse_skill_content(str(seed.get("name", "unknown")), final_bundle["SKILL.md"].decode("utf-8")))
     candidate = attach_bundle_payload(
         seed,
         final_bundle,
         file_changes=audit_changes,
+        preserve_entrypoint=True,
     )
     return candidate, diff_skill_bundles(current_bundle, final_bundle)

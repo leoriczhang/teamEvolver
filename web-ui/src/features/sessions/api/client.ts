@@ -15,6 +15,7 @@ export interface SessionMeta {
   user_attribution?: string;
   session_id?: string;
   trace_id?: string;
+  ma_parent_session_id?: string;
 }
 
 export interface LedgerRow {
@@ -86,6 +87,9 @@ export interface SessionSkillVersion {
 }
 
 export interface SessionDetail {
+  _summary?: string;
+  runtime?: { connection_id?: string };
+  runtime_context?: { source_session_id?: string };
   /** Conversation summary (title / submitter / status / turns). */
   summary?: {
     title?: string;
@@ -156,6 +160,7 @@ export interface SessionStage {
 }
 
 export interface SessionStageDetail extends SessionStage {
+  connection_id?: string | null;
   detail?: Record<string, unknown>;
   result_available: boolean;
   result_unavailable_reason?: string;
