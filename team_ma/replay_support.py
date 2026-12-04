@@ -5,6 +5,7 @@ import json
 
 from session_ingestion.queries import SessionQueries
 from teamEvolver.managed_agents import MAClient
+from teamEvolver.storage.artifacts import ArtifactStore
 from teamEvolver.storage.postgres import PostgresObjectStore
 
 from .discovery import replay_capability
@@ -53,12 +54,9 @@ def capabilities(services, tenant_id, task=None):
         return Effects(services, tenant_id, connection_id, owner, task=task)
 
     async def save_artifact(name, data, owner_id):
-        import hashlib
-        sha = hashlib.sha256(data).hexdigest()
-        key = f"ma/replay/{owner_id}/{sha}"
         async with services.tx.tenant_tx(tenant_id) as conn:
-            await PostgresObjectStore(services.tx, tenant_id).put(conn, key, data)
-        return {"path": name, "object_ref": key, "sha256": sha, "size": len(data)}
+            saved = await ArtifactStore(services.tx, tenant_id).save(conn, name, data)
+        return {**saved, "owner_id": owner_id}
 
     async def cleanup(connection_id, owner_id, remote_client):
         repo = MARepository(services.tx)

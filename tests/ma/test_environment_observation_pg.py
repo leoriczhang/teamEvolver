@@ -67,7 +67,7 @@ def test_worker_updates_environment_then_discovers_without_rewriting_old_inputs(
         services, repo = await setup(pg_env, respond)
         async with pg_env.tx.tenant_tx("alpha") as conn:
             await enqueue(conn, services, tenant_id="alpha", connection_id="one", kind="ma.collect",
-                          operation_id="collect")
+                          operation_id="collect", body={"session_ids": ["source"]})
         await process_once(services, owner_id="worker", tenants=["alpha"], kinds=["ma.collect"])
         async with pg_env.tx.tenant_tx("alpha") as conn:
             live = await repo.connection(conn, "one")

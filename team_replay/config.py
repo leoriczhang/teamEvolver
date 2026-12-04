@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 DEFAULT_REPLAY_CONFIG = {
-    "concurrency": 2, "timeout_seconds": 600, "max_interactions": 20,
+    "concurrency": 2, "timeout_seconds": 0, "max_interactions": 20,
     "account_id": "default", "llm_model_id": "",
 }
 
@@ -33,7 +33,10 @@ def run_options(body):
         raise ValueError("unsupported Replay option")
     options = {key: body.get(key, DEFAULT_REPLAY_CONFIG[key])
                for key in ("concurrency", "timeout_seconds", "max_interactions")}
-    for key, low, high in (("concurrency", 1, 2), ("timeout_seconds", 30, 1800), ("max_interactions", 1, 20)):
+    for key, low, high in (("concurrency", 1, 2), ("max_interactions", 1, 20)):
         if type(options[key]) is not int or not low <= options[key] <= high:
             raise ValueError(f"{key} must be {low}..{high}")
+    timeout = options["timeout_seconds"]
+    if type(timeout) is not int or timeout < 0 or 0 < timeout < 30:
+        raise ValueError("timeout_seconds must be 0 (no deadline) or at least 30")
     return options

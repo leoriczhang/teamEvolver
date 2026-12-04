@@ -11,6 +11,11 @@ from pathlib import Path
 import httpx
 from starlette.exceptions import HTTPException
 
+from teamEvolver.prompts.mining.identity import (
+    MERGE_MAP_OUTPUT_RULE,
+    MERGE_PACKET_DISPOSITION_RULE,
+)
+
 from . import bounded_compile_plan as planning
 from .compile_strategy import MAX_FILE_MAP_PACKETS, render_merge_batch_compiler
 from .output_language import output_language_instruction
@@ -68,17 +73,13 @@ def _controls(records: list[dict]) -> dict:
         "allowed_source_refs": list(dict.fromkeys(ref for row in records for ref in row["item"]["source_refs"])),
         "planning_version": 2,
         "complete_source_available": True,
-        "readonly_context_rule": "Only assigned items may be consumed. Every assigned method needs exactly "
-        "one disposition; do not consume a sibling packet's IDs. Methods remain planning context, not Evidence.",
+        "readonly_context_rule": MERGE_PACKET_DISPOSITION_RULE,
     }
 
 
 def _instruction(policy: dict) -> str:
     return (
-        "Each file Map processes only its own bounded merge_index packet and emits that packet.output_path. "
-        "Preserve all assigned method IDs exactly once. Never combine sibling windows or output paths. "
-        "FileResponse.inputs contains only native IDs supplied to that file Map; TE planning IDs belong in "
-        "the content's derived_from. Native completed is not proof of complete independent outputs. "
+        MERGE_MAP_OUTPUT_RULE
         + output_language_instruction(policy)
     )
 

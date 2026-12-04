@@ -7,6 +7,11 @@ import hashlib
 import json
 from pathlib import Path
 
+from teamEvolver.prompts.mining.workflow import (
+    RESERVED_NAME_RULE,
+    SELECTION_COVERAGE_RULE,
+)
+
 from . import bounded_compile_plan as planning
 from .candidate_identity import IDENTITY_FIELDS, IdentityCatalog, candidate_id
 from .candidate_refinement import metadata_sha256
@@ -137,11 +142,7 @@ def repair_selection_controls(
     if diagnostic is not None:
         result["planning_coverage"] = diagnostic
         result["planning_coverage_repair_rule"] = (
-            "planning_coverage describes the previous response's exact item dispositions, not its input_ids header. "
-            "Return every assigned items[].item_id exactly once across derived_from. Supply an explicit supported "
-            "disposition for each missing_item_id; choose one supported destination for each duplicate_item_id; "
-            "remove unknown_item_ids. Keep the complete exact input_ids header. Do not invent methods, automatically "
-            "defer omitted items, alter canonical metadata or discard an item to make this diagnostic disappear."
+            SELECTION_COVERAGE_RULE
         )
     constraints = context.get("selection_conflicts", [])
     if len(constraints) > MAX_CONFLICTS:
@@ -174,12 +175,7 @@ def repair_selection_controls(
     result["reserved_candidate_names"] = [row["name"] for row in constraints]
     result["selection_conflicts"] = copy.deepcopy(constraints)
     result["selection_repair_rule"] = (
-        "Every reserved_candidate_name belongs to an existing canonical workflow. Do not reuse any reserved "
-        "name for different task/trigger/inputs/outputs/boundary, including earlier-attempt conflicts. "
-        "If it is the same complete workflow and its full identity is in known_candidates, explicitly use "
-        "{derived_from:[assigned method IDs],reuse_candidate_id:exact candidate_id,reason:reason}. "
-        "Otherwise give the distinct workflow its own name. Never silently merge business fields, invent "
-        "new method IDs, or drop an assigned method. Metadata is not original Evidence."
+        RESERVED_NAME_RULE
     )
     optional = result.get("known_candidates", [])
     result["known_candidates"] = []

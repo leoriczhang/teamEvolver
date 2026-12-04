@@ -35,6 +35,18 @@ Skill 进化支持管理员手动触发或 Worker 定时自动触发：Worker �
 Session。必须提供非空 ID 列表，仍要求已有强制分析和内容哈希一致。只为本次候选固定指定
 Evidence 和同源 Case，不恢复已归档的旧候选、Evidence 或自动数据集；新候选使用当前有效
 文件包，规划期间的版本、重置边界和候选 revision 并发保护仍生效。
+显式重跑可加 `target_skill`，只运行所选会话中实际使用的该 Skill 分支，
+不把这些会话标为已被整轮进化消费。
+
+### POST /api/skill-evolution/experience
+
+租户管理员指定 1–10 个可读的 Session 归档 ID、已发布的目标 `target_skill` 和可选的 `connection_id`。接口返回 `202`，并创建 `skill.experience` 任务，固定归档内容引用、哈希和配置。任务提炼可复用的交互、模型做法和结果检查，保留 Markdown 草稿及来源轮次，不运行正式进化规划，也不自动发布。
+
+如果目标 Skill 存在待审候选或缺少按需经验入口，草稿仍可查看。用 `{"draft_job_id":"experience:..."}` 重试把已有草稿送入审核，无需再调用模型。
+
+### GET /api/skill-evolution/experience
+
+租户管理员查看最近 20 条经验提炼任务及其状态。用下方结果接口读取 Markdown 和来源轮次。
 
 ### GET /api/skill-evolution/jobs/{job_id}/result
 
@@ -91,11 +103,9 @@ Candidate 详情：Skill 名称、基线版本、revision、bundle、变更说�
 
 只评估不发布：创建 `skill.validate` 任务，运行静态检查与候选验证，写入 verdict（`accept`、`reject`、`inconclusive`）后 Candidate 回到 `open`。
 
-请求可为空，或传 `{"validation_method":"auto"}`。方式为 `auto`（默认，由 Worker 的 LLM 根据
-具体差异与当前 Evidence 选择）、`experience_review`、`candidate_execution`、`full_ab`。
-审阅不足以证明执行行为时不通过。经验审阅返回 Evidence 引用与范围，不要求 Runtime 通过。
-候选执行选择一个相关 Case，仅运行 Candidate；分阶段与完整交付明确区分。
-`full_ab` 保留隔离双分支与效率比较规则。所有模型与执行工作仍在 Worker 中运行，受理返回 202。
+请求可为空，或传 `{"validation_method":"auto"}`。Worker 按文件差异路由：
+只改 `References/Experience/` 中的 Markdown 时运行轻量检查，否则运行完整隔离 A/B。
+历史经验审阅和仅执行 Candidate 的历史结论只供查阅。受理返回 202。
 
 `evaluation.replay` 保存 `validation_method`、`validation_scope`、`basic_validation`、
 `candidate_completed`、`ab_completed`、`ab_verdict` 和 `assessment`。
@@ -109,18 +119,17 @@ Candidate 详情：Skill 名称、基线版本、revision、bundle、变更说�
 
 | mode | 行为 |
 | --- | --- |
-| `auto` | 静态检查与所选验证方式的门禁通过且 verdict 为 `accept` 时发布；`reject` 时拒绝；`inconclusive` 时回到 `open` |
-| `force` | 管理员直接采纳并发布当前候选，不重新调用评估模型、不创建候选执行或 A/B Session，也不要求执行门禁通过。仍检查权限、候选 revision、静态内容及基线版本，并等待云端发布回读。原验证结论保持不变；越过未通过或未运行的验证时记录 `validation_overridden=true`，其中经验审阅同时记录 `review_overridden=true`。界面显示发布进度，不显示回放用例进度 |
+| `auto` | 正式变更须完整 A/B 通过；经验变更须先完成同一 revision 的轻量检查，再由管理员审核发布 |
 
 验证固定当前 Evidence、候选文件树、Replay Adapter revision 与 `replay` 模块配置。执行配置
-缺失不阻止受理经验审阅，只有执行方式才消费 MA 资源门禁。发布默认沿用已评估的验证方式，
+或用例缺失时无法通过 A/B 门禁。
 相同候选与执行指纹的完成记录直接复用。只有 `open` 状态的 Candidate 可以提交。
 
-强制采纳经验审阅时复用当前候选 revision 的已保存审阅，不重复调用模型。发布为独立后台操作，只有版本实际写入并回读后才显示发布成功；受门禁阻止时保留详情并显示原因。
+发布为独立后台操作。受门禁阻止时保留详情并显示原因。
 
 ### POST /api/skill-candidates/{candidate_id}/reject
 
-人工拒绝，立即变为 `rejected`。关联的成功经验 Pattern 会记录该结果。
+人工拒绝，立即变为 `rejected`。
 
 ## Prompt 与进化设置
 
@@ -169,7 +178,7 @@ Prompt 覆盖与阶段模型设置保存在租户 `skills` 模块配置的 `prom
 `assessment_timeout_seconds` 按租户保存，随验证命令的配置 revision 固定；修改仅影响新受理任务。
 预算包含模型排队、HTTP 请求和重试。每次 HTTP 请求使用扣除排队与先前尝试后的剩余预算，并预留最多 5 秒清理时间。
 同步 HTTP 线程不能被协程取消强制终止，超时后仍占用并发槽直到请求实际结束；不会提前释放槽位。
-此参数只控制策略选择与经验审阅，不改变 Candidate Execution 或 True Replay 的执行时限。
+此参数只控制回放策略选择，不改变 Candidate Execution 或 True Replay 的执行时限。
 审阅输入中的相同原始契约仅保留一份，Evidence 通过 `source_contract_ref` 引用 `source_contracts`；
 各 Evidence 的 ID、摘要、不同契约和素材可见性仍分别保留。
 

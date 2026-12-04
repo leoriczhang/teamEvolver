@@ -4,7 +4,7 @@
 
 ### teamEvolver 和 OpenViking 是什么关系？
 
-PostgreSQL 是 teamEvolver 可变状态的唯一权威存储：Session、Skill 版本、Candidate、任务与配置都在其中。OpenViking 存放 Agent 可读的 Memory 与 Resource，并提供 Compile；团队 Memory 聚合、知识库挖掘与成功经验同步依赖 OpenViking。未配置 OpenViking 时，Session 接入、Skill 进化、True Replay 与发布仍可运行。
+PostgreSQL 是 Session、本地 Skill 版本、Candidate、任务与配置的权威存储。OpenViking 存放 Agent 可读的 Memory 与 Resource，并为团队 Memory 聚合、知识库挖掘提供 Compile。Skill 经验随 Bundle 一起管理。
 
 ### teamEvolver 是 Agent Runtime 吗？
 
@@ -30,7 +30,7 @@ PostgreSQL 是 teamEvolver 可变状态的唯一权威存储：Session、Skill �
 
 ### 进化和 Memory 聚合会定时运行吗？
 
-默认不会。Skill 进化和团队 Memory 维护都可在控制台选择手动或定时自动触发；手动运行入口始终保留。Worker 还负责定时数据源拉取与成功经验同步。
+默认不会。Skill 进化和团队 Memory 维护都可在控制台选择手动或定时自动触发；手动运行入口始终保留。Worker 还负责定时拉取数据源。
 
 ### 可以连接另一台机器上的自建 OpenViking 吗？
 

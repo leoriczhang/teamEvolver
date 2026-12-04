@@ -1,6 +1,10 @@
 # ruff: noqa: F401
 from __future__ import annotations
 
+from teamEvolver.prompts.mining.review import (
+    EXACT_SOURCE_REVIEW_RULE,
+)
+
 from .deferred_evidence_review_helpers import (
     _CURLY_QUOTES,
     _STANDALONE_BULLETS,
@@ -72,11 +76,7 @@ class DeferredEvidenceReviewMixin:
             rules += QUOTE_ALIAS_INSTRUCTIONS
         if state.get("source_unit_protocol") == "te-exact-source-units.v1":
             rules += (
-                "\nThis review uses te-exact-source-review.v1. Quotes partition only the assigned complete "
-                "original rows and their selected context; shared transport chunks do not authorize adjacent "
-                "rows. method_input_ids identify operative quotes; context_input_ids retain scope and "
-                "constraints. A positive candidate needs operative support and cannot acquire another "
-                "customer, amount or task from context. Keep unresolved source contradictions explicit.\n"
+                EXACT_SOURCE_REVIEW_RULE
             )
         body = render_single_stage_compiler(base, quote_units.QUOTE_STAGE, rules)
         from .ov_staged_orchestration import _package

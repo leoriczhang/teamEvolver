@@ -22,6 +22,7 @@ Details：[07-health-status.md](../api/07-health-status.md)
 
 | Method | Path |
 | --- | --- |
+| POST | `/api/jobs/session-analysis/resume` |
 | GET | `/api/jobs/{job_id}` |
 | POST | `/api/jobs/{job_id}/cancel` |
 | POST | `/api/jobs/{job_id}/retry` |
@@ -244,6 +245,7 @@ Details：[05-replay-branch.md](../api/05-replay-branch.md)
 | GET | `/api/replay-adapter/code` |
 | PUT | `/api/replay-adapter/code` |
 | POST | `/api/replay-adapter/code/test` |
+| GET | `/api/replay-artifacts/{content_hash}` |
 | GET | `/api/replay/settings` |
 | PUT | `/api/replay/settings` |
 | POST | `/api/replays/{domain}` |
@@ -348,4 +350,4 @@ Details：[17-skill-mining.md](../api/17-skill-mining.md)
 | GET | `/api/mining/settings` |
 | POST | `/api/mining/settings` |
 
-Total: 252
+Total: 254

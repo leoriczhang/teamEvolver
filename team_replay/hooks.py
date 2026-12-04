@@ -24,7 +24,7 @@ class ReplayContext:
     treatment: ReplayTreatment
     materials: tuple[Mapping[str, Any], ...]
     context_snapshot: Mapping[str, Any]
-    timeout_seconds: int
+    timeout_seconds: int  # 0 disables the total execution deadline.
     source_session: Mapping[str, Any] = field(default_factory=dict)
     source_turn_num: int = 1
 
@@ -45,6 +45,8 @@ class ReplaySession(Protocol):
 
     Diagnostics preserve observed usage, snapshots and archive references. They
     do not establish completion or replace the comparable observation metrics.
+    set_execution_guard(callback) optionally installs a synchronous cancellation
+    and ownership check that long-running adapters invoke while send() waits.
     """
 
     def send(self, user_message: str) -> AgentObservation: ...

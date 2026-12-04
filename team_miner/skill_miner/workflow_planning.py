@@ -12,24 +12,12 @@ import tempfile
 import unicodedata
 from pathlib import Path
 
+from teamEvolver.prompts.mining.common import (
+    WORKFLOW_PLANNING_RULE as WORKFLOW_PLANNING_RULE,
+)
+
 WORKFLOW_PLANNING_PROTOCOL = "te-workflow-planning.v2"
 COMPACT_PLANNING_PROTOCOL = "te-compact-planning.v1"
-WORKFLOW_PLANNING_RULE = """Choose the smallest complete set of independently invokable workflow methods. Treat names,
-ages, life stages, scenario IDs, contact origins and example numbers as parameters or branches, not workflows. For
-coherent multi-document or role-play corpora, plan complete phases, not one candidate per scene, table row, customer,
-turn or substep. Extra detail or examples do not justify a split. Use no target candidate count; never force mergers
-to meet a quota. Every candidate needs a source-supported trigger, independently needed result and procedure reusable
-without its neighboring phase. Perform a pairwise audit for same-journey pairs,
-subset steps, duplicate results, handoffs and closings already covered by a phase. Merge when an existing complete
-workflow covers both within its declared scope; keep separate only when the pair differs in purpose, terminal result,
-independent invocation or mandatory applicability boundary. Do not create one candidate per source, heading or row.
-A narrower trigger inside a phase and an output that fills one of the phase's fields are not independent goals.
-Before retaining a nested method, identify a source-supported use outside the parent workflow and an independently
-needed result not already covered by that parent. Without that evidence, keep it as a branch of the complete method.
-Do not invent a parent, expand a narrow workflow, or merge only because topics or sources match. Preserve supported
-procedures, conditions, exceptions, conflicts and precise source ranges; never invent facts or omit support. For
-regulated role-play, mine the communication/training method, not eligibility or purchase decisions. Related metadata is
-not Evidence."""
 
 
 def canonical_selection_reuse(value, controls: dict):

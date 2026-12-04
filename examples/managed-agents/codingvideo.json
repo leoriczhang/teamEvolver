@@ -57,7 +57,7 @@
     "publish_mode": "manual",
     "bundle_text_extensions": [".py", ".sh", ".md", ".mjs", ".js", ".json"]
   },
-  "replay": {"timeout_seconds": 1800, "max_interactions": 20, "concurrency": 1},
+  "replay": {"timeout_seconds": 0, "max_interactions": 20, "concurrency": 1},
   "model": {"model": "doubao-seed-evolving", "base_url": "https://ark.cn-beijing.volces.com/api/v3"},
   "expected_resources": {"agents": 1, "custom_skills": 1}
 }

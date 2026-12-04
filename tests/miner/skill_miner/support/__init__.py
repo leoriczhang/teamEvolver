@@ -1,7 +1,5 @@
-"""Shared domain fixtures; test modules never import other test modules."""
+"""Support for SkillMiner compilers."""
 
-from pathlib import Path
+from teamEvolver.prompts.mining.assets import COMPILER_SKILLS_ROOT as COMPILER_ROOT
 
-import team_miner.skill_miner
-
-COMPILER_ROOT = Path(team_miner.skill_miner.__file__).parent
+__all__ = ["COMPILER_ROOT"]

@@ -7,7 +7,7 @@ import pytest
 
 from tests.miner.skill_miner.support import COMPILER_ROOT
 
-SCRIPT = COMPILER_ROOT / "compiler_skills/knowledge-point-v4/scripts/prepare_point.py"
+SCRIPT = COMPILER_ROOT / "knowledge-point-v4/scripts/prepare_point.py"
 SPEC = importlib.util.spec_from_file_location("knowledge_skill_preparation", SCRIPT)
 PREP = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(PREP)

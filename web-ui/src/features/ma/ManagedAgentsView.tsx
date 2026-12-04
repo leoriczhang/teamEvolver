@@ -15,39 +15,65 @@ import ReplayResources from "./ReplayResources";
 const labels: Record<string, string> = {
   ready: "运行正常", discovering: "发现中", importing: "导入中", syncing: "同步中", error: "需要处理", drift: "版本漂移",
 };
+type LoadSection = "连接列表" | "连接详情" | "成员与 Skill" | "发布历史";
+
 export default function ManagedAgentsView({ active, canManage = false }: { active: boolean; canManage?: boolean }) {
   const [connections, setConnections] = useState<MAConnection[]>([]);
   const [selected, setSelected] = useState("");
   const [detail, setDetail] = useState<MAConnection | null>(null);
-  const [resources, setResources] = useState<MAResource[]>([]);
-  const [releases, setReleases] = useState<MARelease[]>([]);
+  const [resources, setResources] = useState<MAResource[] | null>(null);
+  const [releases, setReleases] = useState<MARelease[] | null>(null);
   const [form, setForm] = useState<"create" | "edit" | null>(null);
   const [tab, setTab] = useState<"resources" | "sessions" | "releases">("resources");
   const [error, setError] = useState("");
+  const [loadErrors, setLoadErrors] = useState<Partial<Record<LoadSection, string>>>({});
   const [jobStatus, setJobStatus] = useState("");
   const [sessionIds, setSessionIds] = useState("");
   const [busy, setBusy] = useState(false);
   const lifetime = useRef<AbortController | null>(null);
+  const pendingRefreshes = useRef(new Set<string>());
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
   const refresh = useCallback(async () => {
-    try {
-      const list = await maConnections();
-      setConnections(list.connections);
-      if (!selected && list.connections.length) setSelected(list.connections[0].connection_id);
-      if (selected) {
-        const connection = await maConnection(selected);
-        const resource = await maResources(selected);
-        const history = await maReleases(selected);
-        if (selectedRef.current === selected) {
-          setDetail(connection); setResources(resource.resources); setReleases(history.releases);
+    const signal = lifetime.current?.signal;
+    const pending = pendingRefreshes.current;
+    if (signal?.aborted || pending.has(selected)) return;
+    pending.add(selected);
+    const isCurrent = () => !signal?.aborted && selectedRef.current === selected;
+    const load = async <T,>(request: Promise<T>, apply: (value: T) => void, label: LoadSection) => {
+      try {
+        const value = await request;
+        if (isCurrent()) {
+          apply(value);
+          setLoadErrors(current => current[label] ? { ...current, [label]: undefined } : current);
         }
+      } catch (e) {
+        if (isCurrent()) setLoadErrors(current => ({
+          ...current, [label]: `${label}加载失败${e instanceof Error ? `：${e.message}` : ""}`,
+        }));
       }
-    } catch (e) { setError(e instanceof Error ? e.message : "加载失败"); }
+    };
+    try {
+      const requests = [load(maConnections(), list => {
+        setConnections(list.connections);
+        if (!selected && list.connections.length) setSelected(list.connections[0].connection_id);
+      }, "连接列表")];
+      if (selected) {
+        requests.push(
+          load(maConnection(selected), setDetail, "连接详情"),
+          load(maResources(selected), result => setResources(result.resources), "成员与 Skill"),
+          load(maReleases(selected), result => setReleases(result.releases), "发布历史"),
+        );
+      }
+      await Promise.all(requests);
+    } finally {
+      pending.delete(selected);
+    }
   }, [selected]);
   useEffect(() => {
     if (!active) return;
     const controller = new AbortController();
+    pendingRefreshes.current = new Set();
     lifetime.current = controller;
     return () => controller.abort();
   }, [active]);
@@ -93,13 +119,22 @@ export default function ManagedAgentsView({ active, canManage = false }: { activ
           <Plus className="size-4" />新建连接</Button>}</div>
     </div>
     {error && <div role="alert" className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{error}</div>}
+    {Object.values(loadErrors).filter(Boolean).map(message =>
+      <p key={message} role="alert" className="text-sm text-destructive">{message}</p>)}
     {jobStatus && <p role="status" className="break-all rounded-lg border p-3 font-mono text-xs">{jobStatus}</p>}
     {!connections.length ? <Empty><PlugZap className="mx-auto mb-3 size-8" />尚未接入 MA。
       {canManage && <p className="mt-2">添加入口 Agent 后，系统自动发现成员并导入自定义 Skill。</p>}</Empty> :
       <div className="grid gap-5 lg:grid-cols-[260px_minmax(0,1fr)]">
         <nav aria-label="MA 连接列表" className="space-y-2">{connections.map(connection =>
           <button key={connection.connection_id} aria-current={selected === connection.connection_id ? "page" : undefined}
-            onClick={() => { setSelected(connection.connection_id); setDetail(null); }}
+            onClick={() => {
+              if (selected === connection.connection_id) return;
+              setSelected(connection.connection_id);
+              setDetail(null);
+              setResources(null);
+              setReleases(null);
+              setLoadErrors({});
+            }}
             className={`w-full rounded-lg border p-4 text-left transition-colors ${selected === connection.connection_id
               ? "border-accent bg-accent-soft" : "hover:bg-muted"}`}>
             <div className="font-semibold text-sm">{connection.config.display_name}</div>
@@ -108,6 +143,8 @@ export default function ManagedAgentsView({ active, canManage = false }: { activ
                 {!connection.enabled ? "已暂停" : labels[connection.status] || connection.status}</Pill>
               <span className="text-muted-foreground">{connection.detail.managed_skill_count ?? "—"} Skills</span>
             </div></button>)}</nav>
+        {selected && !detail && !loadErrors["连接详情"] &&
+          <p role="status" className="p-4 text-sm text-muted-foreground">正在加载连接详情…</p>}
         {detail && <div className="min-w-0 space-y-4">
           <div className="rounded-xl border bg-surface-subtle p-5">
             <div className="flex flex-wrap justify-between gap-3"><div>
@@ -150,8 +187,11 @@ export default function ManagedAgentsView({ active, canManage = false }: { activ
               <button key={value} role="tab" aria-selected={tab === value} onClick={() => setTab(value)}
                 className={`border-b-2 px-1 py-3 text-sm ${tab === value ? "border-accent font-semibold" : "border-transparent text-muted-foreground"}`}>
                 {["成员与 Skill", "会话采集", "发布历史"][index]}</button>)}</div>
-          {tab === "resources" && <ResourceBindings connectionId={selected} resources={resources} canManage={canManage} onSaved={refresh} />}
-          {tab === "releases" && <ReleaseHistory releases={releases} />}
+          {tab === "resources" && (resources
+            ? <ResourceBindings connectionId={selected} resources={resources} canManage={canManage} onSaved={refresh} />
+            : !loadErrors["成员与 Skill"] && <p className="text-sm text-muted-foreground">正在加载成员与 Skill…</p>)}
+          {tab === "releases" && (releases ? <ReleaseHistory releases={releases} />
+            : !loadErrors["发布历史"] && <p className="text-sm text-muted-foreground">正在加载发布历史…</p>)}
           {tab === "sessions" && <div className="overflow-auto"><table className="w-full text-left text-xs">
             <thead><tr className="border-b">{["主 Session", "业务发生时间", "拉取时间", "归属用户", "状态"].map(h =>
               <th key={h} className="p-3 font-medium">{h}</th>)}</tr></thead>

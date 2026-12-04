@@ -9,10 +9,14 @@ import zipfile
 
 from team_skills.library.bundle import bundle_tree_sha256
 from team_skills.transfer.packages import discover, make_zip, read_zip
+from teamEvolver.managed_agents import MAError
 
+from .environment_observation import business_sessions
 from .replay_resources import effective_replay_config, prepare_replay_resources
 from .repository import MARepository
 from .schemas import digest
+
+LEGACY_SKILL_ID_COLLISION = "Same-name cloud Skill IDs are ambiguous in this connection"
 
 
 async def agent_graph(client, entry_agent_id, version=None, *, overrides=None):
@@ -31,6 +35,8 @@ async def agent_graph(client, entry_agent_id, version=None, *, overrides=None):
             value.update(override)
         if str(value.get("id")) != ident or value.get("version") is None:
             raise ValueError("MA Agent snapshot missing ID or version")
+        if pinned is not None and str(value["version"]) != str(pinned):
+            raise ValueError("MA readback did not return the pinned Agent version")
         members = (value.get("multiagent") or {}).get("agents") or []
         if len(members) > 20 or len(value.get("skills") or []) > 50:
             raise ValueError("MA member or Skill limit exceeded")
@@ -46,6 +52,40 @@ async def agent_graph(client, entry_agent_id, version=None, *, overrides=None):
 
     await visit(entry_agent_id, version, overrides)
     return {"entry_agent_id": entry_agent_id, "agents": graph}
+
+
+async def session_agent_graph(client, session):
+    """Resolve the pinned graph and fail closed on missing binding overrides."""
+    ref = session.get("agent") or {}
+    if not isinstance(ref, dict) or not ref.get("id") or ref.get("version") is None:
+        raise ValueError("Session Agent version is unavailable")
+    overrides = {k: v for k, v in ref.items() if k not in
+                 {"id", "type", "version", "overridden_fields", "base_agent", "scene", "created_at", "updated_at"}}
+    binding_fields = {str(field).split(".")[0] for field in ref.get("overridden_fields") or ()}
+    if (binding_fields & {"skills", "multiagent"}) - overrides.keys():
+        raise ValueError("Session overrides are unavailable")
+    return await agent_graph(client, ref["id"], ref["version"], overrides=overrides)
+
+
+def cloud_references(graph):
+    refs = {}
+    for ident, agent in graph["agents"].items():
+        for ref in agent.get("skills") or []:
+            if ref.get("type") == "custom":
+                value = refs.setdefault(ref["skill_id"], {"agents": [], "bound_versions": {}})
+                value["agents"].append(ident)
+                value["bound_versions"][ident] = str(ref["version"])
+    return refs
+
+
+async def latest_skill_observation(client, entry_agent_id, excluded):
+    async for session, created in business_sessions(client, entry_agent_id, excluded):
+        graph = await session_agent_graph(client, session)
+        return cloud_references(graph), {
+            "session_id": session["id"], "created_at": created.isoformat(),
+            "agent_id": entry_agent_id, "agent_version": str(session["agent"]["version"]),
+        }
+    return {}, None
 
 
 def graph_postorder(graph):
@@ -197,49 +237,17 @@ async def discover_cloud(task, services, client, connection, operation):
     """Observe the current cloud graph; never import or publish a TE copy."""
     repo, config = MARepository(services.tx), connection["config"]
     graph = await agent_graph(client, config["entry_agent_id"])
-    environment = await client.request("GET", f"environments/{config['environment_id']}")
-    replay_environment, resources = await prepare_replay_resources(task, services, client, connection, environment)
     async with services.tx.tenant_tx(task.tenant_id) as conn:
         previous = {r["logical_name"]: r["record"]
                     for r in await repo.all_resources(conn, task.subject_id, kind="skill")}
-    refs = {}
-    for ident, agent in graph["agents"].items():
-        for ref in agent.get("skills") or []:
-            if ref.get("type") == "custom":
-                value = refs.setdefault(ref["skill_id"], {"agents": [], "bound_versions": {}})
-                value["agents"].append(ident)
-                value["bound_versions"][ident] = str(ref["version"])
-    # Retain Skills created from TE and Skills detached in the cloud. Discovery
-    # observes their native heads even when the live graph has no references.
-    for old in previous.values():
-        if old.get("id"):
-            refs.setdefault(old["id"], {"agents": [], "bound_versions": {}})
-    skills = {}
-    provider = services.extras["cloud_skill_provider"]
-    for ident, ref in refs.items():
-        from teamEvolver.managed_agents import MAError
-        try:
-            remote = await client.request("GET", f"skills/{ident}")
-        except MAError as exc:
-            if exc.status != 404 or ref["agents"]:
-                raise
-            old = next((v for v in previous.values() if v.get("id") == ident), {})
-            skills[old["name"]] = {**old, **ref, "deleted": True, "status": "deleted"}
-            continue
-        name, latest = remote["name"], int(remote["latest_version"])
-        if name in skills and skills[name]["id"] != ident:
-            raise ValueError("Same-name cloud Skill IDs are ambiguous in this connection")
-        meta, _ = await provider.fetch_version(task.tenant_id, connection, client, ident, name, latest)
-        old = previous.get(name, {})
-        versions = set(ref["bound_versions"].values())
-        bound = next(iter(versions)) if len(versions) == 1 else None
-        skills[name] = {
-            **ref, "id": ident, "name": name, "version": bound, "source_version": bound,
-            "bound_version": bound, "latest_version": str(latest), "tree_sha256": meta["tree_sha256"],
-            "skill_backend": "managed-agents", "status": "managed", "deleted": False,
-            "evolution_reset_at": old.get("evolution_reset_at"),
-            **({"desired_agents": old["desired_agents"]} if "desired_agents" in old else {}),
-        }
+        excluded = await repo.replay_session_ids(conn, task.subject_id)
+    session_refs, observation = await latest_skill_observation(client, config["entry_agent_id"], excluded)
+    skills = await discover_cloud_skills(
+        services.extras["cloud_skill_provider"], task.tenant_id, connection, client,
+        cloud_references(graph), session_refs, previous,
+    )
+    environment = await client.request("GET", f"environments/{config['environment_id']}")
+    replay_environment, resources = await prepare_replay_resources(task, services, client, connection, environment)
     checkpoint = {"graph": graph, "environment": environment,
                   "replay_environment": replay_environment, "replay_resources": resources, "skills": skills}
     skill_count = sum(not item.get("deleted", False) for item in skills.values())
@@ -262,7 +270,7 @@ async def discover_cloud(task, services, client, connection, operation):
         for name, item in skills.items():
             old = previous.get(name, {})
             if (old.get("skill_backend") != "managed-agents"
-                    or old.get("latest_version") != item.get("latest_version")
+                    or old.get("id") != item.get("id")
                     or old.get("deleted", False) != item.get("deleted", False)):
                 item["evolution_reset_at"] = (await conn.fetchval("SELECT clock_timestamp()")).isoformat()
                 if changed:
@@ -270,9 +278,9 @@ async def discover_cloud(task, services, client, connection, operation):
             await repo.bind(conn, tenant_id=task.tenant_id, connection_id=task.subject_id,
                             kind="skill", name=name, record=item)
         for ident, agent in graph["agents"].items():
-            await repo.bind(conn, tenant_id=task.tenant_id, connection_id=task.subject_id, kind="agent",
-                            name=ident, record={"id": ident, "version": str(agent["version"]), "snapshot": agent,
-                                                "name": agent.get("name", ident)})
+            await repo.bind(conn, tenant_id=task.tenant_id, connection_id=task.subject_id,
+                            kind="agent", name=ident, record={"id": ident, "version": str(agent["version"]),
+                                                            "snapshot": agent, "name": agent.get("name", ident)})
         await repo.save_release(conn, tenant_id=task.tenant_id, connection_id=task.subject_id,
                                 release_id=release_id, manifest_hash=manifest_hash, record=record, status="applied")
         live = await repo.connection(conn, task.subject_id)
@@ -280,6 +288,7 @@ async def discover_cloud(task, services, client, connection, operation):
             **live["detail"],
             "agent_count": len(graph["agents"]), "managed_skill_count": skill_count,
             "skill_backend": "managed-agents",
+            "skill_binding_observation": observation,
             "replay_resources": resources,
             "replay_capability": replay_capability(
                 effective_replay_config(config, resources), graph, replay_environment),
@@ -289,6 +298,54 @@ async def discover_cloud(task, services, client, connection, operation):
                   "release_id": release_id, "skill_backend": "managed-agents"}
         await repo.checkpoint(conn, task.task_id, checkpoint, result)
     return result
+
+
+async def discover_cloud_skills(provider, tenant_id, connection, client, refs, session_refs, previous):
+    """Use the latest Session to resolve IDs; only the live graph supplies targets."""
+    refs = dict(refs)
+    for ident in session_refs:
+        refs.setdefault(ident, {"agents": [], "bound_versions": {}})
+    for old in previous.values():
+        if old.get("id"):
+            refs.setdefault(old["id"], {"agents": [], "bound_versions": {}})
+    skills = {}
+    previous_by_id = {item["id"]: item for item in previous.values() if item.get("id")}
+    precedence = {ident: 2 if ident in session_refs else 1 if ref["agents"] else 0
+                  for ident, ref in refs.items()}
+    for ident, ref in sorted(refs.items(), key=lambda pair: -precedence[pair[0]]):
+        old_id = previous_by_id.get(ident, {})
+        selected = skills.get(old_id.get("name"))
+        if precedence[ident] == 0 and selected and precedence[selected["id"]] > 0:
+            continue
+        try:
+            remote = await client.request("GET", f"skills/{ident}")
+        except MAError as exc:
+            if exc.status != 404 or precedence[ident] > 0:
+                raise
+            if old_id["name"] not in skills:
+                skills[old_id["name"]] = {**old_id, **ref, "deleted": True, "status": "deleted"}
+            continue
+        name, latest = remote["name"], int(remote["latest_version"])
+        if name in skills and skills[name]["id"] != ident:
+            if precedence[skills[name]["id"]] > precedence[ident]:
+                continue
+            raise ValueError("Multiple cloud Skill IDs share a name without a unique Session or live binding")
+        meta, _ = await provider.fetch_version(tenant_id, connection, client, ident, name, latest)
+        old = previous.get(name, {})
+        versions = set(ref["bound_versions"].values())
+        bound = next(iter(versions)) if len(versions) == 1 else None
+        skills[name] = {
+            **ref, "id": ident, "name": name, "version": bound, "source_version": bound,
+            "bound_version": bound, "latest_version": str(latest), "tree_sha256": meta["tree_sha256"],
+            "skill_backend": "managed-agents", "status": "managed", "deleted": False,
+            **({"session_bound_versions": session_refs[ident]["bound_versions"]}
+               if ident in session_refs else {}),
+            "evolution_reset_at": old.get("evolution_reset_at"),
+            **({"desired_agents": old["desired_agents"]} if "desired_agents" in old
+               and (not old.get("id") or old["id"] == ident)
+               and (ref["agents"] or ident not in session_refs) else {}),
+        }
+    return skills
 
 
 def mcp_requires_isolation(agent, readonly=None):

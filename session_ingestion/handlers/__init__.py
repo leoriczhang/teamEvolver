@@ -24,6 +24,7 @@ from ..schemas import (
     IngestionTaskPayload,
     session_payload_hash,
 )
+from ..stages import archived_session_id
 
 logger = logging.getLogger(__name__)
 
@@ -366,7 +367,7 @@ async def handle_archive(task: ClaimedTask, services) -> HandlerResult:
 
     decision = str(archived.get("decision") or "")
     archived_session = archived.get("session") or session
-    formal_session_id = f"session_{payload.ingestion_id}"
+    formal_session_id = archived_session_id(archived_session, payload.ingestion_id)
     runtime = archived_session.get("runtime") if isinstance(archived_session.get("runtime"), dict) else {}
     runtime_context = (
         archived_session.get("runtime_context")
@@ -398,13 +399,6 @@ async def handle_archive(task: ClaimedTask, services) -> HandlerResult:
     content_ref, content_hash = await asyncio.to_thread(
         deps.payloads.put_session, payload.ingestion_id, archived_session, stage="archive",
     )
-    if (
-        runtime.get("type") == "managed-agents"
-        and managed_parent and managed_connection
-        and managed_formal_id.startswith("session_ma_")
-        and len(managed_formal_id) <= 200
-    ):
-        formal_session_id = managed_formal_id
     final_status = "skipped" if decision == "skipped" else "archived"
     async with services.tx.tenant_tx(task.tenant_id) as conn:
         if runtime.get("type") == "managed-agents":

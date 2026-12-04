@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 
 from team_skills.library.bundle import bundle_tree_sha256, decode_bundle_payload
+from team_skills.library.repository import require_validated_update
 
 from .discovery import agent_graph, graph_postorder, skill_archive
 from .effects import Effects
@@ -110,6 +111,9 @@ async def write_skill(task, services, client, connection, operation):
             )
         else:
             bundle = decode_bundle_payload(request["bundle"])
+        if ident and base:
+            _, baseline = await provider.fetch_version(task.tenant_id, connection, client, ident, name, base)
+            require_validated_update(baseline, bundle, request.get("source"), request["metadata"])
         from team_skills.transfer.packages import package
         archive = skill_archive(package(name, bundle))
         tree = bundle_tree_sha256(bundle)

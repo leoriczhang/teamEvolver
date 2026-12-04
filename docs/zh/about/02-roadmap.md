@@ -8,7 +8,7 @@
 - True Replay：Baseline 与 Candidate 独立工作区对比，Checklist 门禁与效率比较
 - Skill 版本：追加式版本链、幂等变更、回滚与 tombstone，Agent 通过 pull 获取
 - 团队 Memory：跨用户聚合、DreamCycle 维护、变更记录与 Memory Replay
-- 成功经验：经验库、Pattern 编译与 OpenViking 投影
+- Skill 使用经验：随 Bundle 版本管理，在 `References/Experience/` 中按需查阅
 - 知识库挖掘：文档上传转换、OpenViking Compile 与 Wiki 图谱
 - 控制台：实验工作台、Prompt Studio、个人与团队资产、平台资产、租户与成员管理
 - 运行时：API 与 Worker 角色分离，PostgreSQL 任务队列、租约与围栏，支持多副本

@@ -10,6 +10,11 @@ from pathlib import Path
 import httpx
 from starlette.exceptions import HTTPException
 
+from teamEvolver.prompts.mining.artifacts import (
+    ARTIFACT_PACKET_EVIDENCE_RULE,
+    ARTIFACT_REVISION_CONTEXT_RULE,
+)
+
 from . import bounded_compile_plan as planning
 from .compile_strategy import MAX_FILE_MAP_PACKETS
 from .output_language import output_language_instruction, validate_artifact_headings
@@ -247,8 +252,7 @@ class OvArtifactBatchMixin:
                 "skill_name": name,
                 "input_ids": context["input_ids"],
                 "allowed_source_refs": context["source_refs"],
-                "source_scope_rule": "Only this packet's original Evidence supports this independent file. "
-                "Absence in this bounded fragment is not a whole-method Evidence gap.",
+                "source_scope_rule": ARTIFACT_PACKET_EVIDENCE_RULE,
             }
             if ledger.get("error"):
                 controls["repair_error"] = ledger["error"][:1000]
@@ -257,9 +261,7 @@ class OvArtifactBatchMixin:
             if integrated and phase == "skill_section":
                 controls["previous_body"] = await asyncio.to_thread(previous_body, root, name, ledger["section_count"])
                 controls["source_scope_rule"] = (
-                    "Current raw Evidence supports additions/corrections. The complete previous working copy is "
-                    "generated context from this candidate and round, not new Evidence. Preserve its supported "
-                    "rules and citations while integrating the current batch; never concatenate duplicate workflows."
+                    ARTIFACT_REVISION_CONTEXT_RULE
                 )
                 if insert_enabled and controls["previous_body"]["content"]:
                     from .skill_body_insert import PROTOCOL

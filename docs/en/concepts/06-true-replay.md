@@ -14,6 +14,8 @@ Each branch is run by `team_replay/execution.py:run_branch`:
 
 Customer adapters never see the Checklist, judge state or undisclosed requirements. Feedback only states the current goal and gaps, with no item IDs, scores or A/B internal wording. When the judge is unavailable the run fails closed.
 
+Long tool traces are split into chunks of at most 60,000 characters for model-based quotation extraction. Every quotation is checked against its source chunk and carries a source hash and position. All chunks must be processed before final assessment, and the complete original trace remains archived. Quotations are not a complete trace, so absence of a quotation proves nothing. The final judge still reads artifact metadata and bounded visual inputs directly. A failed chunk, unverifiable quotation, or final text exceeding the budget makes assessment unavailable; evidence is never silently dropped to declare completion.
+
 ## Verdict
 
 `team_replay/policy.py:progressive_replay_decision` looks at the Checklist first, then efficiency:
@@ -65,7 +67,7 @@ Candidate Review's Dataset evidence section displays each Dataset's verdict, thr
 | Field | Default | Description |
 | --- | --- | --- |
 | `concurrency` | 2 | Concurrent Replay slots per tenant, controlled by `resource_leases` |
-| `timeout_seconds` | 600 | Per-branch timeout |
+| `timeout_seconds` | 0 | Total branch deadline; 0 disables it, positive values must be at least 30 seconds |
 | `max_interactions` | 20 | Execution guard per branch; stop on completion, remain inconclusive if incomplete at the limit |
 | `llm_model_id` | Empty | Model for the judge and user simulator; empty uses the tenant model configuration |
 

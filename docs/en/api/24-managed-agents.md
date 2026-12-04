@@ -72,6 +72,6 @@ Supports `ETag`, `If-None-Match` / 304 and `Cache-Control: private, no-cache`. O
 
 ## Replay Configuration
 
-`GET /api/replay/settings` returns `revision` and `config`. `PUT /api/replay/settings` accepts `{expected_revision, config}` with `concurrency` 1–2, `timeout_seconds` 30–1800 and `max_interactions` 1–20. Tenant administrator permission is required. Entry point: `team_replay/api/settings.py:create_router`.
+`GET /api/replay/settings` returns `revision` and `config`. `PUT /api/replay/settings` accepts `{expected_revision, config}` with `concurrency` 1–2, `timeout_seconds` 0 (default, no total deadline) or an integer of at least 30 seconds, and `max_interactions` 1–20. Tenant administrator permission is required. MA checks cancellation and ownership throughout execution. Transport and individual operations retain separate timeouts and reconnect handling; elapsed task time alone does not imply failure. Existing positive tenant limits require an explicit update; accepted tasks retain frozen configuration. Entry point: `team_replay/api/settings.py:create_router`.
 
 `GET /api/skill-evolution/settings` and PUT `evolve` support `bundle_text_extensions` to explicitly allow `.mjs/.js/.json` and other text files; static checks remain required. See [MA Integration](../agent-integrations/07-managed-agents.md) for workflows and examples.

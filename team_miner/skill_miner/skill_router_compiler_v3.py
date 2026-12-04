@@ -1,8 +1,9 @@
 """Load the independent router compiler; semantic extraction stays inside its Skill."""
-from pathlib import Path
+
+from teamEvolver.prompts.mining.assets import COMPILER_SKILLS_ROOT
 
 from .compiler_assets import load_compiler_assets
 
 PROTOCOL = "te-existing-skill-router.v3"
-_ROOT = Path(__file__).with_name("compiler_skills") / "skill-router-v3"
+_ROOT = COMPILER_SKILLS_ROOT / "skill-router-v3"
 AUXILIARY_FILES, SKILL_BODY = load_compiler_assets(_ROOT, ("scripts/assemble_router.py",))

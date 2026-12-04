@@ -18,6 +18,10 @@ from pathlib import Path
 import httpx
 from starlette.exceptions import HTTPException
 
+from teamEvolver.prompts.mining.workflow import (
+    WORKFLOW_BATCH_TRANSPORT_RULE,
+)
+
 from .compile_strategy import MAX_FILE_MAP_PACKETS
 from .direct_workflow_planning import FrozenPlanningIntegrityError
 from .output_language import output_language_instruction
@@ -49,9 +53,7 @@ def _path(root: Path, relative: str) -> Path:
 
 def _instruction(policy: dict) -> str:
     return (
-        "Map each input file independently as the workflow stage declared by its packet. "
-        "Read its complete assigned controls, emit exactly packet.output_path and finalize those files. "
-        "Never combine sibling packets, invent resource paths or generate another stage. "
+        WORKFLOW_BATCH_TRANSPORT_RULE
         + output_language_instruction(policy)
     )
 

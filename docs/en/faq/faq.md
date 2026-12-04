@@ -4,7 +4,7 @@
 
 ### How does teamEvolver relate to OpenViking?
 
-PostgreSQL is the only authoritative store of teamEvolver's mutable state: Sessions, Skill versions, Candidates, tasks and configuration all live there. OpenViking stores Memory and Resources readable by Agents and provides Compile; Team Memory aggregation, knowledge base mining and successful experience sync depend on it. Without OpenViking, Session ingest, Skill evolution, True Replay and publishing still work.
+PostgreSQL is the authoritative store for Sessions, local Skill versions, Candidates, tasks and configuration. OpenViking stores Memory and Resources readable by Agents and provides Compile for Team Memory aggregation and knowledge base mining. Skill experience notes live in their Skill bundles.
 
 ### Is teamEvolver an Agent Runtime?
 
@@ -30,7 +30,7 @@ Any service compatible with the OpenAI Chat Completions API. The default Base UR
 
 ### Do evolution and Memory aggregation run on a schedule?
 
-Not by default. Skill evolution and Team Memory maintenance can each be configured in the console for manual or periodic automatic triggering; manual run actions always remain available. The Worker also runs scheduled data source pulls and successful experience sync.
+Not by default. Skill evolution and Team Memory maintenance can each be configured in the console for manual or periodic automatic triggering; manual run actions always remain available. The Worker also runs scheduled data source pulls.
 
 ### Can I connect to a self-hosted OpenViking on another machine?
 

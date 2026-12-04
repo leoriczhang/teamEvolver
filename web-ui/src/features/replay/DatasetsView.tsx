@@ -359,7 +359,7 @@ function CaseDialog({ datasetCase, revision, path, readOnly, onClose, onSaved }:
 }
 function RunDialog({ path, count, onClose, onStarted }: { path: string; count: number; onClose: () => void; onStarted: (run: DatasetRun) => void }) {
   const [concurrency, setConcurrency] = useState(2);
-  const [timeout, setTimeoutValue] = useState(600);
+  const [timeout, setTimeoutValue] = useState(0);
   const [interactions, setInteractions] = useState(20);
   const [busy, setBusy] = useState(false);
   async function start() {
@@ -369,11 +369,11 @@ function RunDialog({ path, count, onClose, onStarted }: { path: string; count: n
     finally { setBusy(false); }
   }
   return <Dialog open onOpenChange={open => !open && !busy && onClose()}><DialogContent><DialogTitle>批量重回放 · {count} 条</DialogTitle>
-    <DialogDescription>双方分别持续执行到全部完成条件满足，再比较效率。达到轮数或时间上限仍未完成时，结果为未定。运行过程会调用 Agent 和模型。</DialogDescription>
+    <DialogDescription>双方分别持续执行到全部完成条件满足，再比较效率。默认不设总时限，可在运行中取消。达到轮数或自定义时间上限仍未完成时，结果为未定。运行过程会调用 Agent 和模型。</DialogDescription>
     <label className="space-y-2">并发数<Input type="number" aria-label="并发数" min={1} max={2} value={concurrency} onChange={e => setConcurrency(Number(e.target.value))} /></label>
-    <label className="space-y-2">单条超时（秒）<Input type="number" aria-label="单条超时" min={30} max={1800} value={timeout} onChange={e => setTimeoutValue(Number(e.target.value))} /></label>
+    <label className="space-y-2">分支总时限（秒，0 为不限）<Input type="number" aria-label="分支总时限" min={0} step={30} value={timeout} onChange={e => setTimeoutValue(Number(e.target.value))} /></label>
     <label className="space-y-2">最多交互轮数<Input type="number" aria-label="最多交互轮数" min={1} max={20} value={interactions} onChange={e => setInteractions(Number(e.target.value))} /></label>
-    <div className="flex justify-end gap-2"><Button variant="outline" disabled={busy} onClick={onClose}>取消</Button><Button disabled={busy || !Number.isInteger(concurrency) || concurrency < 1 || concurrency > 2 || !Number.isInteger(timeout) || timeout < 30 || timeout > 1800 || !Number.isInteger(interactions) || interactions < 1 || interactions > 20} onClick={start}>{busy ? "提交中…" : "开始重回放"}</Button></div>
+    <div className="flex justify-end gap-2"><Button variant="outline" disabled={busy} onClick={onClose}>取消</Button><Button disabled={busy || !Number.isInteger(concurrency) || concurrency < 1 || concurrency > 2 || !Number.isInteger(timeout) || timeout < 0 || (timeout > 0 && timeout < 30) || !Number.isInteger(interactions) || interactions < 1 || interactions > 20} onClick={start}>{busy ? "提交中…" : "开始重回放"}</Button></div>
   </DialogContent></Dialog>;
 }
 function ResultDialog({ result, onClose }: { result: Record<string, any>; onClose: () => void }) {

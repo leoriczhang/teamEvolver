@@ -98,16 +98,15 @@ Evidence → skill.evolve → Skill Candidate (open)
                               │ evaluate / validate
                               ▼
                        validating: static checks + Candidate Validation
-                              ├─ accept (auto) or force → published → new version
+                              ├─ replay passes (auto) → published → new version
                               ├─ reject → rejected
                               └─ inconclusive → back to open, awaiting manual handling
 Administrator edits via /api/skills ──────────────► new version
 ```
 
-The Worker chooses experience review or Candidate execution from the actual differences and current
-Evidence. Supported tool routing, applicability and missing-dependency instructions can pass an
-evidence-cited review without claiming Runtime execution. Behavioral changes run one relevant
-Candidate Case with known requirements upfront and at most two interactions. Stage validation states
+Every Candidate requires real replay. The Worker chooses between Candidate execution and full A/B
+based on the actual changes and current Evidence. Candidate execution runs one relevant Case with
+known requirements upfront and at most two interactions. Stage validation states
 its scope; complete delivery requires every requirement. One completed Candidate Case passes basic
 validation, while A/B efficiency remains independent. Explicit full A/B uses both branches and the
 original Runtime matrix.
@@ -143,7 +142,7 @@ MA Skill publication runs as `ma.skill`: upload a native cloud version, update s
 |------|-------|--------|
 | Nature | Executable task method (steps, procedure) | Retrievable facts and background |
 | Prescribes execution | Yes | No |
-| Validation | Experience review, Candidate execution or True Replay | Memory Replay; aggregated content is constrained by the aggregation Skill |
+| Validation | Candidate execution or full A/B replay | Memory Replay; aggregated content is constrained by the aggregation Skill |
 | Writes | Candidate Review, administrator edits, publish requests | Agents write only personal Memory; team Memory is written by aggregation and DreamCycle |
 | Typical example | "How to do Code Review" | "The team uses pnpm" |
 

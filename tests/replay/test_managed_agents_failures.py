@@ -1,18 +1,24 @@
 import asyncio
 import json
 import time
+from types import SimpleNamespace
 
 import httpx
 import pytest
 
 from team_ma.discovery import replay_capability
+from team_replay import execution
+from team_replay.adapters import managed_agents
+from team_replay.adapters.guard import GuardedSession
 from team_replay.adapters.managed_agents import ManagedAgentsFactory
+from team_replay.config import DEFAULT_REPLAY_CONFIG
 from team_replay.hooks import ReplayContext, ReplayTreatment, ReplayUnsupported
 from team_replay.runtime_matrix import evaluate_runtime_compatibility
 from tests.support.managed_agents import FakeEffects, FakeMA, save_artifact
+from tests.support.replay import judge
 
 
-def session_for(server, cleaned):
+def session_for(server, cleaned, *, timeout_seconds=10):
     graph = {"entry_agent_id": "root", "agents": {
         "root": {"id": "root", "version": 1, "tools": [], "skills": [],
                  "multiagent": {"type": "coordinator", "agents": [{"type": "self"}]}}}}
@@ -27,9 +33,74 @@ def session_for(server, cleaned):
            "replay_capability": lambda *args: {"supported": True}, "save_artifact": save_artifact}
     context = ReplayContext(request_id="run", runtime_type="managed-agents",
                             treatment=ReplayTreatment("baseline", None), materials=(), context_snapshot={},
-                            timeout_seconds=10, source_session={"runtime": {"connection_id": "one",
+                            timeout_seconds=timeout_seconds, source_session={"runtime": {"connection_id": "one",
                                                                            "agent_graph": graph}})
     return ManagedAgentsFactory({"case": record}, cap).open(context)
+
+
+def test_real_video_source_package_is_archived_before_judging():
+    # A real 40-second Replay produced a 244,250,437-byte source archive.
+    # Exercise the actual streamed download path, rather than only its metadata.
+    size = 244_250_437
+
+    class PackageStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            chunk = b"x" * (1024 * 1024)
+            left = size
+            while left:
+                data = chunk[:left]
+                yield data
+                left -= len(data)
+
+    class Server(FakeMA):
+        def respond(self, request):
+            if request.url.path == "/source.zip":
+                return httpx.Response(200, stream=PackageStream(), headers={"content-length": str(size)})
+            if request.url.path == "/api/v3/files":
+                return httpx.Response(200, json={"data": [{
+                    "id": "large-package", "filename": "source.zip",
+                    "download_url": "https://ma.example/source.zip",
+                }], "has_more": False})
+            return super().respond(request)
+
+    server, cleaned = Server(), []
+    session = session_for(server, cleaned)
+    try:
+        observation = session.send("Produce the video and its full source package")
+        assert len(observation.artifacts) == 1
+        assert observation.artifacts[0]["size"] == size
+        assert observation.artifacts[0]["path"] == "source.zip"
+        assert observation.artifacts[0]["evidence"]["available"] is True
+    finally:
+        session.close()
+    assert cleaned == ["run"]
+
+
+@pytest.mark.parametrize("over_file_limit", [True, False])
+def test_video_archive_limits_still_fail_explicitly(monkeypatch, over_file_limit):
+    monkeypatch.setattr(managed_agents, "ARTIFACT_MAX_FILE_BYTES", 5)
+    monkeypatch.setattr(managed_agents, "ARTIFACT_MAX_TOTAL_BYTES", 7)
+
+    class Server(FakeMA):
+        def respond(self, request):
+            if request.url.path.startswith("/package"):
+                return httpx.Response(200, content=b"123456" if over_file_limit else b"1234")
+            if request.url.path == "/api/v3/files":
+                return httpx.Response(200, json={"data": [
+                    {"id": str(n), "filename": f"source-{n}.zip",
+                     "download_url": f"https://ma.example/package{n}"}
+                    for n in range(1 if over_file_limit else 2)
+                ], "has_more": False})
+            return super().respond(request)
+
+    server, cleaned = Server(), []
+    session = session_for(server, cleaned)
+    try:
+        with pytest.raises(RuntimeError, match="DownloadTooLarge" if over_file_limit else "archival limits"):
+            session.send("Produce the video and its source package")
+    finally:
+        session.close()
+    assert cleaned == ["run"]
 
 
 def test_missing_usage_is_unavailable_and_self_needs_no_clone():
@@ -359,8 +430,90 @@ def test_branch_deadline_has_actionable_error_message():
     session.close()
 
 
-@pytest.mark.parametrize("registered", [True, False])
-def test_write_output_must_be_downloaded_before_branch_completion_and_cleanup(registered, monkeypatch):
+def test_default_replay_finishes_streamed_task_longer_than_one_hour(monkeypatch):
+    clock = SimpleNamespace(now=time.monotonic())
+    timer = SimpleNamespace(monotonic=lambda: clock.now)
+    monkeypatch.setattr(managed_agents, "time", timer)
+    monkeypatch.setattr(execution, "time", timer)
+
+    class Stream(httpx.AsyncByteStream):
+        def __init__(self, server, session):
+            self.server, self.session = server, session
+
+        async def __aiter__(self):
+            yield b": ready\n\n"
+            for minute in range(61):
+                clock.now += 60
+                event = {"id": f"progress-{minute}", "type": "agent.message",
+                         "content": [{"type": "text", "text": f"Rendered segment {minute}"}]}
+                yield ("data: " + json.dumps(event) + "\n\n").encode()
+            for event in self.server.events[self.session][-4:]:
+                yield ("data: " + json.dumps(event) + "\n\n").encode()
+
+    class Server(FakeMA):
+        def respond(self, request):
+            if request.url.path.endswith("/stream"):
+                return httpx.Response(200, stream=Stream(self, request.url.path.split("/")[-3]))
+            return super().respond(request)
+
+    server, cleaned = Server(), []
+    session = session_for(server, cleaned, timeout_seconds=DEFAULT_REPLAY_CONFIG["timeout_seconds"])
+    result = execution.run_branch(
+        None, session.context,
+        {"query": "Render the complete video", "checks": [{"id": "R1", "kind": "output", "text": "Finish"}]},
+        harness={}, max_interactions=1, judge=judge, session=session,
+    )
+    assert result["completed"], result.get("error")
+    assert result["elapsed_seconds"] >= 3660
+    assert result["interaction_turns"] == 1
+    assert result["final_response"].endswith("completed turn 1")
+    assert cleaned == ["run"]
+
+
+@pytest.mark.parametrize("reason", ["Task cancelled", "Replay resource lease lost"])
+def test_unlimited_replay_stops_during_silent_stream_when_guard_fails(reason):
+    interrupted = []
+
+    class Stream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b": ready\n\n"
+            try:
+                await asyncio.Event().wait()
+            finally:
+                interrupted.append(True)
+
+    class Server(FakeMA):
+        def respond(self, request):
+            if request.url.path.endswith("/stream"):
+                return httpx.Response(200, stream=Stream())
+            result = super().respond(request)
+            if request.method == "POST" and request.url.path.endswith("/events"):
+                for events in self.events.values():
+                    events[:] = [e for e in events if e["type"] == "user.message"]
+            return result
+
+    server, cleaned, checks = Server(), [], []
+    native = session_for(server, cleaned, timeout_seconds=0)
+
+    def guard():
+        checks.append(True)
+        if len(checks) > 1:
+            raise RuntimeError(reason)
+
+    session = GuardedSession(native, guard)
+    result = execution.run_branch(
+        None, native.context,
+        {"query": "Render the video", "checks": [{"id": "R1", "kind": "output", "text": "Finish"}]},
+        harness={}, max_interactions=1, judge=judge, session=session,
+    )
+    assert result["status"] == "failed" and result["error"] == reason
+    assert result["error_code"] != "TIMEOUT"
+    assert interrupted == [True] and cleaned == ["run"]
+    assert result["runtime_diagnostics"]["session_id"]
+
+
+@pytest.mark.parametrize(("registered", "failed"), [(True, False), (False, False), (False, True)])
+def test_write_output_must_be_downloaded_before_branch_completion_and_cleanup(registered, failed, monkeypatch):
     class Server(FakeMA):
         polls = 0
 
@@ -381,6 +534,12 @@ def test_write_output_must_be_downloaded_before_branch_completion_and_cleanup(re
                         "input": {"file_path": "/mnt/session/outputs/storyboard.json"},
                         "processed_at": "2026-10-20T12:00:03Z",
                     })
+                    events.insert(-1, {
+                        "id": "native-write-result", "type": "agent.tool_result", "tool_use_id": "native-write",
+                        "is_error": failed,
+                        "content": [{"type": "text", "text": "Write failed" if failed else "Written"}],
+                        "processed_at": "2026-10-20T12:00:04Z",
+                    })
             return result
 
     server, cleaned = Server(), []
@@ -392,6 +551,11 @@ def test_write_output_must_be_downloaded_before_branch_completion_and_cleanup(re
             assert server.polls == 2 and not cleaned
             artifact = next(a for a in observed.artifacts if a["path"] == "storyboard.json")
             assert artifact["evidence"] == {"kind": "json", "available": True, "content": {"shots": [1, 2, 3]}}
+        elif failed:
+            observed = session.send("create a storyboard")
+            assert server.polls == 1 and not cleaned and not observed.artifacts
+            assert any(item.get("tool_call_id") == "native-write" and item.get("has_error") is True
+                       for item in observed.messages)
         else:
             with pytest.raises(ReplayUnsupported, match="Declared MA outputs unavailable"):
                 session.send("create a storyboard")
@@ -461,9 +625,66 @@ def test_nested_output_does_not_accept_ambiguous_or_other_directory_files(filena
 
     session = session_for(Server(), [])
     monkeypatch.setattr("team_replay.adapters.managed_agents.ARTIFACT_REGISTRATION_SECONDS", .01)
+    monkeypatch.setattr("team_replay.adapters.managed_agents.ARTIFACT_OPTIONAL_SECONDS", .01)
     try:
-        with pytest.raises(ReplayUnsupported, match="Declared MA outputs unavailable"):
-            session.send("create the reports")
+        observation = session.send("create the reports")
+        assert {artifact["path"] for artifact in observation.artifacts} <= set(filenames)
+    finally:
+        session.close()
+
+
+def test_display_output_is_optional_when_ma_never_registers_it(monkeypatch):
+    class Server(FakeMA):
+        def respond(self, request):
+            if request.url.path.endswith("/files") and self.events:
+                return httpx.Response(200, json={"data": [], "has_more": False})
+            response = super().respond(request)
+            if request.method == "POST" and request.url.path.endswith("/events"):
+                for events in self.events.values():
+                    next(e for e in events if e["type"] == "agent.message")["content"] = [{
+                        "type": "text",
+                        "text": "<display>/mnt/session/outputs/juicer_cup_promo/juicer_cup_promo.mp4</display>",
+                    }]
+            return response
+
+    session = session_for(Server(), [])
+    monkeypatch.setattr("team_replay.adapters.managed_agents.ARTIFACT_OPTIONAL_SECONDS", .01)
+    try:
+        observation = session.send("create the video")
+        assert observation.artifacts == ()
+    finally:
+        session.close()
+
+
+def test_display_output_waits_briefly_for_ma_registration(monkeypatch):
+    class Server(FakeMA):
+        polls = 0
+
+        def respond(self, request):
+            if request.url.host == "outputs.example":
+                return httpx.Response(200, content=b'{"shots":[1,2,3]}')
+            if request.url.path.endswith("/files") and self.events:
+                self.polls += 1
+                return httpx.Response(200, json={"data": [{
+                    "id": "video", "filename": "juicer_cup_promo/juicer_cup_promo.mp4",
+                    "download_url": "https://outputs.example/video",
+                }] if self.polls >= 2 else []})
+            response = super().respond(request)
+            if request.method == "POST" and request.url.path.endswith("/events"):
+                for events in self.events.values():
+                    next(e for e in events if e["type"] == "agent.message")["content"] = [{
+                        "type": "text",
+                        "text": "<display>/mnt/session/outputs/juicer_cup_promo/juicer_cup_promo.mp4</display>",
+                    }]
+            return response
+
+    session = session_for(Server(), [])
+    monkeypatch.setattr("team_replay.adapters.managed_agents.ARTIFACT_OPTIONAL_SECONDS", .1)
+    try:
+        observation = session.send("create the video")
+        assert [artifact["path"] for artifact in observation.artifacts] == [
+            "juicer_cup_promo/juicer_cup_promo.mp4",
+        ]
     finally:
         session.close()
 

@@ -10,10 +10,35 @@ from teamEvolver.config import TeamEvolverConfig
 from teamEvolver.config_runtime import ConfigRepository
 from teamEvolver.runtime.capacity import TenantCapacity
 from teamEvolver.runtime.leases import LeaseGuard
-from teamEvolver.runtime.repository import ResourceLeaseRepository
+from teamEvolver.runtime.repository import ResourceLeaseRepository, WorkerTaskRepository
 from teamEvolver.tenants.api import create_router
 
 pytestmark = pytest.mark.postgres
+
+
+@pytest.mark.asyncio
+async def test_resume_only_parked_analysis_for_current_tenant_in_business_order(pg_env):
+    tasks = WorkerTaskRepository(pg_env.tx)
+    for tenant in ("alpha", "beta"):
+        async with pg_env.tx.tenant_tx(tenant) as conn:
+            for name, business_time in (("new", "2026-11-30"), ("old", "2026-11-21")):
+                await conn.execute(
+                    f"INSERT INTO {pg_env.schema}.ingestions (tenant_id, ingestion_id, source, business_time) "
+                    "VALUES ($1, $2, 'pull', $3::text::timestamptz)",
+                    tenant, name, business_time,
+                )
+                await tasks.enqueue(conn, tenant_id=tenant, task_id=name, kind="session.analyze", subject_id=name)
+            await tasks.enqueue(conn, tenant_id=tenant, task_id="other", kind="skill.evolve")
+            await conn.execute(
+                f"UPDATE {pg_env.schema}.worker_tasks SET available_at='infinity', status='retry_wait', attempt=2"
+            )
+    async with pg_env.tx.tenant_tx("alpha") as conn:
+        assert await tasks.resume_parked_analysis(conn, limit=1) == 1
+        row = await tasks.claim(conn, owner_id="test", lease_seconds=30, kinds=["session.analyze"])
+        assert row.task_id == "new" and row.attempt == 3
+        assert await tasks.claim(conn, owner_id="test", lease_seconds=30, kinds=["session.analyze"]) is None
+    async with pg_env.tx.tenant_tx("beta") as conn:
+        assert await tasks.claim(conn, owner_id="test", lease_seconds=30, kinds=["session.analyze"]) is None
 
 
 def test_runtime_api_cas_validation_and_tenant_isolation(pg_env):

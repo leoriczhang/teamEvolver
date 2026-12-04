@@ -54,7 +54,7 @@ teamEvolver/            平台层
 ├── context/            Agent Context 网关
 └── cli/                teamEvolver 命令行
 session_ingestion/      Session 推送、数据源拉取、强制分析阶段
-team_skills/            Skill 库、Candidate、Evolution、Experience、Transfer、Workbench
+team_skills/            Skill 库、Candidate、Evolution、Transfer、Workbench
 team_replay/            True Replay、Test Dataset、ReplayAdapterFactory
 team_memory/            团队 Memory 聚合、DreamCycle 维护、Memory Replay
 team_miner/             挖掘模块组合入口
@@ -93,7 +93,7 @@ web-ui/                 React 控制台源码，构建到 teamEvolver/web/dist/
 - 默认租约 60 秒，心跳续约；续约失败后不得发起新的外部副作用。
 - 失败重试默认最多 3 次，退避 5/30/120 秒加 jitter。
 - 上游结果未知时进入 `reconciling`，按幂等键对账，不盲目重提交。
-- `resource_leases` 控制租户并发和 Memory 目标树、经验投递等排他资源；`tenant_usage` 按逻辑任务计数。
+- `resource_leases` 控制租户并发和 Memory 目标树等排他资源；`tenant_usage` 按逻辑任务计数。
 - Worker 为每个活跃租户创建独立执行循环，并用 `runtime:tenant-worker` 资源租约保证跨副本只有一个执行所有者。采集、标准化、拆分、归档、分析、进化、回放和其他后台任务各保留独立容量；长分析不会占用其他租户或入库阶段的槽位。
 - 租户设置中的执行容量写入 `tenant_configs` 的 `runtime` 模块，约 5 秒内动态刷新。默认采集并发 1、入库各阶段并发 1、分析并发 2、进化/回放/后台各 1，任务并发可配置为 1–32；模型并发默认 8（范围 1–8）、队列容量默认 64（范围 1–10000，含执行中请求且不小于模型并发）。降低并发时先停止该阶段领取任务，再等待在途任务完成；禁用租户也停止领取并排空任务。模型线程池与有界队列按租户隔离。相同租户超出配置容量时仍会等待，上游 API 限流与主机资源仍是外部约束。
 - `GET/PUT /api/tenants/{tenant_id}/runtime-config` 供该租户管理员读取或更新容量；PUT 使用 `expected_revision` 与 `config`，配置无效返回 400、版本冲突返回 409、缺失模块返回 503。容量不改变已受理任务固定的业务输入。
@@ -114,7 +114,7 @@ queued -> running -> succeeded
 | 模块 | kind |
 | --- | --- |
 | session_ingestion | `session.pull`、`session.normalize`、`session.analyze`、`session.archive` |
-| team_skills | `skill.evolve`、`skill.validate`、`skill.transfer`、`experience.sync` |
+| team_skills | `skill.evolve`、`skill.validate`、`skill.transfer` |
 | team_replay | `replay.run`、`dataset.run` |
 | team_memory | `memory.aggregate`、`memory.compile`、`memory.replay` |
 | team_miner | `miner.track_compile`、`miner.rebuild_index` |

@@ -1,5 +1,7 @@
-"""Built-in OpenViking Compile Skill used by Knowledge Mining."""
+"""Built-in wiki prompts."""
 
+
+# Wiki Skill 正文
 DEFAULT_LLM_WIKI_SKILL_BODY = """---
 name: llm-wiki
 description: >-
@@ -104,5 +106,3 @@ Before finishing, ensure:
 - OpenViking-generated sidecars such as `.overview.md` and `.abstract.md` were
   not written manually.
 """
-
-__all__ = ["DEFAULT_LLM_WIKI_SKILL_BODY"]

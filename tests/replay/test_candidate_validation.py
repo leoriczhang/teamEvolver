@@ -66,6 +66,25 @@ async def test_checkpoint_resume_skips_completed_case_and_continues_after_except
 
 
 @pytest.mark.asyncio
+async def test_failed_preparation_preserves_other_case_runs_without_an_overall_winner():
+    executed = []
+
+    def evaluate(spec, *, case_index, **_):
+        ident = spec.cases[case_index]["case_id"]
+        executed.append(ident)
+        return {**outcome(ident), "comparison": {"winner": "candidate", "basis": "interaction_turns"}}
+
+    request = {**job(), "ma_errors": {"case-1": "Recorded materials unavailable"}}
+    result = await TrueReplayValidator(SimpleNamespace(evaluate=evaluate))(request, {"concurrency": 1})
+    assert executed == ["case-0", "case-2"]
+    assert result["ab_completed"] == 2
+    assert result["comparison"]["winner"] == "inconclusive"
+    assert [case["winner"] for case in result["comparison"]["cases"]] == [
+        "candidate", "inconclusive", "candidate",
+    ]
+
+
+@pytest.mark.asyncio
 async def test_cases_execute_with_configured_bounded_concurrency(monkeypatch):
     active, peak = 0, 0
     observed_options = []
@@ -86,3 +105,23 @@ async def test_cases_execute_with_configured_bounded_concurrency(monkeypatch):
     assert result["completed"] == 3 and result["succeeded"] == 3
     assert all(options["timeout_seconds"] == 900 for options in observed_options)
     assert all(options["max_interactions"] == 5 for options in observed_options)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("config,override,expected", [
+    ({}, None, 0), ({"timeout_seconds": 0}, None, 0),
+    ({"timeout_seconds": 7200}, None, 7200), ({"timeout_seconds": 600}, 0, 0),
+])
+async def test_execution_deadline_preserves_unlimited_and_long_explicit_limits(config, override, expected):
+    observed = []
+
+    def evaluate(spec, *, case_index, **options):
+        observed.append(options["timeout_seconds"])
+        return outcome(spec.cases[case_index]["case_id"])
+
+    request = job()
+    if override is not None:
+        request["execution_timeout_seconds"] = override
+    result = await TrueReplayValidator(SimpleNamespace(evaluate=evaluate))(request, config)
+    assert result["succeeded"] == 3
+    assert observed == [expected] * 3

@@ -38,6 +38,9 @@ class GuardedFactory:
 class GuardedSession:
     def __init__(self, session, guard):
         self.session, self.guard = session, guard
+        setter = getattr(session, "set_execution_guard", None)
+        if setter:
+            setter(guard)
 
     def send(self, message):
         self.guard()

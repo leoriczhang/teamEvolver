@@ -6,25 +6,14 @@ import json
 import re
 from pathlib import Path
 
+from teamEvolver.prompts.mining.common import (
+    OUTPUT_LANGUAGE_GUIDANCE,
+)
+
 MAX_LANGUAGE_FILES = 128
 MAX_LANGUAGE_FILE_CHARS = 16_384
 MAX_LANGUAGE_TOTAL_CHARS = 262_144
 
-OUTPUT_LANGUAGE_GUIDANCE = (
-    "Follow the TE output_language_policy for all generated human-readable text. "
-    "This policy takes priority over the language of compiler instructions, previous candidates "
-    "and human review context; none of these determines the source language. "
-    "For zh-CN write Simplified Chinese; for en write English; for source follow the primary "
-    "natural language of the frozen original source Evidence, not technical tokens. "
-    "Apply this to every generated title and Markdown heading, section.title, Skill description and body, "
-    "shared analysis and EVALUATION, plan task, trigger, "
-    "inputs, outputs, boundary and rationale, deferred.reason, review question and reason, "
-    "and Test Dataset human-readable name, description, query and check.text. "
-    "Keep machine keys, schema versions, enum values, Skill name slugs, dataset_id, case_id, qid, "
-    "paths, source URIs, code, numbers and units unchanged. Preserve direct source quotations, "
-    "Evidence excerpts and original material text faithfully; generate surrounding explanations "
-    "in the target language. Translation must not invent facts, change conditions or calculations."
-)
 
 _ENGLISH_MARKERS = frozenset(
     "the and with from this that must should before after when only then within without shall "

@@ -22,6 +22,7 @@
 
 | Method | Path |
 | --- | --- |
+| POST | `/api/jobs/session-analysis/resume` |
 | GET | `/api/jobs/{job_id}` |
 | POST | `/api/jobs/{job_id}/cancel` |
 | POST | `/api/jobs/{job_id}/retry` |
@@ -244,6 +245,7 @@
 | GET | `/api/replay-adapter/code` |
 | PUT | `/api/replay-adapter/code` |
 | POST | `/api/replay-adapter/code/test` |
+| GET | `/api/replay-artifacts/{content_hash}` |
 | GET | `/api/replay/settings` |
 | PUT | `/api/replay/settings` |
 | POST | `/api/replays/{domain}` |
@@ -348,4 +350,4 @@
 | GET | `/api/mining/settings` |
 | POST | `/api/mining/settings` |
 
-共 252
+共 254

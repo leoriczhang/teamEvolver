@@ -47,6 +47,8 @@ analyze_session → analyze_trace_badcase
 
 `evolve_skill`、`create_skill` 与 `merge` 以 Agent 循环运行：模型先规划，再按需调用工具加载证据，最后提交结果。
 
+会话分析和 Skill 改进、新建、合并的有效 Prompt 会附加实体引用规则。模型可在摘要和理由中引用已确认的实体：`<skill>SkillName</skill>`、`<session>SessionID</session>`、`<candidate>CandidateID</candidate>`、`<dataset>DatasetID</dataset>` 或 `<case>DatasetID/CaseID</case>`。MA 会话标签显示原始 `sesn-…` ID，点击在新标签页打开火山方舟原会话。其他实体在当前页打开只读预览；MA 云端 Skill 的预览也显示原始 Skill ID，并提供方舟详情链接。结构化字段和 Skill 文件沿用原格式；Prompt Studio 的测试输出保留原始标签以便核对。
+
 ### 共享块
 
 `evolve_skill` 与 `create_skill` 的模板包含共享块占位符，运行时展开为统一规则：
@@ -102,7 +104,7 @@ analyze_session → analyze_trace_badcase
 | 方法 | 路径 | 说明 |
 |------|------|------|
 | GET | `/api/skill-evolution/pipeline` | 流水线节点与边 |
-| GET | `/api/skill-evolution/prompts` | 所有阶段摘要，含是否覆盖、当前模型参数 |
+| GET | `/api/skill-evolution/prompts` | 可编辑阶段摘要，含覆盖标记和当前模型参数 |
 | GET | `/api/skill-evolution/prompts/{stage_id}` | 阶段详情：默认模板、当前模板、展开后文本、变量 |
 | PUT | `/api/skill-evolution/prompts/{stage_id}` | 保存阶段设置，可带 `expected_revision` |
 | POST | `/api/skill-evolution/prompts/{stage_id}/reset` | 恢复默认 |

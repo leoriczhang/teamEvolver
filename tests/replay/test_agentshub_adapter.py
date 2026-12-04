@@ -38,6 +38,13 @@ def test_uploaded_factory_accepts_runtime_configuration():
     b.close()
 
 
+def test_unlimited_context_does_not_set_a_zero_socket_timeout():
+    from dataclasses import replace
+    session = factory().open(replace(context(), timeout_seconds=0))
+    assert session.remaining() is None
+    session.close()
+
+
 def test_full_bundle_survives_adapter_and_absent_baseline_stays_absent():
     skill = {
         "name": "example", "description": "A skill", "content": "Instructions",

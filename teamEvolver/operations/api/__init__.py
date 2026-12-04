@@ -19,9 +19,10 @@ from another tenant is simply not found.
 
 from __future__ import annotations
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Query, Request
 from starlette.exceptions import HTTPException
 
+from ...admin.authorization import require_tenant_admin
 from ...tenants.registry import current_tenant_id
 
 
@@ -100,6 +101,13 @@ def create_router(services=None, **kwargs) -> APIRouter:
         if status is None:  # raced to a non-failed state between read and write
             raise HTTPException(status_code=409, detail="job is no longer failed")
         return {"job_id": job_id, "status": status}
+
+    @router.post("/api/jobs/session-analysis/resume")
+    async def resume_session_analysis(request: Request, limit: int = Query(24, ge=1, le=100)):
+        require_tenant_admin(getattr(request.state, "console_user", None))
+        async with tx.tenant_tx(current_tenant_id()) as conn:
+            resumed = await tasks.resume_parked_analysis(conn, limit=limit)
+        return {"resumed": resumed}
 
     return router
 

@@ -1,6 +1,8 @@
 # ruff: noqa: F401
 from __future__ import annotations
 
+from teamEvolver.prompts.mining.common import WORKFLOW_PLANNING_RULE
+
 from .ov_staged_orchestration_helpers import (
     ARTIFACT_BATCH_STAGE,
     BUSINESS_FIELDS,
@@ -401,8 +403,6 @@ class StagedPart0Mixin:
             else:
                 body = render_refinement_plan_compiler(compiler_body)
             if efficient and not direct:
-                from .workflow_planning import WORKFLOW_PLANNING_RULE
-
                 body += "\n\n" + WORKFLOW_PLANNING_RULE
             await self._ensure_aux_compiler(root, state, "plan", body)
         if state.get("execution_protocol") == compile_admission.OPTIMIZED_PROTOCOL:

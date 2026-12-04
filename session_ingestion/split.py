@@ -28,19 +28,11 @@ from datetime import datetime
 from typing import Any, Optional
 
 from team_skills.evolution.stages.judge import _extract_json_object
+from teamEvolver.prompts.sessions.analysis import (
+    SPLIT_SYSTEM_PROMPT as _SPLIT_SYSTEM_PROMPT,
+)
 
 logger = logging.getLogger(__name__)
-
-_SPLIT_SYSTEM_PROMPT = """\
-你是 agent 会话的话题切分器。输入是一个会话的轮次列表，每轮包含序号 i、时间戳 ts 和用户输入摘要 text。
-同一个会话可能混杂了多个不相关的任务话题或闲聊。请按话题把轮次切分成若干连续段：
-- 每段内的轮次必须属于同一个话题（同一次任务或同一段闲聊）。
-- 段与段必须连续、不重叠，并按顺序覆盖全部轮次（1..N）。
-- 只在话题切换明显（用户换了新任务、开始闲聊、或内容明显无关）时切分；不要过度切分。
-- 整个会话自始至终只有一个话题时，返回覆盖全部轮次的单段。
-只输出一个 JSON 对象，不要输出任何其它文本或 markdown 围栏：
-{{"segments": [{{"start": 1, "end": 5, "topic": "简短话题描述"}}, ...]}}
-"""
 
 
 def _split_enabled(config) -> bool:

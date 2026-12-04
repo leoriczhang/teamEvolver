@@ -1,6 +1,11 @@
 # ruff: noqa: F401
 from __future__ import annotations
 
+from teamEvolver.prompts.mining.workflow import (
+    BASELINE_PLANNING_CONTROLS_RULE,
+    PLANNING_CONTROLS_RULE,
+)
+
 from .ov_staged_orchestration_helpers import (
     ARTIFACT_BATCH_STAGE,
     BUSINESS_FIELDS,
@@ -233,8 +238,7 @@ class StagedPart1Mixin:
                 ),
                 "planning_version": 2,
                 "complete_source_available": True,
-                "readonly_context_rule": "Only items are disposition inputs. Related facts/gaps are readonly; "
-                "never reference their IDs in derived_from/resolved. For this method-only window resolved must be [].",
+                "readonly_context_rule": PLANNING_CONTROLS_RULE,
             }
             try:
                 planning.build_stage_packet(
@@ -258,8 +262,7 @@ class StagedPart1Mixin:
             "allowed_source_refs": list(dict.fromkeys(ref for row in records for ref in row["item"]["source_refs"])),
             "planning_version": 2,
             "complete_source_available": True,
-            "readonly_context_rule": "Only items are disposition inputs. related_facts/provisional_gaps are readonly; "
-            "never reference their IDs in derived_from/resolved. For this method-only window resolved must be [].",
+            "readonly_context_rule": BASELINE_PLANNING_CONTROLS_RULE,
         }
         if not merging:
             if direct:

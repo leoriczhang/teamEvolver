@@ -6,7 +6,10 @@ from dataclasses import replace
 
 from fastapi import APIRouter, Request
 from starlette.exceptions import HTTPException
+from starlette.responses import Response
 
+from teamEvolver.storage.artifacts import PREFIX, SHA256
+from teamEvolver.storage.postgres import PostgresObjectStore
 from teamEvolver.tenants.registry import current_tenant_id
 
 from .._util import stable_hash
@@ -24,6 +27,22 @@ def create_router(services):
     router = APIRouter(tags=["replay"])
     repo = ReplayRepository(services.tx)
     tx = services.tx
+
+    @router.get("/api/replay-artifacts/{content_hash}")
+    async def artifact(content_hash: str):
+        if not SHA256.fullmatch(content_hash):
+            raise HTTPException(400, "Invalid artifact SHA-256")
+        try:
+            async with tx.tenant_tx(current_tenant_id()) as conn:
+                raw = await PostgresObjectStore(tx, current_tenant_id()).get(conn, PREFIX + content_hash)
+        except FileNotFoundError as exc:
+            raise HTTPException(404, "Artifact not found") from exc
+        if hashlib.sha256(raw).hexdigest() != content_hash:
+            raise HTTPException(409, "Artifact hash mismatch")
+        return Response(raw, media_type="application/octet-stream", headers={
+            "Content-Disposition": f'attachment; filename="{content_hash}.bin"',
+            "ETag": f'"{content_hash}"', "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+        })
 
     @router.post("/api/replays/{domain}", status_code=202)
     async def start(domain: str, request: Request):

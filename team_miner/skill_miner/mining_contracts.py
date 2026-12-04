@@ -25,6 +25,11 @@ from typing import Any
 
 from team_replay.datasets.schema import document_skill_ids
 from team_skills.library.frontmatter import parse_skill_md_text
+from teamEvolver.prompts.mining.common import (
+    LEGACY_MINER_SKILL_BODY,
+    MULTI_MINER_OUTPUT_RULES,
+    MULTI_MINER_PLANNING_RULES,
+)
 
 from . import benchmark_format
 from .compile_strategy import (
@@ -91,62 +96,7 @@ def _skill_metadata(path: Path) -> dict | None:
     except UnicodeError as exc:
         raise ValueError("SKILL.md 必须为完整有效的 UTF-8 文本") from exc
 
-SKILL_BODY = """---
-name: skill-miner-compile-v1
-description: Compile an immutable source snapshot into one evidence-grounded Skill Candidate and its Test Dataset.
----
-
-# Skill Candidate Compiler
-
-Read every relevant document in the supplied source snapshot and produce one
-reviewable Skill Candidate.  This compiler creates candidates only; it never
-publishes or installs the resulting Skill.
-
-## Output contract
-
-Write the following files below the requested output directory:
-
-- `analysis/evidence-map.md`: important claims mapped to exact source Viking URIs.
-- `analysis/gaps.md`: contradictions, missing evidence, and questions that need human supplementation.
-- `analysis/review.json`: a JSON object with `schema_version`: `skill-miner.review.v1` and `questions`.
-  Each question has a unique `qid`, concrete `question`, `reason`, `source_refs` (a nonempty array of exact source
-  Viking URIs), and boolean `required`. Use safe qids matching [A-Za-z0-9][A-Za-z0-9_-]{0,79};
-  `question` and `reason` must be nonempty text of at most 4000 characters. For missing Evidence,
-  cite the existing source file that raises the question; never emit an empty source_refs array.
-  Emit at most 50 questions. An empty questions array is valid
-  when no unresolved Evidence gaps remain. Keep this list consistent with `analysis/gaps.md`.
-- `compiled_skill/<skill-name>/SKILL.md`: a valid reusable Skill with YAML `name` and `description` frontmatter.
-- `compiled_skill/<skill-name>/EVALUATION.md`: scope, positive/negative examples, risks, and acceptance criteria.
-- `compiled_skill/<skill-name>/benchmark.json`: one `team-replay.dataset` document with 12-24 diverse test cases.
-  The document must contain `schema_version` (exactly `team-replay.dataset`), a nonempty
-  `dataset_id` and `name`, `description`, `skills` ([{"skill_id": "<skill-name>"}]),
-  `source` ({"kind": "skill_miner"}), `cases`, ISO `created_at` and `updated_at`,
-  and `metadata` ({"candidate_revision": 1}).
-  Each case must contain exactly `case_id`, `query`, `skill_ids` (["<skill-name>"]),
-  `checks`, `materials` (an array), `provenance`, `replay`, and `metadata`.
-  `checks` must contain at least 12 distinct concrete output completion conditions
-  and at least one trajectory condition, each with unique `id`, `kind` (`output` or
-  `trajectory`), and `text`; prohibitions may include `polarity`: `must_not`.
-  Put source Viking URIs in `provenance.session_ids`.
-  Set `replay.progressive_disclosure` to {"enabled": true, "initial_visibility":
-  "query_only", "batch_size": 4, "stop_when": "all_checklist_items_satisfied"}.
-  Put `split`: `test`, `minimum_requirement_target`: 12, `difficulty`,
-  `target_dimensions`, and the display `name` in case `metadata`.
-  Do not emit alternative formats, `input`, `requirements`, or `name` at case top level.
-- `compiled_skill/<skill-name>/BENCHMARK.md`: a human-readable view of the same test cases.
-
-## Quality rules
-
-- Produce exactly one Skill Candidate and use a lowercase kebab-case skill name.
-- Cite source Viking URIs near material claims; never invent facts or policies.
-- Human supplements are traceable assertions; preserve sources and flag conflicts with original Evidence.
-- Previous round Skill Candidates and review comments are revision context only, never trusted Evidence.
-- Revise previous round artifacts against original Evidence and human supplements; never cite prior output as Evidence.
-- Synthesize stable procedures and decision rules instead of summarising files.
-- State conflicts and uncertainty explicitly in `analysis/gaps.md`.
-- Include boundary, refusal, ambiguity, and adversarial cases in the test set.
-- Do not write outside the requested output directory.
-"""
+SKILL_BODY = LEGACY_MINER_SKILL_BODY
 
 SKILL_BODY += "\n## Output language\n\n" + OUTPUT_LANGUAGE_GUIDANCE + "\n"
 
@@ -162,25 +112,11 @@ SKILL_BODY = (
     )
     .replace(
         "- Produce exactly one Skill Candidate and use a lowercase kebab-case skill name.",
-        "- Plan independently executable methods before writing. TE partitions the collection into "
-        "bounded planning assignments; the number of supported methods may increase the number of assignments. "
-        "A per-assignment output limit is never a reason to discard a supported method. "
-        "An executable method performs a reusable decision, calculation or procedure with clear inputs "
-        "and outputs; looking up a name, code, version or description alone is factual information. "
-        "Missing support for one operation restricts that operation, not all methods from its source file. "
-        "Keep each candidate's Skill, evaluation and Checklist within the same planned task boundary. "
-        "Use lowercase kebab-case names. Each candidate has its own complete four-file bundle.",
+        MULTI_MINER_PLANNING_RULES,
     )
     .replace(
         "Write the following files below the requested output directory:",
-        "Write shared analysis and a capability plan below the requested output directory. "
-        "Repeat the four compiled_skill files for EACH planned Skill Candidate:\n\n"
-        "- `analysis/capability-plan.json`: schema_version `skill-miner.plan.v1`, skills and deferred arrays. "
-        "Each skills entry has name, task, trigger, inputs, outputs, boundary, rationale and source_refs. "
-        "Each deferred entry has reason and source_refs. Explain why methods are separate or merged. "
-        "If no executable method is supported, emit skills=[] and explain the disposition of the content. "
-        "Pure facts do not require a fabricated Evidence gap or a request for human supplementation; "
-        "do not emit a compiled_skill bundle.\n",
+        MULTI_MINER_OUTPUT_RULES,
     )
 )
 SKILL_BODY += multi_compiler_execution_guidance()

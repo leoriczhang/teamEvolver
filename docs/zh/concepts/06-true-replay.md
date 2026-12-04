@@ -14,6 +14,8 @@ True Replay 对每个 Test Dataset Case 打开相互隔离的 Baseline 与 Candi
 
 客户适配器接触不到 Checklist、裁判状态或未披露要求。反馈只表达当前目标与缺口，不含条目 ID、评分和 A/B 内部用语。裁判不可用时 fail closed。
 
+长工具轨迹按最多 60,000 字符分段交给模型提取原文证据，逐条核对引用确实存在于对应分段，保留来源哈希与位置。所有分段都处理后才进入最终裁判，原始轨迹仍完整归档；摘录不是完整轨迹，缺少摘录不能证明某事未发生。最终裁判仍直接读取产物元数据与受限的视觉输入。任何分段失败、引用无法核对或最终文本超出预算，均标记裁判不可用，不静默丢弃证据或宣布完成。
+
 ## 判定
 
 `team_replay/policy.py:progressive_replay_decision` 先看 Checklist，再看效率：
@@ -65,7 +67,7 @@ Candidate 验证使用 2 个当次 Case 和最多 3 个历史 Case。当次 Case
 | 字段 | 默认 | 说明 |
 | --- | --- | --- |
 | `concurrency` | 2 | 每租户同时运行的 Replay 槽位，由 `resource_leases` 控制 |
-| `timeout_seconds` | 600 | 单分支超时 |
+| `timeout_seconds` | 0 | 单分支总时限；0 表示不设截止，正值至少 30 秒 |
 | `max_interactions` | 20 | 单分支保护上限；完成后立即停止，达到上限未完成则结论未定 |
 | `llm_model_id` | 空 | 裁判与用户模拟器使用的模型，空则用租户模型配置 |
 

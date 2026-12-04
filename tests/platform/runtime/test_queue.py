@@ -29,6 +29,19 @@ async def test_only_one_worker_claims_a_queued_task(tx: _FakeTx):
 
 
 @pytest.mark.asyncio
+async def test_scoped_claim_does_not_take_earlier_unrelated_work(tx: _FakeTx):
+    repo = WorkerTaskRepository(tx)
+    async with tx.tenant_tx("default") as conn:
+        await repo.enqueue(conn, tenant_id="default", task_id="first", kind="skill.validate")
+        await repo.enqueue(conn, tenant_id="default", task_id="target", kind="skill.validate")
+        target = await repo.claim(conn, owner_id="ab-worker", lease_seconds=60,
+                                  kinds=["skill.validate"], task_ids=["target"])
+        assert target.task_id == "target"
+        assert await repo.claim(conn, owner_id="ab-worker", lease_seconds=60, task_ids=["target"]) is None
+        assert (await repo.get(conn, task_id="first"))["status"] == "queued"
+
+
+@pytest.mark.asyncio
 async def test_crashed_worker_lease_expires_and_task_is_reclaimed(tx: _FakeTx, db: _DB):
     repo = WorkerTaskRepository(tx)
     async with tx.tenant_tx("default") as conn:

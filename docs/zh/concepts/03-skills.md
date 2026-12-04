@@ -95,15 +95,14 @@ Evidence → skill.evolve → Skill Candidate (open)
                               │ evaluate / validate
                               ▼
                        validating：静态检查 + Candidate Validation
-                              ├─ accept（auto）或 force → published → 新版本
+                              ├─ 回放通过（auto）→ published → 新版本
                               ├─ reject → rejected
                               └─ inconclusive → 回到 open，等待人工处理
 管理员直接编辑 /api/skills ─────────────────────► 新版本
 ```
 
-默认由 Worker 根据具体差异和当前 Evidence 选择经验审阅或候选执行。纯工具路由、使用条件
-与依赖缺失处理等补充可通过有引用的经验审阅采纳，不要求 MA Runtime 验收。需要确认执行
-行为时仅选择一个相关场景执行 Candidate，一次给出已知要求，最多两次交互。阶段验证
+所有候选都需要真实回放。Worker 根据具体差异和当前 Evidence 选择候选执行或完整 A/B。
+候选执行选一个相关场景，一次给出已知要求，最多两次交互。阶段验证
 明确记录范围，完整交付须满足全部要求。至少一个候选场景完成即可通过基础验证，
 A/B 效率独立记录；只有选择完整 A/B 时才执行双分支和原 Runtime 矩阵。
 
@@ -136,7 +135,7 @@ MA Skill 发布由 `ma.skill` Worker 调用原生版本接口、更新目标成�
 |------|-------|--------|
 | 内容性质 | 可执行的任务方法（步骤、流程） | 可检索的事实和背景 |
 | 是否规定执行流程 | 是 | 否 |
-| 验证方式 | 经验审阅、候选执行或 True Replay | Memory Replay；聚合内容由聚合 Skill 约束 |
+| 验证方式 | 候选单跑或完整 A/B 回放 | Memory Replay；聚合内容由聚合 Skill 约束 |
 | 写入 | Candidate Review、管理员编辑、发布申请 | Agent 只写个人 Memory；团队 Memory 由聚合与 DreamCycle 写入 |
 | 典型例子 | “如何做 Code Review” | “团队使用 pnpm” |
 

@@ -22,6 +22,7 @@ Every business table has a `tenant_id` column with `FORCE ROW LEVEL SECURITY` an
 | `003_skills.sql` | `skills`, `skill_versions`, `skill_blobs`, `skill_version_files`, `skill_mutations`, `skill_candidates*` |
 | `004_skill_evolution.sql` | `skill_commands`, `skill_evolution_branches`, `skill_evolution_sessions`, `skill_evidence` |
 | `006_experiences.sql` | `skill_experiences`, `experience_*` |
+| `026_remove_legacy_experiences.sql` | Removes legacy experience tables and sync tasks |
 | `007_skill_transfer.sql` | `skill_transfers` |
 | `009_replay.sql` | `datasets`, `dataset_revisions`, `dataset_cases`, `dataset_materials` |
 | `010_memory_context.sql` | `context_*`, `memory_runs`, `memory_stages`, `memory_checkpoints`, `memory_changes` |
@@ -44,6 +45,12 @@ The open-source schema is a fresh-install baseline with gaps in version numbers;
 - Credentials appear in configuration only as Secret Refs (`sref_...`); ciphertext lives in `secret_refs`, encrypted with `TEAMEVOLVER_SECRET_MASTER_KEY`.
 
 ## ObjectStore
+
+`teamEvolver/storage/artifacts.py:ArtifactStore` stores Replay originals and sampled video frames at `replay-artifacts/<sha256>` using immutable writes. Images, audio, video and 3D files with identical bytes share one object within a tenant. Reads verify the key, byte count and SHA-256.
+
+Schema `024_storage_object_aliases.sql` adds tenant-isolated `storage_object_aliases`, mapping legacy `ma/replay/` keys to the unique byte object. Alias creation, byte verification and duplicate removal occur in one transaction; a same-tenant foreign key protects the target. Existing references remain readable through ObjectStore. Tenants never share objects, and temporary Replay Session cleanup does not delete archived artifacts.
+
+The maintenance script `scripts/migrate_replay_media.py` reports historical results and objects for one tenant by default. With `--apply`, it converts one transaction at a time and refuses to proceed while tenant Replay or Candidate Validation tasks are running. Existing result checksums are verified before lossless compressed backups are stored at `replay-result-backups/<sha256>.json.gz`; `_media_archive` retains the original hash and backup reference. Active evaluations use deduplicated media references, while compressed backups serve auditing only. Migration neither executes Agents nor changes judge verdicts.
 
 `teamEvolver/storage/postgres.py:PostgresObjectStore` stores bytes and SHA-256 by `(tenant_id, key)` and verifies the hash on read. Common keys:
 
@@ -117,7 +124,6 @@ viking://user/<user>/{memories,resources,skills}
 | `viking://user/<merge-user>/resources/teamEvolver/staging/<run>/` | Memory run work root (private) |
 | `viking://resources/agent_knowledge_workspace/input/raw_knowledge_base` | Team Miner default knowledge source |
 | `viking://resources/agent_knowledge_workspace/output/processed_knowledge` | Team Miner default Wiki output |
-| `viking://resources/agent_knowledge_workspace/input/proven_experiences` | Default successful experience sync directory |
 | `viking://agent/skills/llm-wiki` | Team Miner default Compile Skill |
 
 ## Local Directories

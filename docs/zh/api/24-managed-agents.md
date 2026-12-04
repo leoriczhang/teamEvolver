@@ -64,6 +64,6 @@ MA Skill 沿用 [Skill 管理 API](./09-skills-admin.md) 的查看、历史版�
 
 ## 回放配置
 
-`GET /api/replay/settings` 返回 `revision` 与 `config`。`PUT /api/replay/settings` 接收 `{expected_revision, config}`，其中 `concurrency` 为 1–2、`timeout_seconds` 为 30–1800、`max_interactions` 为 1–20，要求租户管理员。代码入口为 `team_replay/api/settings.py:create_router`。
+`GET /api/replay/settings` 返回 `revision` 与 `config`。`PUT /api/replay/settings` 接收 `{expected_revision, config}`，其中 `concurrency` 为 1–2、`timeout_seconds` 为 0（默认，不设总截止）或至少 30 秒的整数、`max_interactions` 为 1–20，要求租户管理员。MA 运行期间持续检查取消与任务所有权；流式连接和单次操作仍有独立超时与重连机制，不以任务总时长判定失败。已有租户保存的正数时限需显式更新，已受理任务保持冻结配置。代码入口为 `team_replay/api/settings.py:create_router`。
 
 `GET /api/skill-evolution/settings` 与 PUT 的 `evolve` 支持 `bundle_text_extensions`，用于显式允许 `.mjs/.js/.json` 等文本文件；静态检查仍必须通过。流程与示例见 [MA 接入](../agent-integrations/07-managed-agents.md)。

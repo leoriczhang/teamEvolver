@@ -68,13 +68,15 @@ class AgentsHubSession:
         self.turn_num = 0
 
     def remaining(self):
+        if self.deadline is None:
+            return None
         value = self.deadline - time.monotonic()
         if value <= 0:
             raise TimeoutError("AgentsHub Replay branch deadline exceeded")
         return value
 
     def _start(self):
-        self.deadline = time.monotonic() + self.timeout
+        self.deadline = time.monotonic() + self.timeout if self.timeout > 0 else None
         backend = Path(self.config["backend_root"]).resolve()
         python = str(self.config.get("python") or backend / ".venv/bin/python")
         if not backend.is_dir() or not Path(python).is_file():
@@ -99,7 +101,7 @@ class AgentsHubSession:
             )
         # Bounded polling also detects setup failure without waiting the branch timeout.
         while True:
-            self.listener.settimeout(min(1, self.remaining()))
+            self.listener.settimeout(min(1, self.remaining() or 1))
             try:
                 self.connection, _ = self.listener.accept()
                 break
@@ -273,7 +275,9 @@ def controller(spec):
         pi_command = shlex.join([executable, *parts[1:]])
     unit = "te-agentshub-" + uuid4().hex
     (root / "unit.txt").write_text(unit)
-    timeout = int(spec["timeout_seconds"])
+    # Native HTTP/model operations retain their own budget without imposing a
+    # total lifetime on the sandbox or the control connection.
+    timeout = int(spec["timeout_seconds"]) or 600
     with replay_model_broker(
         routes, socket_path=root / "model-broker.sock", token=token, timeout_seconds=timeout,
     ) as broker:
@@ -308,6 +312,9 @@ def controller(spec):
             else "ProtectHome=tmpfs" if value == "ProtectHome=yes"
             else value for value in command
         ]
+        if not spec["timeout_seconds"]:
+            command = ["RuntimeMaxSec=infinity" if value.startswith("RuntimeMaxSec=") else value
+                       for value in command]
         # Reuse native isolation properties, changing only the worker entry point.
         index = command.index(python)
         command[index:] = [python, spec["runtime_path"], "worker", str(spec_path)]
@@ -438,7 +445,7 @@ def worker(spec):
     native._require_private_network_namespace()
     sidecar = ReplayModelSidecar(
         socket_path=Path(os.environ["AGENTSHUB_REPLAY_MODEL_SOCKET"]),
-        port=0, timeout_seconds=spec["timeout_seconds"],
+        port=0, timeout_seconds=spec["timeout_seconds"] or 600,
     )
     sidecar.start()
     try:
@@ -509,7 +516,7 @@ def worker(spec):
                 event_log.record(tenant, session_id, event_type, payload)
                 db.commit()
             connection.connect(str(Path(spec["root"]) / "control.sock"))
-            connection.settimeout(spec["timeout_seconds"])
+            connection.settimeout(spec["timeout_seconds"] or None)
             emit(connection, {"status": "succeeded", "session_id": session_id})
             with connection.makefile("rb") as stream:
                 expected = 1

@@ -68,6 +68,20 @@ def test_platform_target_package_exists(pkg_path: str):
     assert (pkg / "__init__.py").exists(), f"{pkg_path} is not an importable package (no __init__.py)"
 
 
+def test_builtin_prompt_sources_are_archived_by_topic():
+    from teamEvolver.prompts.mining.assets import COMPILER_SKILLS_ROOT
+
+    prompts = REPO_ROOT / "teamEvolver/prompts"
+    assert {path.name for path in prompts.glob("*.py")} == {"__init__.py"}
+    assert COMPILER_SKILLS_ROOT.resolve() == (prompts / "mining/compiler_skills").resolve()
+    assert list(COMPILER_SKILLS_ROOT.glob("*/SKILL.md")), "compiled Skills are missing"
+    assert {p for p in prompts.rglob("*.md") if not p.is_relative_to(COMPILER_SKILLS_ROOT)} == {
+        prompts / "README.md",
+    }, "prompt bodies belong in the Python templates"
+    legacy = REPO_ROOT / "team_miner/skill_miner/compiler_skills"
+    assert not list(legacy.rglob("SKILL.md")), "built-in compiler prompts must live under teamEvolver/prompts"
+
+
 @pytest.mark.parametrize("module", MODULE_API_PACKAGES)
 def test_module_api_exposes_create_router(module: str):
     mod = importlib.import_module(module)

@@ -14,6 +14,9 @@ import re
 from typing import Any
 
 from team_skills.library.frontmatter import render_skill_md
+from teamEvolver.prompts.mining.artifacts import (
+    BODY_PATCH_RULE as _RULE,
+)
 
 from .output_language import _natural_text, validate_artifact_headings
 
@@ -30,20 +33,6 @@ MAX_ATOM_TEXT_CHARS = 1200
 _ADD_KINDS = frozenset({"step", "limit", "example", "conflict"})
 _ATTACH_KINDS = frozenset({"condition", "example", "conflict"})
 _POLICY = {"language": "zh-CN"}
-_RULE = (
-    "当前 input_ids 必须逐项列出本批已查看的全部原文单元，不得漏项、重复或增加。"
-    "support_ids 只选择当前原文单元。旧 atom 目录是定位上下文，不是新的 Evidence。"
-    "已有相同步骤的新条件必须 attach 到其稳定 ID，勿因另一人物或来源重复 add 同一步骤。"
-    "add step 必须至少有一个 operative 原文单元支持，context 不能独立授权新增步骤。"
-    "attach 只能指向已有或本批新增的 step；条件、例外必须随所属动作保留。"
-    "只允许新增和标记未决 conflict，不允许覆盖、删除、合并旧 atom 或自动裁定冲突事实。"
-    "新 ID 从 next_atom_id 起，按 add 然后 attach 的顺序连续编号。"
-    "step_order 必须是全部已有及新增 step ID 的严格全排列，表示执行顺序，不是来源遍历顺序。"
-    "可以据本批 Evidence 调整顺序但不得删步骤或条件；无新增的顺序调整需在 no_change_reason 说明依据。"
-    "title 首次生成后冻结；后续必须原样返回。全部面向人的标题、文字和理由必须中文。"
-    "无新增时 add/attach 均为空，并填写中文 no_change_reason；有新增时该字段为空字符串。"
-    "容量不足返回完整 capacity schema，禁止截断来源、旧状态、条件或半份 patch。"
-)
 
 
 class BodyPatchError(ValueError):

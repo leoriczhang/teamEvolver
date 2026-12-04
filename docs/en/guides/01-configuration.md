@@ -107,8 +107,8 @@ Each tenant has 5 module rows in `tenant_configs`; default rows are written when
 | Module | Content | Write endpoint |
 | --- | --- | --- |
 | `session` | `datasource_schedule` and related | `PUT /api/datasource/schedule` |
-| `skills` | Bundle limits, evolution parameters, `model`, `prompt_overrides`, `stage_settings`, `experience_sync` | `/api/skill-evolution/settings`, `/api/skill-evolution/prompts/*`, `/api/model-settings`; the experience sync target has no dedicated endpoint |
-| `replay` | `concurrency` (default 2), `timeout_seconds` (600), `max_interactions` (4) | No dedicated endpoint |
+| `skills` | Bundle limits, evolution parameters, `model`, `prompt_overrides`, `stage_settings` | `/api/skill-evolution/settings`, `/api/skill-evolution/prompts/*`, `/api/model-settings` |
+| `replay` | `concurrency` (default 2), `timeout_seconds` (0, no total deadline), `max_interactions` (20) | `/api/replay/settings` |
 | `memory` | `aggregation` object | `POST /api/aggregation/settings` |
 | `miner` | Knowledge base mining roots and Skill | No dedicated endpoint |
 

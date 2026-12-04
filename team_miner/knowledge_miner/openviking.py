@@ -8,8 +8,7 @@ from teamEvolver.openviking import (
     ensure_directories,
 )
 from teamEvolver.openviking.compile import CompileClient
-
-from .default_skill import DEFAULT_LLM_WIKI_SKILL_BODY
+from teamEvolver.prompts.mining.wiki import DEFAULT_LLM_WIKI_SKILL_BODY
 
 DEFAULT_LLM_WIKI_SKILL_URI = "viking://agent/skills/llm-wiki"
 

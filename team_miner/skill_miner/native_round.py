@@ -14,6 +14,13 @@ from pathlib import Path
 
 from starlette.exceptions import HTTPException
 
+from teamEvolver.prompts.mining.native import (
+    COMPLETION_TASK_TEMPLATE,
+    COMPONENT_CATALOG_GUIDANCE,
+    METHOD_CATALOG_GUIDANCE,
+    ROUND_TASK_TEMPLATE,
+)
+
 from .mining_intent import intent_from_job
 from .native_compiler import METHOD_SCHEMA, NOTES_SCHEMA, PROTOCOL
 from .native_components import SOURCE_RESOURCE_PROTOCOL, SUPPORTED_PROTOCOLS, assemble_components
@@ -497,23 +504,15 @@ class NativeRoundMixin:
         for previous in range(1, number):
             await asyncio.to_thread(_cached_inputs, root / "round_inputs" / f"round-{previous}")
         instruction = (
-            f"任务：{job['name']}。第{number}轮，轮数上限{job['max_rounds']}。"
-            "一次 Compile 完成本轮全部方法和配套文件，不发布。"
-            "同一个 to 是本任务增量工作区，已有生成内容仅作修订上下文。"
-            "保留未受影响方法、原条件和Case ID。问题不能当答案，未解决事实继续报告。"
-            "只生成本次用户目标支持的完整方法。\nmining_intent="
+            ROUND_TASK_TEMPLATE.format(name=job['name'], number=number, max_rounds=job['max_rounds'])
             + json.dumps(intent_from_job(job), ensure_ascii=False)
             + output_language_instruction(policy)
             + "\n原文与补证引用仅允许已冻结的文件URI；禁止引用产物作为Evidence。"
             + "revision/下文件是人工编辑的产物上下文，按其明确修改要求修订，不能作为事实来源。"
-            + ("\n其中 revision/method-catalog.json 由上一轮已复核 METHOD.json 确定性复制，"
-               "仅是旧身份与边界索引，不是人工新增要求或 Evidence；"
-               "用于判断影响范围，不表示本轮必须重写目录中的所有方法。"
+            + (METHOD_CATALOG_GUIDANCE
                if any(item["kind"] == "context" and item["relative_path"] == "revision/method-catalog.json"
                       for item in entries) else "")
-            + ("\nrevision/component-catalog.json 同样是从上一轮已复核产物确定性复制的组件目录与摘要，"
-               "包含原有文件路径、CaseID和来源声明；不是人工新增要求或Evidence。"
-               "据此保留既有组件身份，全文仍从本次提供的历史target召回。"
+            + (COMPONENT_CATALOG_GUIDANCE
                if any(item["kind"] == "context" and item["relative_path"] == "revision/component-catalog.json"
                       for item in entries) else "")
             + str(job.get("native_repair_instruction") or "")
@@ -522,9 +521,7 @@ class NativeRoundMixin:
         from .mining_completion import completion_only
         if completion_only(job):
             instruction = (
-                f"任务：{job['name']}。第{number}轮。按冻结编译 Skill 的业务边界生成独立 Skill 与配套资源。"
-                "本轮一次 Compile；有界分工、文件分段写入，不生成 benchmark 或验证案例。"
-                "只记录挖掘完成状态，不要求内容验收；未决关系如实写入产物。\nmining_intent="
+                COMPLETION_TASK_TEMPLATE.format(name=job['name'], number=number)
                 + json.dumps(intent_from_job(job), ensure_ascii=False)
                 + output_language_instruction(policy)
                 + "\n原始来源和实际补证才是 Evidence，已有产物只是修订上下文。"

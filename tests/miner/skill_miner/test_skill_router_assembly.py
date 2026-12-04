@@ -10,7 +10,7 @@ import yaml
 from tests.miner.skill_miner.support import COMPILER_ROOT
 from tests.miner.skill_miner.support.knowledge_skill_preparation import identity, put
 
-SCRIPT = COMPILER_ROOT / "compiler_skills/skill-router-v4/scripts/assemble_router.py"
+SCRIPT = COMPILER_ROOT / "skill-router-v4/scripts/assemble_router.py"
 SPEC = importlib.util.spec_from_file_location("router_assembly_v4", SCRIPT)
 ASSEMBLE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(ASSEMBLE)

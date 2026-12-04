@@ -6,6 +6,10 @@ import re
 from copy import deepcopy
 from pathlib import Path
 
+from teamEvolver.prompts.mining.common import (
+    EXACT_UNIT_GUIDANCE,
+)
+
 from . import bounded_compile_plan as planning
 from .source_units import PROTOCOL, SourceUnitCapacityError, _json, _sha, load_source_unit, load_source_units
 
@@ -44,25 +48,6 @@ def retained_structural_ids(root: Path, unit: dict) -> set[str]:
             or not all(neutral_structure(original) for original in originals)):
         raise ValueError("Retained structural source coverage changed its original syntax or SHA")
     return {row["id"] for row in rows}
-
-EXACT_UNIT_GUIDANCE = (
-    "This frozen packet uses te-exact-source-units.v1. Each packet.evidence entry is one complete "
-    "original Markdown table row, paragraph, heading, table header or code block with exact offsets "
-    "and SHA. Its ordinal is a SOURCE UNIT ordinal, NOT an archived transport chunk ordinal; "
-    "ordinals lists its original archived chunks. The metadata is host bookkeeping, not business "
-    "Evidence. source_refs and context_refs explicitly select the exact unit handles in "
-    "derived_controls.reference_map. Do not cite a whole file URI, a bare numeric row ID, an "
-    "unassigned handle or merely a nearby row. A table header defines columns, not the applicability "
-    "of all other rows. Structural context_unit_ids are not automatically shared business rules. "
-    "Every assigned unit must remain covered by methods, facts or deferred, including contextual "
-    "headings and separators; factual structure may be represented together without inventing a "
-    "method. Select all and only complete units supporting each method's actions and conditions; "
-    "different rows sharing one original chunk must not acquire each other's personas, amounts, "
-    "exceptions or ordering. Preserve source contradictions as unresolved source issues, never "
-    "silently repair original figures or names. The output remains exactly skill-miner.index.v2: "
-    "do not output new fields, offsets, SHA, URIs or host source_unit_bindings. Full archived source "
-    "units and their identity are recovered by TE from the selected handles."
-)
 
 
 def render_source_unit_extract_compiler(base_body: str) -> str:

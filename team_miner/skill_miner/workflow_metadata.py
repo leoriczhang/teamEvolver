@@ -7,6 +7,10 @@ import hashlib
 import json
 from typing import Any
 
+from teamEvolver.prompts.mining.workflow import (
+    WORKFLOW_METADATA_RULE as _RULE,
+)
+
 from . import bounded_compile_plan as planning
 from .output_language import _natural_text, validate_artifact_headings
 from .workflow_partition import MAX_METHODS, _check_record, _provenance
@@ -16,11 +20,6 @@ OUTPUT_SCHEMA = "skill-miner.workflow-metadata.v1"
 MAX_CONTROLS_CHARS = 40000
 MAX_OUTPUT_CHARS = 12000
 CANDIDATE_FIELDS = frozenset({"name", "task", "trigger", "inputs", "outputs", "boundary", "rationale"})
-_RULE = (
-    "Describe only this complete assigned workflow. Method indexes and source relationships are planning "
-    "context, not Evidence. The host restores every member's exact source bindings and original method identity. "
-    "Do not repartition, invent a parent, widen a narrow method or turn static facts into procedures."
-)
 
 
 class WorkflowMetadataManifestError(ValueError):

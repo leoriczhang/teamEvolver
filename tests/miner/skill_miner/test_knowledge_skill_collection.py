@@ -7,7 +7,7 @@ import pytest
 from tests.miner.skill_miner.support import COMPILER_ROOT
 from tests.miner.skill_miner.support.knowledge_skill_preparation import Workspace, identity, put
 
-SCRIPT = COMPILER_ROOT / "compiler_skills/knowledge-point-v7/scripts/prepare_point.py"
+SCRIPT = COMPILER_ROOT / "knowledge-point-v7/scripts/prepare_point.py"
 PREP = None
 
 

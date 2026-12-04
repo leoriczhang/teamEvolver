@@ -93,7 +93,7 @@ def make_context(
         treatment=ReplayTreatment(branch, copy.deepcopy(skill)),
         materials=tuple(copy.deepcopy(case.get("materials") or [])),
         context_snapshot=copy.deepcopy(snapshot) if snapshot is not None else _snapshot(case, source),
-        timeout_seconds=max(1, min(1800, int(timeout))),
+        timeout_seconds=max(0, int(timeout)),
         source_session=copy.deepcopy(dict(source)),
         source_turn_num=max(1, int((case.get("provenance") or {}).get("turn_num") or 1)),
     )
@@ -395,7 +395,7 @@ def _evaluate_case(job_id, job, case, source, factory, timeout, max_interactions
 
 def evaluate_job(
     job_id: str, *, job: dict[str, Any] | None = None, case_index: int | None = None,
-    timeout: int = 600, keep_sandbox: bool = False,
+    timeout: int = 0, keep_sandbox: bool = False,
     max_interactions: int = DEFAULT_REPLAY_CONFIG["max_interactions"],
 ) -> dict[str, Any]:
     del keep_sandbox  # Factory sessions own cleanup, including on failure.
@@ -452,7 +452,7 @@ def main() -> None:
     parser.add_argument("--job-id")
     parser.add_argument("--job-file")
     parser.add_argument("--case", type=int)
-    parser.add_argument("--timeout", type=int, default=600)
+    parser.add_argument("--timeout", type=int, default=0, help="Total branch deadline in seconds; 0 disables it")
     parser.add_argument("--max-interactions", type=int, default=4)
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--json", action="store_true")

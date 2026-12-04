@@ -54,7 +54,7 @@ teamEvolver/            platform layer
 ├── context/            Agent Context gateway
 └── cli/                teamEvolver command line
 session_ingestion/      Session push, data source pull, mandatory analysis stages
-team_skills/            Skill library, Candidate, Evolution, Experience, Transfer, Workbench
+team_skills/            Skill library, Candidate, Evolution, Transfer, Workbench
 team_replay/            True Replay, Test Dataset, ReplayAdapterFactory
 team_memory/            team Memory aggregation, DreamCycle maintenance, Memory Replay
 team_miner/             mining module composition entrypoints
@@ -93,7 +93,7 @@ These rules are checked statically by `tests/contracts/test_dependencies.py`, `t
 - The default lease is 60 seconds, renewed by heartbeat; after a failed renewal no new external side effects may start.
 - Failures retry up to 3 times by default with 5/30/120 second backoff plus jitter.
 - When the upstream result is unknown the task enters `reconciling` and is reconciled by idempotency key instead of being resubmitted blindly.
-- `resource_leases` control tenant concurrency and exclusive resources such as Memory target trees and experience delivery; `tenant_usage` counts logical tasks.
+- `resource_leases` control tenant concurrency and exclusive resources such as Memory target trees; `tenant_usage` counts logical tasks.
 - Workers create independent loops per active tenant. The `runtime:tenant-worker` resource lease elects one execution owner across replicas. Collection, normalization, splitting, archival, analysis, evolution, replay and background work reserve separate capacity, so long analysis does not occupy another tenant's slots or ingestion stages.
 - Tenant settings persist execution capacity in the `runtime` module of `tenant_configs`, refreshed approximately every five seconds. Defaults are collection 1, each ingestion stage 1, analysis 2 and evolution/replay/background 1 each; task concurrency accepts 1–32. Model concurrency defaults to 8 (range 1–8); queue capacity defaults to 64 (range 1–10000, including running requests and at least model concurrency). Shrinking capacity stops claims for that stage and drains running work. Disabling a tenant also stops claims and drains work. Model thread pools and bounded queues are isolated per tenant. Work above a tenant's capacity still waits; provider limits and host resources remain external constraints.
 - Tenant administrators read and update capacity through `GET/PUT /api/tenants/{tenant_id}/runtime-config`. PUT accepts `expected_revision` and `config`; invalid settings return 400, stale revisions 409 and missing module configuration 503. Live capacity does not change a job's frozen business inputs.
@@ -114,7 +114,7 @@ The closed set of Handler kinds is `teamEvolver/runtime/tasks.py:TASK_KINDS`:
 | Module | kind |
 | --- | --- |
 | session_ingestion | `session.pull`, `session.normalize`, `session.analyze`, `session.archive` |
-| team_skills | `skill.evolve`, `skill.validate`, `skill.transfer`, `experience.sync` |
+| team_skills | `skill.evolve`, `skill.validate`, `skill.transfer` |
 | team_replay | `replay.run`, `dataset.run` |
 | team_memory | `memory.aggregate`, `memory.compile`, `memory.replay` |
 | team_miner | `miner.track_compile`, `miner.rebuild_index` |

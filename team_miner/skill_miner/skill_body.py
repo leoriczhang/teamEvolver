@@ -7,28 +7,13 @@ import json
 from pathlib import Path
 
 from team_skills.library.frontmatter import render_skill_md
+from teamEvolver.prompts.mining.artifacts import (
+    INCREMENTAL_BODY_RULE as RULE,  # noqa: F401 - legacy import path
+)
 
 from . import bounded_compile_plan as planning
 
 PROTOCOL = "te-incremental-skill-body.v1"
-RULE = """Maintain ONE complete reusable method for the assigned candidate. The previous_body control is an
-unreviewed generated working copy from this SAME candidate and round, not new Evidence. Read the current raw
-Evidence and integrate its relevant additions into that copy. Output the entire updated method, never append
-another complete version for a persona, source or scenario. Keep one procedure with conditional branches and
-parameterized examples. Preserve earlier supported steps, conditions, exceptions, source citations and unresolved
-conflicts; do not silently discard them when compressing. Current raw Evidence may correct an earlier draft error;
-explain conflicting source claims instead of choosing one as fact. Optional steps stay optional, added durations
-stay additions, and consent prerequisites stay attached to the corresponding action. Example amounts, names and
-company facts are parameters of their stated scenarios, not universal rules. Preserve the source task boundary;
-illustrative or training material must not become authorization for real-world purchase or eligibility decisions.
-Do not copy long dialogues, invent steps from reference tables, or extend the candidate into neighboring methods.
-Prefer a concise method organized by trigger, inputs, ordered actions/branches, completion and limits; detail must
-serve execution. Return skill-miner.section.v1 with exactly schema_version, input_ids (ONLY all CURRENT assigned
-raw chunk IDs), a short method title and complete Markdown content without frontmatter, at most 10000 characters.
-The complete JSON must fit 12000 characters. If the CURRENT batch adds no applicable rule or correction, return
-skill-miner.section-skip.v1 with exactly schema_version, input_ids and reason; TE retains the previous working copy.
-This skip records inspected current scope, never a whole-method Evidence gap. Every source batch remains archived;
-the final Skill contains the latest integrated method, not the concatenation of working copies."""
 
 
 def previous_body(root: Path, name: str, section_count: int) -> dict:

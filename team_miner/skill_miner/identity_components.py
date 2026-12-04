@@ -7,6 +7,10 @@ import hashlib
 import json
 from pathlib import Path
 
+from teamEvolver.prompts.mining.identity import (
+    CONSOLIDATION_CONTROLS_RULE,
+)
+
 PROTOCOL = "te-candidate-consolidation.v1"
 
 
@@ -44,7 +48,5 @@ def controls(root: Path, name: str) -> dict:
         "consolidation_protocol": PROTOCOL,
         "component_contracts": [row["candidate"] for row in record["members"]],
         "component_contracts_are_evidence": False,
-        "component_rule": "Keep one complete parent method; preserve every source-supported member condition "
-        "and branch at its owning step. Components are identity context, not factual Evidence. "
-        "Do not concatenate duplicate workflows, discard a refinement or invent an independent child goal.",
+        "component_rule": CONSOLIDATION_CONTROLS_RULE,
     }

@@ -103,6 +103,51 @@ async def test_dispatcher_does_not_start_http_when_thread_budget_is_expired(mode
 
 
 @pytest.mark.asyncio
+async def test_timeout_falls_back_through_configured_models_in_order(monkeypatch):
+    client = llm.AsyncLLMClient(
+        api_key="test", tenant_id="fallback-test", max_concurrency=1,
+        fallback_models=["deepseek-v4-1-flash-261017", "doubao-seed-evolving"],
+    )
+    seen = []
+
+    async def fake_chat(messages, *, deadline=None, **kwargs):
+        seen.append(kwargs.get("model"))
+        if kwargs.get("model") != "doubao-seed-evolving":
+            raise TimeoutError("model stalled")
+        return "ok"
+
+    monkeypatch.setattr(client, "_chat", fake_chat)
+    try:
+        assert await client.chat([], total_timeout_seconds=1) == "ok"
+    finally:
+        client._client.close()
+        llm._reset_dispatchers_for_testing()
+    assert seen == [client.model, "deepseek-v4-1-flash-261017", "doubao-seed-evolving"]
+
+
+@pytest.mark.asyncio
+async def test_non_timeout_failures_do_not_fall_back(monkeypatch):
+    client = llm.AsyncLLMClient(
+        api_key="test", tenant_id="fallback-error-test", max_concurrency=1,
+        fallback_models=["deepseek-v4-1-flash-261017"],
+    )
+    seen = []
+
+    async def fake_chat(messages, *, deadline=None, **kwargs):
+        seen.append(kwargs.get("model"))
+        raise ValueError("invalid request")
+
+    monkeypatch.setattr(client, "_chat", fake_chat)
+    try:
+        with pytest.raises(ValueError):
+            await client.chat([], total_timeout_seconds=1)
+    finally:
+        client._client.close()
+        llm._reset_dispatchers_for_testing()
+    assert seen == [client.model]
+
+
+@pytest.mark.asyncio
 async def test_sdk_negotiation_and_stream_fallback_share_remaining_budget(model, monkeypatch):
     requests = []
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 
+from teamEvolver.storage.artifacts import ArtifactStore
 from teamEvolver.storage.json_snapshots import JsonSnapshots
 
 from ._util import stable_hash
@@ -11,6 +12,24 @@ from .datasets.repository import DatasetConflict, DatasetError, DatasetNotFound,
 
 DOMAINS = {"skill", "memory", "dataset"}
 MAX_REPLAY_INPUT_BYTES = 96 * 1024 * 1024
+
+
+def reusable_execution(result, *, full_ab):
+    from .completion import candidate_complete
+
+    pairs = result.get("cases") or []
+    if full_ab:
+        # Keep a finished real pair even if one side was still awaiting the
+        # judge. A candidate-only success cannot mask a failed baseline.
+        returned = {"completed", "checklist_incomplete", "assessment_pending"}
+        return bool(pairs) and all(
+            (pair.get(branch) or {}).get("ok") is True
+            and (pair.get(branch) or {}).get("status") in returned
+            for pair in pairs for branch in ("baseline", "candidate")
+        )
+    return candidate_complete(result) or any(
+        (pair.get("candidate") or {}).get("status") == "assessment_pending" for pair in pairs
+    )
 
 
 class ReplayRepository:
@@ -92,8 +111,7 @@ class ReplayRepository:
 
     async def reusable_candidate_cases(self, conn, job):
         """Reuse only matching Candidate revision, materials, scope and execution."""
-        from .completion import candidate_complete
-
+        full_ab = job.get("validation_method", "full_ab") == "full_ab"
         rows = await conn.fetch(
             f"SELECT run_id FROM {self.table('skill')} WHERE subject_id=$1 "
             "ORDER BY created_at DESC LIMIT 30", job["skill_ids"][0],
@@ -102,7 +120,7 @@ class ReplayRepository:
         for row in rows:
             run = await self.get(conn, "skill", row["run_id"])
             previous = run["input"].get("job") or {}
-            if job.get("validation_method") == "full_ab" and previous.get("validation_method", "full_ab") != "full_ab":
+            if full_ab and previous.get("validation_method", "full_ab") != "full_ab":
                 continue
             if any(previous.get(k) != job.get(k) for k in (
                 "job_id", "candidate_revision", "candidate_skill", "current_skill",
@@ -115,9 +133,7 @@ class ReplayRepository:
             if not matching:
                 continue
             for case_id, result in (await self.cases(conn, "skill", row["run_id"])).items():
-                pending = any(p.get("candidate", {}).get("status") == "assessment_pending"
-                              for p in result.get("cases") or [])
-                if case_id in matching and case_id not in reusable and (candidate_complete(result) or pending):
+                if case_id in matching and case_id not in reusable and reusable_execution(result, full_ab=full_ab):
                     reusable[case_id] = {**result, "reused_from": row["run_id"]}
         return reusable
 
@@ -136,6 +152,7 @@ class ReplayRepository:
                 "candidate_completed": int(row["candidate_completed"])}
 
     async def save_case(self, conn, *, tenant_id, domain, run_id, case, result):
+        result = await ArtifactStore(self.tx, tenant_id).pack_result(conn, result)
         await conn.execute(
             f"INSERT INTO {self.table(domain, 'cases')} "
             "(tenant_id,run_id,case_id,input_hash,result,result_hash) VALUES($1,$2,$3,$4,$5::jsonb,$6) "
@@ -148,6 +165,10 @@ class ReplayRepository:
         )
 
     async def finish(self, conn, domain, run_id, result):
+        tenant_id = await conn.fetchval(f"SELECT tenant_id FROM {self.table(domain)} WHERE run_id=$1", run_id)
+        if tenant_id is None:
+            raise DatasetNotFound("Replay run not found")
+        result = await ArtifactStore(self.tx, tenant_id).pack_result(conn, result)
         await conn.execute(
             f"UPDATE {self.table(domain)} SET result=$2::jsonb,finished_at=now() WHERE run_id=$1 AND result IS NULL",
             run_id, json.dumps(result),

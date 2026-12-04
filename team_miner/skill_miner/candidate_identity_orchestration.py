@@ -1,6 +1,8 @@
 # ruff: noqa: F401
 from __future__ import annotations
 
+from teamEvolver.prompts.mining.common import WORKFLOW_PLANNING_RULE
+
 from .candidate_identity_orchestration_helpers import (
     BUSINESS_FIELDS,
     CONSOLIDATING_PARTITION_PROTOCOL,
@@ -123,7 +125,7 @@ class CandidateIdentityMixin:
             compiler = render_workflow_identity_compiler(base)
         else:
             rule = GROUP_RULE
-            from .workflow_planning import WORKFLOW_PLANNING_PROTOCOL, WORKFLOW_PLANNING_RULE
+            from .workflow_planning import WORKFLOW_PLANNING_PROTOCOL
             if state.get("workflow_planning_protocol") == WORKFLOW_PLANNING_PROTOCOL:
                 rule += "\n" + WORKFLOW_PLANNING_RULE
             compiler = render_single_stage_compiler(base, "identity_group", rule)

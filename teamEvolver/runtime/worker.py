@@ -81,6 +81,7 @@ async def process_once(
     max_attempts: int = DEFAULT_MAX_ATTEMPTS,
     tenants: Sequence[str] = ("default",),
     kinds: Sequence[str] | None = None,
+    task_ids: Sequence[str] | None = None,
     stats: WorkerStats | None = None,
     rand: Callable[[], float] | None = None,
 ) -> ClaimedTask | None:
@@ -96,7 +97,9 @@ async def process_once(
     rand = rand or (lambda: random.uniform(0.0, 1.0))
 
     for tenant_id in tenants:
-        claimed = await _claim(services, tenant_id, owner_id=owner_id, lease_seconds=lease_seconds, kinds=kinds)
+        scope = {"task_ids": task_ids} if task_ids is not None else {}
+        claimed = await _claim(services, tenant_id, owner_id=owner_id, lease_seconds=lease_seconds,
+                               kinds=kinds, **scope)
         if claimed is None:
             continue
         stats.claimed += 1
@@ -150,9 +153,11 @@ async def _run_renewing(handler, task, services, owner_id, lease_seconds):
                 await work
 
 
-async def _claim(services: RuntimeServices, tenant_id: str, *, owner_id: str, lease_seconds: float, kinds):
+async def _claim(services: RuntimeServices, tenant_id: str, *, owner_id: str, lease_seconds: float, kinds,
+                 **scope):
     async with services.tx.tenant_tx(tenant_id) as conn:
-        return await services.tasks.claim(conn, owner_id=owner_id, lease_seconds=lease_seconds, kinds=kinds)
+        return await services.tasks.claim(conn, owner_id=owner_id, lease_seconds=lease_seconds, kinds=kinds,
+                                          **scope)
 
 
 async def _write(

@@ -10,6 +10,10 @@ import hashlib
 import json
 import re
 
+from teamEvolver.prompts.mining.artifacts import (
+    BODY_INSERT_RULE as RULE,  # noqa: F401 - legacy import path
+)
+
 from . import bounded_compile_plan as planning
 from .output_language import validate_artifact_headings
 
@@ -18,28 +22,6 @@ SCHEMA = "skill-miner.body-insert.v1"
 CAPACITY_SCHEMA = "skill-miner.body-insert.capacity.v1"
 PROJECTION_SCHEMA = "skill-miner.integrated-body.v2"
 MAX_BODY_CHARS = 60000
-RULE = """For packets with derived_controls.body_insert, use the following contract instead of
-rewriting a complete Skill. previous_body is the complete generated draft for THIS candidate and round,
-not new Evidence. Read it completely and inspect all current raw Evidence. Return exactly schema_version
-skill-miner.body-insert.v1, base_body_sha256, input_ids, title, insert and no_change_reason. Preserve the
-exact frozen Chinese title, base hash and ALL current input IDs. insert is a list of objects with exactly
-anchor_id, text, support_ids. Each anchor_id comes from body_insert.anchors; the host inserts text at the
-END of that section, before the next heading. Each text is at most 1200 characters and support_ids is a
-nonempty subset of current raw input IDs. Only add genuinely new operational conditions, exceptions,
-concise steps or parameterized examples within the candidate's task/trigger/boundary. Attach conditions
-to their corresponding section. Do not repeat steps, copy whole dialogues, or introduce neighboring
-workflows or persona versions. Never return old paragraphs or another complete body. The host preserves
-all existing text, timing, consent prerequisites, citations and unresolved issues byte for byte. If raw
-Evidence conflicts with a draft claim, add an explicit Chinese unresolved correction/conflict note at
-that claim's section; do not treat the draft as trusted Evidence or invent a resolution. Keep optional
-steps optional, additional time additional, example names/amounts/company claims as source parameters,
-and training separate from real purchase/eligibility decisions. All new text/reasons/headings are Chinese.
-No new rule: insert=[] and give a Chinese no_change_reason; otherwise no_change_reason="". The entire
-JSON must fit 12000 characters. If CURRENT additions need a smaller source batch, return exactly
-schema_version=skill-miner.body-insert.capacity.v1, base_body_sha256, input_ids, reason (Chinese, <=400).
-Do not omit inputs, truncate raw sources, overwrite old conditions or return a whole-section revision.
-Packets without body_insert retain the integrated-body contract below.
-"""
 
 
 def body_sha(previous: dict) -> str:

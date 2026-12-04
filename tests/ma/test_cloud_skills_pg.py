@@ -13,7 +13,10 @@ from team_ma.discovery import discover_connection, read_skill_zip
 from team_ma.repository import MARepository
 from team_ma.schemas import validate_config
 from team_ma.skill_writes import write_skill
+from team_skills.candidates.repository import CandidateRepository
 from team_skills.config import BundleLimits
+from team_skills.evolution.rebase import rebase_candidate
+from team_skills.library.bundle import encode_bundle_payload
 from team_skills.library.repository import SkillLibraryRepository
 from team_skills.library.store import skill_scope
 from teamEvolver.app import build_role_services
@@ -42,6 +45,8 @@ class NativeSkills:
         return MAClient(base, token, transport=httpx.MockTransport(self.respond))
 
     def respond(self, request):
+        if request.url.path.endswith("/sessions"):
+            return httpx.Response(200, json={"data": []})
         path = request.url.path.removeprefix("/api/v3/")
         if path == "sessions":
             return httpx.Response(200, json={"data": []})
@@ -189,6 +194,118 @@ def test_cloud_latest_is_authority_without_importing_a_team_version(pg_env):
             async with skill_scope(services, "beta"):
                 async with pg_env.tx.tenant_tx("beta") as conn:
                     assert await SkillLibraryRepository(pg_env.tx).list_skills(conn) == []
+        finally:
+            reset_current_tenant(token)
+    asyncio.run(run())
+
+
+def test_independent_experience_cloud_readback_preserves_formal_candidate(pg_env):
+    async def run():
+        tenant, name = "alpha", "note-craft"
+        token = set_current_tenant(TenantContext(tenant))
+        try:
+            remote = NativeSkills()
+            remote.archives[2] = skill_zip(body="Cloud latest\n\nOptional reference: references/experience/\n")
+            services, ma, _ = await setup(pg_env, remote)
+            library, candidates = SkillLibraryRepository(pg_env.tx), CandidateRepository(pg_env.tx)
+            path = "references/experience/preview.md"
+            async with skill_scope(services, tenant):
+                async with pg_env.tx.tenant_tx(tenant) as conn:
+                    head, baseline = await library.read_current_bundle(conn, name)
+                    proposal = {**baseline, "SKILL.md": baseline["SKILL.md"] + b"\nFormal change\n"}
+                    candidate = await candidates.create(
+                        conn, tenant_id=tenant, skill_name=name, bundle=proposal, limits=BundleLimits(), base_version=2,
+                        detail={"baseline_identity": {"connection_id": "notes", "skill_id": "remote-note"},
+                                "baseline_bundle": encode_bundle_payload(baseline)},
+                    )
+                    approved = {**baseline, path: b"# Preview\n\nTry a preview cut."}
+                    await library.commit_bundle(
+                        conn, tenant_id=tenant, name=name, bundle=approved, mutation_id="independent-preview",
+                        limits=BundleLimits(), base_version=2, source="experience-review",
+                        metadata={"review_type": "experience_review", "experience": {
+                            "sources": [{"path": path, "sources": [{"session_id": "session", "turn": 1}]}],
+                        }},
+                    )
+                    task = await services.tasks.claim(conn, owner_id="test", lease_seconds=300, kinds=["ma.skill"])
+                    operation = await ma.operation(conn, task.task_id)
+                    connection = await ma.connection(conn, "notes")
+            async with remote.client() as client:
+                result = await write_skill(task, services, client, connection, operation)
+            assert result["version"] == 3 and result["readback_verified"] is True
+            async with skill_scope(services, tenant):
+                async with pg_env.tx.tenant_tx(tenant) as conn:
+                    latest = await library.lock_evolution_head(conn, name)
+                    item = await candidates.require(conn, candidate["candidate_id"], for_update=True)
+                    assert item["status"] == "open" and item["revision"] == 1
+                    assert latest["evolution_reset_at"] == head["evolution_reset_at"]
+                    fused = await rebase_candidate(conn, pg_env.tx, tenant_id=tenant, item=item, head=latest,
+                                                   limits=BundleLimits())
+                    assert fused["base_version"] == 3 and fused["revision"] == 2
+                    assert await candidates.read_bundle(conn, fused["candidate_id"]) == {
+                        **proposal, path: approved[path],
+                    }
+        finally:
+            reset_current_tenant(token)
+    asyncio.run(run())
+
+
+def test_staged_experience_force_publishes_formal_candidate_once(pg_env):
+    from team_skills.config import SkillsModuleConfig
+    from team_skills.evolution.candidate_pipeline import run_validation, submit_validation
+    from team_skills.evolution.experience_staging import stage_experience
+
+    async def run():
+        tenant, name = "alpha", "note-craft"
+        token = set_current_tenant(TenantContext(tenant))
+        try:
+            remote = NativeSkills()
+            services, ma, _ = await setup(pg_env, remote)
+            library, candidates = SkillLibraryRepository(pg_env.tx), CandidateRepository(pg_env.tx)
+            path, markdown = "references/experience/Preview.md", "# Preview\n\nTry a preview cut."
+            async with skill_scope(services, tenant):
+                async with pg_env.tx.tenant_tx(tenant) as conn:
+                    head = await library.lock_evolution_head(conn, name)
+                    baseline = await library.read_version_bundle(conn, name, head["version"])
+                    proposal = {**baseline, "SKILL.md": baseline["SKILL.md"] + b"\nFormal change\n"}
+                    item = await candidates.create(
+                        conn, tenant_id=tenant, skill_name=name, bundle=proposal, limits=BundleLimits(),
+                        base_version=2, detail={
+                            "baseline_identity": {
+                                k: head[k] for k in ("backend", "skill_id", "connection_id", "version")
+                            },
+                            "baseline_bundle": encode_bundle_payload(baseline),
+                        },
+                    )
+                    staged, status = await stage_experience(
+                        conn, pg_env.tx, tenant_id=tenant, head=head, published=baseline, limits=BundleLimits(),
+                        notes=[{"path": path, "markdown": markdown, "sources": [{"session_id": "one", "turn": 1}]}],
+                        actor="experience-distillation",
+                    )
+                    assert status == "merged_into_candidate" and staged["candidate_id"] == item["candidate_id"]
+                    assert staged["revision"] == 2 and (await library.get_skill(conn, name))["version"] == 2
+                    await submit_validation(
+                        conn, services, tenant_id=tenant, candidate_id=item["candidate_id"], command_id="force:new",
+                        config=SkillsModuleConfig(1, {}), actor="admin", revision=2, mode="force",
+                    )
+                    task = await services.tasks.claim(
+                        conn, owner_id="test", lease_seconds=300, kinds=["skill.validate"],
+                    )
+                await run_validation(task, services)
+                async with pg_env.tx.tenant_tx(tenant) as conn:
+                    cloud_task = await services.tasks.claim(
+                        conn, owner_id="test", lease_seconds=300, kinds=["ma.skill"],
+                    )
+                    operation = await ma.operation(conn, cloud_task.task_id)
+                    connection = await ma.connection(conn, "notes")
+            async with remote.client() as client:
+                result = await write_skill(cloud_task, services, client, connection, operation)
+            assert result["version"] == 3 and result["readback_verified"] is True
+            files = read_skill_zip(remote.archives[3]).files
+            assert files[path] == markdown.encode() and b"Formal change" in files["SKILL.md"]
+            async with pg_env.tx.tenant_tx(tenant) as conn:
+                published = await candidates.require(conn, item["candidate_id"])
+                assert published["status"] == "published" and published["published_version"] == 3
+                assert published["decision"]["validation_verdict"] == "not_run"
         finally:
             reset_current_tenant(token)
     asyncio.run(run())
@@ -457,13 +574,73 @@ def test_explicit_empty_candidate_targets_require_a_member_before_upload(pg_env)
     asyncio.run(run())
 
 
+async def passed_full_replay(job, config):
+    return {"verdict": "accept", "validation_method": "full_ab",
+            "ab_verdict": "accept", "ab_completed": 1,
+            "runtime_gate": {"status": "passed"}}
+
+
+def test_new_candidate_uses_direct_sessions_and_freezes_source_agent(pg_env):
+    async def run():
+        from team_skills.candidates.repository import CandidateRepository
+        from team_skills.config import load_skills_config
+        from team_skills.evolution.candidate_pipeline import run_validation, submit_validation
+        from team_skills.library.store import scoped_handler
+
+        token = set_current_tenant(TenantContext("alpha"))
+        try:
+            remote = NativeSkills()
+            services, repo, _ = await setup(pg_env, remote)
+            services.extras["skill_replay"] = passed_full_replay
+            candidates = CandidateRepository(pg_env.tx)
+            async with pg_env.tx.tenant_tx("alpha") as conn:
+                original = await repo.connection(conn, "notes")
+                await repo.save(conn, tenant_id="alpha", connection_id="other",
+                                config={**original["config"], "entry_agent_id": "other-root"})
+                item = await candidates.create(
+                    conn, tenant_id="alpha", skill_name="new-notes", base_version=0,
+                    proposed_action="create", bundle=read_skill_zip(skill_zip("new-notes", "New skill")).files,
+                    limits=BundleLimits(), detail={
+                        "session_ids": ["source"],
+                        "execution_provenance": [
+                            {"session_id": "background", "connection_id": "other", "entry_agent_id": "other-root"},
+                            {"session_id": "source", "connection_id": "notes", "entry_agent_id": "root"},
+                        ],
+                    },
+                )
+            async with skill_scope(services, "alpha"):
+                async with pg_env.tx.tenant_tx("alpha") as conn:
+                    command = await submit_validation(
+                        conn, services, tenant_id="alpha", candidate_id=item["candidate_id"],
+                        command_id="source-replay",
+                        config=await load_skills_config(services.extras["config_repo"], conn),
+                        actor="admin", revision=1, mode="auto",
+                    )
+                    assert command["payload"]["connection_id"] == "notes"
+                    assert command["payload"]["publication_target"]["agent_ids"] == ["root"]
+                    task = await services.tasks.claim(conn, owner_id="test", lease_seconds=300,
+                                                      kinds=["skill.validate"])
+            await scoped_handler(run_validation)(task, services)
+            async with pg_env.tx.tenant_tx("alpha") as conn:
+                cloud_task = await services.tasks.claim(conn, owner_id="test", lease_seconds=300, kinds=["ma.skill"])
+                operation = await repo.operation(conn, cloud_task.task_id)
+                assert operation["connection_id"] == "notes"
+                assert operation["input"]["request"]["agents"] == ["root"]
+                connection = await repo.connection(conn, "notes")
+            async with remote.client() as client:
+                result = await write_skill(cloud_task, services, client, connection, operation)
+            assert result["bound_agents"] == ["root"]
+            assert {"type": "custom", "skill_id": "remote-new", "version": "1"} in remote.agent["skills"]
+            async with pg_env.tx.tenant_tx("alpha") as conn:
+                assert (await candidates.require(conn, item["candidate_id"]))["status"] == "published"
+                assert not await repo.resources(conn, "other", kind="skill")
+        finally:
+            reset_current_tenant(token)
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("readback_fails", [False, True])
-def test_forced_cloud_candidate_preserves_review_and_waits_for_readback(pg_env, monkeypatch, readback_fails):
-    async def forbidden(*args, **kwargs):
-        raise AssertionError("Forced publication must not assess or freeze replay inputs")
-
-    monkeypatch.setattr("team_skills.evolution.model.model_for", forbidden)
-
+def test_validated_cloud_candidate_preserves_replay_and_waits_for_readback(pg_env, readback_fails):
     async def run():
         from team_skills.candidates.repository import CandidateRepository
         from team_skills.config import load_skills_config
@@ -474,7 +651,7 @@ def test_forced_cloud_candidate_preserves_review_and_waits_for_readback(pg_env, 
         try:
             remote = NativeSkills()
             services, repo, _ = await setup(pg_env, remote)
-            services.extras["ma_freeze_replay"] = forbidden
+            services.extras["skill_replay"] = passed_full_replay
             candidates = CandidateRepository(pg_env.tx)
             review = {"candidate_revision": 1, "recommended_publish": False,
                       "replay": {"validation_method": "candidate_execution", "verdict": "inconclusive",
@@ -493,7 +670,7 @@ def test_forced_cloud_candidate_preserves_review_and_waits_for_readback(pg_env, 
                     config = await load_skills_config(services.extras["config_repo"], conn)
                     await submit_validation(
                         conn, services, tenant_id="alpha", candidate_id=item["candidate_id"],
-                        command_id="force-cloud", config=config, actor="admin", revision=1, mode="force",
+                        command_id="replay-cloud", config=config, actor="admin", revision=1, mode="auto",
                     )
                     task = await services.tasks.claim(conn, owner_id="test", lease_seconds=300,
                                                       kinds=["skill.validate"])
@@ -501,7 +678,9 @@ def test_forced_cloud_candidate_preserves_review_and_waits_for_readback(pg_env, 
                 async with pg_env.tx.tenant_tx("alpha") as conn:
                     pending = await candidates.require(conn, item["candidate_id"])
                     assert pending["status"] == "validating" and not pending["published_version"]
-                    assert pending["evaluation"] == review and not remote.new
+                    verified = pending["evaluation"]
+                    assert verified["recommended_publish"] and verified["replay"]["ab_completed"] == 1
+                    assert not remote.new
                     assert (await candidate_payload(conn, pg_env.tx, pending, compact=True))["publication_pending"]
                     cloud_task = await services.tasks.claim(
                         conn, owner_id="test", lease_seconds=300, kinds=["ma.skill"],
@@ -525,10 +704,11 @@ def test_forced_cloud_candidate_preserves_review_and_waits_for_readback(pg_env, 
                     await write_skill(cloud_task, services, client, connection, operation)
             async with pg_env.tx.tenant_tx("alpha") as conn:
                 final = await candidates.require(conn, item["candidate_id"])
-                assert final["evaluation"] == review and final["verdict"] == "inconclusive"
+                assert final["evaluation"] == verified and final["verdict"] == "accept"
                 assert final["status"] == ("validating" if readback_fails else "published")
-                assert final["decision"]["mode"] == "force"
-                assert final["decision"]["validation_overridden"] is True
+                if not readback_fails:
+                    assert final["decision"]["mode"] == "auto"
+                    assert final["decision"]["validation_verdict"] == "accept"
         finally:
             reset_current_tenant(token)
 

@@ -54,4 +54,12 @@ async def host_for(payload, services, tenant_id, *, task=None):
     else:
         from team_skills.evolution.model import model_settings
         harness = await model_settings(services, tenant_id)
+    from teamEvolver.storage.artifacts import ArtifactStore
+
+    def load_artifact(ref):
+        return services.tx.run_tenant_tx(
+            tenant_id, lambda conn: ArtifactStore(services.tx, tenant_id).load(conn, ref), timeout=30,
+        )
+
+    harness = {**harness, "load_artifact": load_artifact}
     return FixedHost(factory, harness)

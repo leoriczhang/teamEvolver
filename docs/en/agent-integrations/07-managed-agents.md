@@ -18,7 +18,7 @@ Invalid summary format, coverage IDs or output length retries only that chunk, u
 
 Session lists distinguish actual usage from the available catalog: “实际使用 N / 可用 M”. Available Skills come from the configured runtime snapshot; actual use requires parent or child tool evidence. A catalog of 15 Skills does not establish 15 used Skills in each Session.
 
-Changes to MA models, Agents, tools or Environment configurations do not block Skill Evolution or archive historical Evidence / Cases merely because execution fingerprints differ. Each evolution and Candidate records source Session Agent versions, models and endpoints, Skill reference versions, Environment identity and configuration hashes. Candidate details show both business and ingestion timestamps. Paused connections and missing source snapshots still restrict automatic use. Skill baseline updates continue to retire old Candidates and Evidence; new proposals start from the latest Skill Bundle. True Replay pins source execution snapshots and switches only the target Skill, using the current connection for MA API access credentials.
+Changes to MA models, Agents, tools or Environment configurations do not block Skill Evolution or archive historical Evidence / Cases merely because execution fingerprints differ. Each evolution and Candidate records source Session Agent versions, models and endpoints, Skill reference versions, Environment identity and configuration hashes. Candidate details show both business and ingestion timestamps. Paused connections and missing source snapshots still restrict automatic use. A new version of the same native Skill preserves Candidates and Evidence; TE can merge a pending Candidate onto the latest Bundle before fresh validation. A different native Skill identity, deletion or explicit reset can still retire old Candidates. True Replay pins source execution snapshots and switches only the target Skill, using the current connection for MA API access credentials.
 
 ## Enable Isolated Replay
 
@@ -54,6 +54,8 @@ If Session creation still returns `OperationDenied.FileQuotaExceeded` while copy
 
 MA may register output files after tool completion. Replay reads declared outputs from native Write/Edit paths and final `<display>` references, waits up to 60 seconds for downloadable bytes before judging and cleanup, and fails explicitly if they remain unavailable. A successful Write message alone does not establish artifact delivery.
 
+Video source and frame archives retain their original bytes, with a 768 MiB per-file limit and a 2 GiB total limit per archival pass, up to 100 files. Exceeding a limit fails explicitly; Replay does not skip large files and claim complete delivery. Media uses separate content-addressed objects, so source archives are not embedded in evaluation JSON.
+
 Temporary resources have external intent records before creation. Unknown outcomes are reconciled first, and cleanup uses precise ledger ownership. Original business Sessions and resources remain available.
 
 Changing only the display name or collection/synchronization intervals reuses discovery evidence; credential, runtime and isolation changes still require discovery. Human confirmation is detected on root and child threads, and `session.error` is reported without waiting for idle. Failed final-history archival still runs cleanup while preserving the archival error. Retired ledger entries do not consume the cleanup query window.
@@ -68,7 +70,9 @@ If the last tool in the runtime readiness probe explicitly fails, Replay reports
 
 Administrators review validation results before Publish. Version history, edits, imports, creation, publication, rollback and deletion use native MA endpoints. New Skills can be created unattached before selecting members. Writes return `202` and a `ma.skill` Job; the Worker uploads a native version, updates associated members and ancestors and verifies readback before marking published. Rollback uploads historical contents as a new version. Deletion detaches, preserves checked historical packages, then deletes native versions and the Skill resource with individual effect receipts. Business Sessions and TE validation snapshots remain.
 
-New Candidates without explicit member targets bind to the selected connection's entry Agent on publication. An explicitly saved empty selection requires choosing a member before publication. Manually created resources may remain unattached; the console distinguishes attached, published but unattached, and attached to an older version. Editing associations in Members and Skills asynchronously updates MA references and waits for verified readback; clearing every member detaches the Skill. Binding-only changes do not create new Skill versions. Resubmitting identical content normally reuses the version while still verifying actual Agent references.
+New Candidates without explicit member targets derive their connection and entry Agents from the execution identities of their direct `session_ids`, freezing recipients when the command is accepted. Other historical Sessions used during planning do not select recipients. Direct sources spanning connections require an explicit selection among those connections; incomplete identities or unavailable connections reject acceptance immediately. Legacy Candidates without source identities still support a single connection's default entry Agent. Existing Skills retain their connection and member associations. An explicitly saved empty selection requires choosing a member before publication. Manually created resources may remain unattached; the console distinguishes attached, published but unattached, and attached to an older version. Editing associations in Members and Skills asynchronously updates MA references and waits for verified readback; clearing every member detaches the Skill. Binding-only changes do not create new Skill versions. Resubmitting identical content normally reuses the version while still verifying actual Agent references.
+
+Terminal publication or evaluation task failures stop the in-progress indicator in Candidate lists and details and expose a failure message. Saved evaluation verdicts remain intact; failed validation commands can be recovered with an audit event when retried.
 
 New Skills and uploaded versions use the package's Skill name as the MA display title and verify it by readback. Resubmitting content for an existing `te-<32-character-digest>` internal title creates a new version with the same contents and the correct title, then updates member references. Binding-only changes do not rename Skills. Before creation, TE records existing resource IDs; an unknown network outcome excludes those IDs and reconciles by name and complete file tree. Without one unique match, publication pauses without another create request. Uploads accepted before an upgrade retain their original effect ledger for recovery.
 
@@ -102,7 +106,7 @@ python scripts/connect_managed_agent.py status --config examples/managed-agents/
 
 `apply` creates `codingvideo-ma` idempotently and keeps existing keys. New keys are written only to the explicit 0600 `credential_output` file. Credentials come from variables named by `secret_env`, never CLI arguments or example JSON. Existing connections use revision updates and queued discover operations. Jobs show imports and model tests.
 
-The example changes only its own tenant: two real Sessions and one user can provide team Evidence; Evolution / Evaluate are automatic and Publish remains manual. Replay has a 1800-second guard, a 20-interaction guard and concurrency one. Efficiency is compared only after both Checklists complete; hitting a guard while incomplete remains inconclusive. Apply the example configuration to update existing tenants; already accepted tasks retain their frozen limits. CodingVideo media preapproval and code-rendered formal visuals remain in force.
+The example changes only its own tenant: two real Sessions and one user can provide team Evidence; Evolution / Evaluate are automatic and Publish remains manual. Replay has no total deadline (`timeout_seconds: 0`), a 20-interaction guard and concurrency one. Efficiency is compared only after both Checklists complete; hitting an interaction or custom time limit while incomplete remains inconclusive. Cancellation and ownership are checked throughout execution. Apply the example configuration to update existing tenants; already accepted tasks retain their frozen limits. CodingVideo media preapproval and code-rendered formal visuals remain in force.
 
 With `CODINGVIDEO_TEAMEVOLVER_URL`, `CODINGVIDEO_TEAMEVOLVER_CONNECTION_ID`, `CODINGVIDEO_TEAMEVOLVER_USER_ID` and private `CODINGVIDEO_TEAMEVOLVER_TENANT_KEY` configured, CodingVideo deployment adopts release mappings and new Sessions pin the entry and Environment. See CodingVideo's `docs/team-evolver-integration.md`.
 
@@ -116,9 +120,9 @@ python scripts/connect_managed_agent.py apply --config examples/managed-agents/g
 python scripts/connect_managed_agent.py status --config examples/managed-agents/generic.json --env-file .env.ma
 ```
 
-The template starts collection and Candidate generation. Evidence-based experience review is available
-without isolated Replay. Candidate execution and full A/B require `replay_enabled`; the Worker prepares
-separate Environment/Vault resources, while missing credentials and external tool isolation still require attention. Keep private environment files out of version control.
+The template starts collection and Candidate generation. Candidate execution and full A/B require
+`replay_enabled` and reuse the source Session's Environment/Vault references. Missing credentials and
+external tool isolation still require attention. Keep private environment files out of version control.
 Alternatively, copy the CodingVideo example and replace tenant, connection, entry, Environment/Vault,
 default user and credential variable names. Remove `runtime_binding` when no specialized runtime exists.
 `$env` reads environment variables; `$json` with `pointer` reads existing deployment files; `$text` reads

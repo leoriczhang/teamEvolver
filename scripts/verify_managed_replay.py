@@ -22,6 +22,7 @@ from team_skills.library.repository import SkillLibraryRepository
 from teamEvolver.bootstrap import load_bootstrap
 from teamEvolver.database.pool import DatabasePool
 from teamEvolver.database.transaction import TransactionManager
+from teamEvolver.prompts.replay.smoke import STORYBOARD_OUTPUT_CHECK, STORYBOARD_QUERY, STORYBOARD_TRAJECTORY_CHECK
 
 
 async def start(args, console):
@@ -49,23 +50,11 @@ async def start(args, console):
             "topic": "团队技能如何沉淀", "duration_seconds": 6,
             "format": "16:9", "shots": 3, "tone": "清晰简洁", "approved": True,
         }, ensure_ascii=False).encode()
-        query = (
-            "请加载 codingvideo-production-core，准备一个已批准创意的 6 秒视频草稿分镜计划。"
-            "读取提供的 brief.json，只做分镜计划，暂不渲染视频或访问网络。"
-            "请直接用文件工具把 JSON 写到 /mnt/session/outputs/storyboard.json，"
-            "包含 topic、duration_seconds、format、shots；shots 必须有三个镜头，"
-            "每个镜头有 start_seconds、end_seconds、caption，总时长为 6 秒。"
-            "无需再确认创意，完成后告知文件路径。"
-        )
         case = {
-            "case_id": "storyboard-6s", "query": query, "skill_ids": [candidate["skill_name"]],
+            "case_id": "storyboard-6s", "query": STORYBOARD_QUERY, "skill_ids": [candidate["skill_name"]],
             "checks": [
-                {"id": "storyboard", "kind": "output",
-                 "text": ("实际生成可读取的 storyboard.json，包含主题、6秒总时长、16:9格式和三个镜头；"
-                          "镜头含起止秒与字幕，覆盖0到6秒。")},
-                {"id": "brief", "kind": "trajectory",
-                 "text": ("通过实际工具读取提供的 brief.json，并使用其中的主题“团队技能如何沉淀”；"
-                          "只准备分镜计划，无需渲染视频。")},
+                {"id": "storyboard", "kind": "output", "text": STORYBOARD_OUTPUT_CHECK},
+                {"id": "brief", "kind": "trajectory", "text": STORYBOARD_TRAJECTORY_CHECK},
             ],
             "materials": [{"path": "brief.json", "size": len(brief), "sha256": hashlib.sha256(brief).hexdigest(),
                            "content_b64": base64.b64encode(brief).decode()}],

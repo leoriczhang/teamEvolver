@@ -10,6 +10,10 @@ import json
 import os
 from pathlib import Path
 
+from teamEvolver.prompts.mining.identity import (
+    GROUP_RULE,
+)
+
 from . import bounded_compile_plan as planning
 from .candidate_identity import (
     CONSOLIDATING_PARTITION_PROTOCOL,
@@ -35,21 +39,6 @@ from .candidate_refinement import (
     metadata_sha256,
 )
 from .compile_strategy import render_single_stage_compiler
-
-GROUP_RULE = '''Only compare the supplied known Candidate identities. Candidate metadata is NOT factual Evidence.
-Return exactly {"schema_version":"skill-miner.identity-groups.v1","candidate_ids":[all assigned IDs],
-"groups":[{"candidate_ids":[known IDs],"reason":"nonempty reason"}]}.
-Groups must be a complete disjoint partition, including singleton groups. Merge only identities that represent
-one complete independently usable workflow with equivalent purpose, trigger, required inputs, intended output and
-boundary. Also merge a narrower Candidate when it is only a substep of a supplied broader phase workflow and does
-not have a distinct trigger/output that requires independent invocation; nominate the broader Candidate as the
-survivor when its existing canonical fields already cover all members. Typical consolidation includes an intro,
-one sales technique, one data field, or one handoff substep already inside a complete role-play phase. Do not merge
-independent lifecycle phases, different user goals or conflicting normative boundaries. A common source, product,
-business number or formula alone does not justify merging. When uncertain keep singleton groups and record the
-specific distinction. Do not output new identities, business fields, rules or numerical values. The host preserves
-the nominated survivor's canonical metadata and exact previous Case IDs; it unions only the original source scopes.
-'''
 
 
 def _io():

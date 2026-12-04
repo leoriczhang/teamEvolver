@@ -26,7 +26,7 @@ def _excluded(session, excluded):
     )
 
 
-async def latest_environment(client, entry_agent_id, excluded):
+async def business_sessions(client, entry_agent_id, excluded):
     """MA lists Sessions by creation time, descending; never use activity time."""
     page, visited = None, set()
     for _ in range(10):
@@ -52,26 +52,29 @@ async def latest_environment(client, entry_agent_id, excluded):
             if not isinstance(agent, dict) or agent.get("id") != entry_agent_id:
                 continue
             created = _created_at(session.get("created_at")) or _created_at(row["created_at"])
-            environment = session.get("environment") or {}
-            if not isinstance(environment, dict):
-                continue
-            ident = environment.get("id")
-            if not isinstance(ident, str) or not ident.strip() or len(ident) > 200:
-                continue
-            return {
-                "session_id": session["id"], "created_at": created.isoformat(),
-                "environment_id": ident.strip(),
-                "environment_hash": (digest(environment["config"])
-                                     if isinstance(environment.get("config"), dict) else ""),
-            }
+            yield session, created
         page = result.get("next_page")
         if not page:
-            return None
+            return
         if page in visited:
             raise MAError(502, "PaginationLoop")
         visited.add(page)
-    # Do not select an older Session when the bounded search found no business Session.
-    return None
+
+
+async def latest_environment(client, entry_agent_id, excluded):
+    async for session, created in business_sessions(client, entry_agent_id, excluded):
+        environment = session.get("environment") or {}
+        if not isinstance(environment, dict):
+            continue
+        ident = environment.get("id")
+        if not isinstance(ident, str) or not ident.strip() or len(ident) > 200:
+            continue
+        return {
+            "session_id": session["id"], "created_at": created.isoformat(),
+            "environment_id": ident.strip(),
+            "environment_hash": (digest(environment["config"])
+                                 if isinstance(environment.get("config"), dict) else ""),
+        }
 
 
 async def _superseded(repo, conn, task, connection, live, operation):

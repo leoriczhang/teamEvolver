@@ -131,9 +131,8 @@ def _dir_uris(config, personal_users: Iterable[tuple[str, str]]) -> list[str]:
         team_root,
         f"{team_root}/skills",
         f"{team_root}/peers",
-        # Knowledge Mining inputs, successful-experience projection, and Wiki output.
+        # Knowledge Mining inputs and Wiki output.
         "viking://resources/agent_knowledge_workspace/input/raw_knowledge_base",
-        "viking://resources/agent_knowledge_workspace/input/proven_experiences",
         "viking://resources/agent_knowledge_workspace/output/processed_knowledge",
     ]
     personal_user_names: list[str] = [team_user]

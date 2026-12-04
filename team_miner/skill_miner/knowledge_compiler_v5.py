@@ -1,11 +1,12 @@
 """Load the self-contained compiler Skill; business preparation stays inside its assets."""
 
-from pathlib import Path
+
+from teamEvolver.prompts.mining.assets import COMPILER_SKILLS_ROOT
 
 from .compiler_assets import POINT_COMPILER_ASSET_PATHS, load_compiler_assets
 
 PROTOCOL = "te-knowledge-point-skill-mining.v5"
-_ROOT = Path(__file__).with_name("compiler_skills") / "knowledge-point-v5"
+_ROOT = COMPILER_SKILLS_ROOT / "knowledge-point-v5"
 AUXILIARY_FILES, SKILL_BODY = load_compiler_assets(_ROOT, POINT_COMPILER_ASSET_PATHS)
 SOURCE_INDEX = AUXILIARY_FILES["references/source-index.md"]
 POINT_PLANNING = AUXILIARY_FILES["references/point-planning.md"]

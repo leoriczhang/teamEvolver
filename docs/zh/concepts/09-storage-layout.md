@@ -22,6 +22,7 @@ teamEvolver 的数据分为四类，归属固定：
 | `003_skills.sql` | `skills`、`skill_versions`、`skill_blobs`、`skill_version_files`、`skill_mutations`、`skill_candidates*` |
 | `004_skill_evolution.sql` | `skill_commands`、`skill_evolution_branches`、`skill_evolution_sessions`、`skill_evidence` |
 | `006_experiences.sql` | `skill_experiences`、`experience_*` |
+| `026_remove_legacy_experiences.sql` | 删除旧经验库表和同步任务 |
 | `007_skill_transfer.sql` | `skill_transfers` |
 | `009_replay.sql` | `datasets`、`dataset_revisions`、`dataset_cases`、`dataset_materials` |
 | `010_memory_context.sql` | `context_*`、`memory_runs`、`memory_stages`、`memory_checkpoints`、`memory_changes` |
@@ -30,6 +31,7 @@ teamEvolver 的数据分为四类，归属固定：
 | `013_console_identity.sql` | `console_users`、`tenant_memberships`、`console_*` |
 | `014_tenant_module_defaults.sql` | 为已有租户补齐 5 个模块默认配置行 |
 | `018_managed_agents.sql` | `ma_connections`、不可变 revision、资源绑定、Session 游标、操作、release、外部效果账本；全部 FORCE RLS |
+| `024_storage_object_aliases.sql` | 历史制品引用到唯一字节对象的别名，租户 RLS 与同租户外键 |
 
 MA 原始事件、下载 Bundle、输入材料与回放产物通过既有 PG Artifact / ObjectStore 保存。本机仅放临时文件；配置凭证保存为本租户 Secret Ref。MA 管理范围按非敏感 origin + entry 指纹全局唯一占用，其他读取仍受租户 RLS。详情见 [MA 接入](../agent-integrations/07-managed-agents.md)。
 
@@ -53,6 +55,7 @@ MA 原始事件、下载 Bundle、输入材料与回放产物通过既有 PG Art
 | `session/<hash>/<stage>/<digest>.json` | 每个分析阶段的结果 | Session Worker |
 | `evidence-summary/<request-hash>.json` | 已校验覆盖完整输入的批次摘要 | Session / Skill Worker |
 | `session-snapshots/<sha256>.json` | Dataset、验证任务和 Replay 历史复用的完整 Session 快照 | Skill / Replay Worker |
+| `replay-artifacts/<sha256>` | 回放原文件、图片、音视频、三维模型和独立抽帧；同租户按内容去重 | MA / Replay Worker |
 | Team Miner 前缀 | Compile 水位、回执、链接索引 | Team Miner |
 
 证据批次摘要按租户隔离，键包含完整输入记录、摘要协议、模型及调用配置的 hash。并发写入保留第一个有效结果；任务重试或进程重启复用已完成批次，所有批次覆盖完成后才继续最终评分。模型或协议变更会重新生成摘要。
@@ -60,6 +63,10 @@ MA 原始事件、下载 Bundle、输入材料与回放产物通过既有 PG Art
 大于 256 KiB 的 `session_snapshot` 在上述存储边界按内容 hash 引用同租户对象，每份快照最多 64 MiB。读取时校验 key、字节数和 hash，再完整还原为各用例独立的 JSON；旧内嵌格式仍可读取，Dataset、任务与 Replay 的输入 hash 仍覆盖完整逻辑内容。对象与引用在同一事务提交，无需 Schema 迁移。
 
 控制台「平台资产」以 `platform://` URI 只读展示这些对象，见 [平台资产与 Workspace API](../api/23-workspace-assets.md)。
+
+`teamEvolver/storage/artifacts.py:ArtifactStore` 对制品采用不可变写入，并在读取时校验路径、字节数和 SHA-256。`storage_object_aliases` 将旧 `ma/replay/` 路径映射到去重后的对象，旧引用仍可通过 ObjectStore 读取。建立别名、验证内容和移除重复字节在同一事务内完成；目标对象受外键保护。不同租户不共享对象，回放临时 Session 清理不删除已归档产物。
+
+维护脚本 `scripts/migrate_replay_media.py` 默认只统计指定租户的历史结果和对象；加 `--apply` 后逐事务转换，租户仍有运行中的回放或 Candidate Validation 任务时拒绝迁移。每份旧结果先验证已有校验和，再无损压缩保存到 `replay-result-backups/<sha256>.json.gz`，转换记录中的 `_media_archive` 保留原始哈希与归档引用。在线评估使用去重后的独立媒体引用，压缩备份仅用于审计；迁移不运行 Agent、不改变裁判结论。
 
 ## 租户 ↔ OpenViking 空间映射
 
@@ -117,7 +124,6 @@ viking://user/<user>/{memories,resources,skills}
 | `viking://user/<merge-user>/resources/teamEvolver/staging/<run>/` | Memory 运行工作根（私有） |
 | `viking://resources/agent_knowledge_workspace/input/raw_knowledge_base` | Team Miner 默认知识源 |
 | `viking://resources/agent_knowledge_workspace/output/processed_knowledge` | Team Miner 默认 Wiki 输出 |
-| `viking://resources/agent_knowledge_workspace/input/proven_experiences` | 成功经验同步默认目录 |
 | `viking://agent/skills/llm-wiki` | Team Miner 默认 Compile Skill |
 
 ## 本机目录

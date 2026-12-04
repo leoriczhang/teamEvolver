@@ -16,7 +16,6 @@ def test_openviking_bootstrap_includes_all_builtin_feature_roots():
 
     assert {
         "viking://resources/agent_knowledge_workspace/input/raw_knowledge_base",
-        "viking://resources/agent_knowledge_workspace/input/proven_experiences",
         "viking://resources/agent_knowledge_workspace/output/processed_knowledge",
         "viking://resources/shared-knowledge",
         "viking://resources/team-skill-evolver/skills",

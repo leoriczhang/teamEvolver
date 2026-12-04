@@ -32,7 +32,7 @@ class EmbeddedReplayGateway:
         spec: ReplaySpec,
         *,
         case_index: int | None = None,
-        timeout_seconds: int = 600,
+        timeout_seconds: int = 0,
         max_interactions: int | None = None,
     ) -> dict[str, Any]:
         if spec.subject_kind not in {"skill", "skill_set"}:
@@ -51,7 +51,7 @@ class EmbeddedReplayGateway:
             spec.run_id,
             job=skill_job_from_spec(spec),
             case_index=case_index,
-            timeout=max(30, int(timeout_seconds or 600)),
+            timeout=max(0, int(timeout_seconds)),
             max_interactions=interactions,
         )
         return {
@@ -75,7 +75,7 @@ class DisabledReplayGateway:
         spec: ReplaySpec,
         *,
         case_index: int | None = None,
-        timeout_seconds: int = 600,
+        timeout_seconds: int = 0,
         max_interactions: int | None = None,
     ) -> dict[str, Any]:
         del case_index, timeout_seconds, max_interactions
@@ -101,7 +101,7 @@ class HostReplayGateway:
     judge: Callable | None = None
     feedback: Callable | None = None
 
-    def evaluate(self, spec, *, case_index=None, timeout_seconds=600, max_interactions=None):
+    def evaluate(self, spec, *, case_index=None, timeout_seconds=0, max_interactions=None):
         from dataclasses import replace
 
         from .runner import evaluate_spec
@@ -114,7 +114,7 @@ class HostReplayGateway:
         })
         return evaluate_spec(pinned, host=self.host, case_index=case_index, judge=self.judge, feedback=self.feedback)
 
-    def rejudge(self, spec, *, case_index, result):
+    def rejudge(self, spec, *, case_index, result, retry_external_blocked=False):
         import copy
 
         from .judging import judge_checklist
@@ -126,8 +126,10 @@ class HostReplayGateway:
         if len(pairs) != 1:
             raise ValueError("Archived Case must contain one branch pair")
         branches = {b: pairs[0].get(b) or {} for b in ("baseline", "candidate")}
+        statuses = {"assessment_pending", "external_blocked"} if retry_external_blocked else {"assessment_pending"}
         for branch in branches.values():
-            if branch.get("status") != "assessment_pending":
+            prior = branch.get("status")
+            if prior not in statuses:
                 continue
             report = (self.judge or judge_checklist)(
                 harness={**self.host.judge_harness(), "timeout_seconds": 120},
@@ -135,12 +137,38 @@ class HostReplayGateway:
                 messages=branch.get("messages") or [], artifacts=branch.get("artifacts") or [],
             )
             report = normalize_checklist_report({"checklist_report": report}, expected_checklist=case["checks"])
-            branch["checklist_report"] = report
             if report.get("judge") != "unavailable":
-                branch.update(completed=report["all_satisfied"],
-                              status="completed" if report["all_satisfied"] else "checklist_incomplete",
-                              assessment_status="completed", stop_reason="assessment_completed", ok=True)
+                branch["checklist_report"] = report
+                branch.pop("assessment_retry", None)
+                blocked = bool(report.get("external_blocked"))
+                complete = report["all_satisfied"] and not blocked
+                limit = branch.get("interaction_limit")
+                turns = len(branch.get("interactions") or [])
+                needs_continuation = (
+                    not complete and not blocked
+                    and (type(limit) is not int or turns < limit)
+                )
+                if needs_continuation:
+                    status = "execution_incomplete"
+                else:
+                    status = "external_blocked" if blocked else "completed" if complete else "checklist_incomplete"
+                branch.update(completed=complete, status=status,
+                              external_blocked=blocked, blocking_conditions=report.get("blocking_conditions") or [],
+                              assessment_status="completed",
+                              stop_reason=("execution_resume_required" if needs_continuation else
+                                           "external_blocked" if blocked else "assessment_completed"),
+                              ok=True)
                 branch.pop("error_code", None)
+            elif prior == "external_blocked" and (branch.get("checklist_report") or {}).get("judge") not in {
+                None, "", "unavailable", "not_run",
+            }:
+                # A failed attempt to revisit the assessment is not new
+                # evidence against the last successful report.
+                branch["assessment_retry"] = {"status": "unavailable", "error_code": "REPLAY_JUDGE_UNAVAILABLE"}
+            else:
+                branch["checklist_report"] = report
+                branch.update(status="assessment_pending", completed=False, assessment_status="pending",
+                              stop_reason="assessment_pending", error_code="REPLAY_JUDGE_UNAVAILABLE")
         return {**adjudicate_results(spec, case, branches, adapter_revision=result.get("adapter_revision", ""),
                                     runtime_type=result.get("runtime_type", "")),
                 "reused_from": result.get("reused_from"), "assessment_only": True}

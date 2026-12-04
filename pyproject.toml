@@ -59,7 +59,8 @@ exclude = ["tests*", "team_miner.*.frontend*", "team_skills.frontend*"]
 [tool.setuptools.package-data]
 team_memory = ["README.md"]
 team_replay = ["README.md"]
-"team_miner.skill_miner" = ["compiler_skills/**/*.md", "compiler_skills/**/*.py", "compiler_skills/**/*.json"]
+"teamEvolver.prompts" = ["README.md"]
+"teamEvolver.prompts.mining" = ["compiler_skills/**/*.md", "compiler_skills/**/*.py", "compiler_skills/**/*.json"]
 "session_ingestion" = ["README.md"]
 "session_ingestion.adapters" = ["*.py", "README.md"]
 "session_ingestion.adapters._shared" = ["*.md"]
@@ -87,5 +88,5 @@ select = ["E", "F", "I"]
 ignore = ["E731", "F403", "F405"]
 
 [tool.ruff.lint.per-file-ignores]
-# Keep Markdown and machine-readable examples in prompt strings intact.
+# Keep Markdown lists, machine-readable examples, and versioned text in prompt strings intact.
 "teamEvolver/prompts/*/*.py" = ["E501"]

@@ -9,6 +9,12 @@ import sqlite3
 import unicodedata
 from pathlib import Path
 
+from teamEvolver.prompts.mining.identity import (
+    IDENTITY_CONSOLIDATION_RULE,
+    LEGACY_PARTITION_RULE,
+    PARTITION_RULE,
+)
+
 GROUP_SCHEMA = "skill-miner.identity-groups.v1"
 IDENTITY_GROUP_SCHEMA_V2 = "skill-miner.identity-groups.v2"
 IDENTITY_GROUP_PROTOCOL_V2 = "te-candidate-identity-groups.v2"
@@ -22,60 +28,6 @@ SUPPORTED_IDENTITY_PARTITION_PROTOCOLS = {
 MAX_PARTITION_IDENTITIES = 32
 IDENTITY_FIELDS = ("name", "task", "trigger", "inputs", "outputs", "boundary", "rationale")
 MAX_RETRIEVAL_PASSES = 2
-
-LEGACY_PARTITION_RULE = '''Compare the complete assigned Candidate identity collection in ONE bounded partition.
-Return exactly {"schema_version":"skill-miner.identity-groups.v2","candidate_ids":[all assigned IDs],
-"groups":[{"candidate_ids":[known IDs],"survivor_candidate_id":"one exact ID in this group",
-"reason":"nonempty concise reason, at most 160 characters"}]}.
-There are at most 32 identities. Every assigned identity appears exactly once across the groups;
-include singleton groups. Emit the complete JSON via the output tool, without prose, analysis or repeated
-pair-by-pair explanations. The entire JSON must fit 12000 characters. Never invent, rewrite or rename
-Candidate metadata. Choose an EXISTING complete workflow as the survivor, including when its parent
-identity occurs later. Preserve the smallest authority_priority whenever a prior authority is present.
-Different prior authorities remain separate. Candidate metadata is identity context, NOT factual Evidence.
-Merge variations when they implement the same independently executable purpose and terminal result;
-channels, personas, examples and conditional branches can be parameters. Also merge a narrower Candidate
-when it is only a substep of a supplied broader phase workflow and has no distinct trigger/output requiring
-independent invocation. In that case nominate the existing broader workflow as survivor if its canonical
-fields already cover every member. Examples include a single introduction, technique, data field or handoff
-step already contained in a complete role-play phase. Preserve necessary inputs, terminal outputs, mandatory
-applicability boundaries and all source-backed branches. Keep independent lifecycle phases, user goals and
-normative boundaries separate. A shared source, word, audience, number or supporting substep alone does not
-establish that relationship. Do not hide a distinct purpose under a narrower survivor or invent a broad parent
-that is absent from the supplied identities. When the metadata does not establish coverage and equivalence,
-retain singleton groups and record the exact distinction. A local batch is not the whole corpus. Do not claim
-unavailable Evidence or missing business rules from this metadata. The host preserves canonical business fields,
-full original scopes, previous Case IDs and merge audit.
-'''
-
-PARTITION_RULE = '''Compare the complete assigned Candidate identity collection in ONE bounded partition.
-Return exactly {"schema_version":"skill-miner.identity-groups.v2","candidate_ids":[all assigned IDs],
-"groups":[{"candidate_ids":[known IDs],"survivor_candidate_id":"one exact ID in this group",
-"reason":"nonempty concise reason, at most 160 characters"}]}.
-There are at most 32 identities. Every assigned identity appears exactly once; include singleton groups. Emit the
-complete JSON without prose, analysis or pair-by-pair explanations; the entire JSON must fit 12000 characters.
-Never invent or rewrite Candidate metadata. Choose an EXISTING complete workflow as survivor. An authority_priority
-starting with 0 denotes a reviewed prior identity: preserve it and keep different prior authorities separate. A value
-starting with 1 is a fresh proposal, not an authority; its ordinal must not favor an earlier narrower workflow over
-a later complete workflow. Candidate metadata is identity context, not factual
-Evidence. Compare EVERY assigned identity with EVERY other assigned identity before deciding groups. Separately
-planned rows are not presumed independent. Check same-journey pairs, subset containment, duplicate terminal results,
-and introductions, collections, referrals, handoffs or closing actions already included in a broader phase. Merge
-variations with the same purpose and terminal result; channels, personas, examples and branches are parameters.
-Merge a narrower Candidate into a supplied broader phase when it has no distinct source-supported trigger,
-independently needed terminal result AND procedure reusable without the parent. Select the most complete existing
-workflow as survivor when its canonical fields cover every member; preserve all source-backed ranges. A singleton is
-allowed only after the pairwise audit establishes a concrete distinction in trigger, standalone terminal result,
-independent reuse or mandatory applicability boundary. Its reason must name the closest overlapping Candidate and
-state that distinction; a generic claim such as "独立工作流" is insufficient. Keep truly different lifecycle phases,
-goals and normative boundaries separate. Shared source, topic, audience or tool alone is insufficient. Do not invent
-a standalone use from a narrower trigger: a condition arising inside a parent phase, or an output filling one of its
-fields, is a branch unless the supplied metadata establishes independent use outside that phase and a needed result
-not already covered by it. Different levels of detail do not establish different terminal results. Do not invent
-a parent, expand a narrow survivor, or hide a distinct purpose. If coverage is clear, merge despite different headings
-or wording; if still unclear after comparison, name the exact uncertainty in the singleton reason. Preserve all
-original scopes and previous Case IDs. A local batch is not the whole corpus; do not claim unavailable Evidence.
-'''
 
 
 def render_identity_partition_compiler(base_body: str, *, protocol: str = IDENTITY_PARTITION_PROTOCOL) -> str:
@@ -93,9 +45,7 @@ def render_identity_partition_compiler(base_body: str, *, protocol: str = IDENTI
             "Prior identities may consolidate when the chosen existing parent covers their trigger, terminal "
             "result and mandatory boundaries; all member contracts and source scopes remain archived."
         )
-        rule += "\nConsolidation policy te-candidate-consolidation.v1. Preserve every accepted refinement as " \
-                "a source-supported parent branch. Different wording is not a conflict. Keep genuine " \
-                "incompatible normative boundaries separate; never merge only to reach a count."
+        rule += IDENTITY_CONSOLIDATION_RULE
     else:
         raise ValueError("Unknown candidate identity partition protocol")
     return render_single_stage_compiler(base_body, "identity_group", rule)

@@ -7,6 +7,7 @@ from urllib.parse import unquote
 
 from teamEvolver.openviking import OpenVikingClient
 from teamEvolver.openviking.compile import CompileClient
+from teamEvolver.prompts.memory.templates import DEFAULT_MAINTENANCE_SKILL_BODY, DEFAULT_OKF_SKILL_BODY
 
 
 def target_uri(value):
@@ -65,8 +66,6 @@ async def snapshot_tree(client, source, target, key):
 
 
 async def ensure_skill(client, compiler, stage, uri, key):
-    from .aggregation.okf_skill import DEFAULT_OKF_SKILL_BODY
-    from .maintenance.maintenance_skill import DEFAULT_MAINTENANCE_SKILL_BODY
     name = uri.rsplit("/", 1)[-1]
     current = await get_skill(compiler, name)
     if not current.ok and current.status_code == 404:

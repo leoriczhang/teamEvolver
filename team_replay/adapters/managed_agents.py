@@ -23,15 +23,35 @@ from ..hooks import AgentObservation, ReplayUnsupported
 from .ma_materials import SANDBOX_MATERIAL_ROOT, bootstrap_environment
 
 ARTIFACT_REGISTRATION_SECONDS = 60
+ARTIFACT_OPTIONAL_SECONDS = 5
+# Video source/frame archives routinely exceed 200 MiB. Keep bounded reads
+# below PostgreSQL's single-value ceiling while retaining complete packages.
+ARTIFACT_MAX_FILE_BYTES = 768 * 1024 * 1024
+ARTIFACT_MAX_TOTAL_BYTES = 2 * 1024 * 1024 * 1024
 
 
 def declared_outputs(events):
-    """Read native Write paths and MA display references, never task requirements."""
-    prefix, paths = "/mnt/session/outputs/", set()
+    """Read native Write paths and MA display references, never task requirements.
+
+    Write/Edit paths are required unless their native result explicitly failed.
+    Failed attempts stay in the trajectory for the judge; they are not files
+    the Files API should have registered.
+    Display references are best-effort because custom tools may never register
+    their outputs in the MA Files API.
+    """
+    prefix = "/mnt/session/outputs/"
+    required, optional = set(), set()
+    failed_writes = {
+        event.get("tool_use_id")
+        for event in events
+        if event.get("type") == "agent.tool_result" and event.get("tool_use_id")
+        and (event.get("is_error") is True or event.get("has_error") is True)
+    }
     for event in events:
         inputs = event.get("input") or event.get("arguments") or {}
         candidates = []
-        if event.get("type") == "agent.tool_use" and str(event.get("name", "")).lower() in {"write", "edit"}:
+        if (event.get("type") == "agent.tool_use" and event.get("id") not in failed_writes
+                and str(event.get("name", "")).lower() in {"write", "edit"}):
             if isinstance(inputs, dict):
                 candidates.append(inputs.get("file_path") or inputs.get("path") or "")
         if event.get("type") == "agent.message":
@@ -40,8 +60,8 @@ def declared_outputs(events):
             if isinstance(path, str) and path.startswith(prefix):
                 relative = path[len(prefix):]
                 if relative and all(p not in {"", ".", ".."} for p in relative.split("/")):
-                    paths.add(relative)
-    return paths
+                    (required if event.get("type") == "agent.tool_use" else optional).add(relative)
+    return required, optional
 
 
 def _raise_replay_error(events):
@@ -77,7 +97,7 @@ class ManagedAgentsFactory:
     def __init__(self, records, capabilities, fallback=None):
         self.records = copy.deepcopy(records)
         self.capabilities, self.fallback = capabilities, fallback
-        self.revision = "managed-agents.skill-only.v10"
+        self.revision = "managed-agents.skill-only.v11"
 
     def open(self, context):
         if context.runtime_type != "managed-agents":
@@ -179,18 +199,22 @@ class ManagedAgentsSession:
         self.owner = context.request_id
         self.client, self.effects, self.session_id = None, None, ""
         self.seen, self.turn_num, self.closed = set(), 0, False
-        self.deadline = time.monotonic() + context.timeout_seconds
+        self.deadline = time.monotonic() + context.timeout_seconds if context.timeout_seconds > 0 else None
+        self.execution_guard = None
         self.material_blocks, self.runtime_tree = [], ""
         self.root_thread_id = ""
         self.bootstrap_metrics = {}
         self.execution_snapshot = {}
         self.final_diagnostics = {}
+        self.evidence_cache = {}
 
     def diagnostics(self):
         """Failure evidence survives even when send() never returns an observation."""
         return copy.deepcopy(self.final_diagnostics)
 
     def remaining(self):
+        if self.deadline is None:
+            return None
         value = self.deadline - time.monotonic()
         if value <= 0:
             raise TimeoutError("MA Replay branch deadline exceeded")
@@ -198,7 +222,26 @@ class ManagedAgentsSession:
 
     def exclude_assessment_time(self, seconds):
         """Local accounting only: judge waiting is outside MA execution."""
-        self.deadline += max(0.0, float(seconds))
+        if self.deadline is not None:
+            self.deadline += max(0.0, float(seconds))
+
+    def set_execution_guard(self, guard):
+        """Check task cancellation and ownership even while the transport waits."""
+        self.execution_guard = guard
+
+    async def _guarded_send(self, message):
+        if self.execution_guard is None:
+            return await self._send(message)
+        pending = asyncio.create_task(self._send(message))
+        try:
+            while True:
+                done, _ = await asyncio.wait({pending}, timeout=2)
+                await asyncio.to_thread(self.execution_guard)
+                if done:
+                    return pending.result()
+        finally:
+            pending.cancel()
+            await asyncio.gather(pending, return_exceptions=True)
 
     def send(self, user_message):
         if self.closed:
@@ -206,10 +249,11 @@ class ManagedAgentsSession:
         async def bounded():
             try:
                 async with asyncio.timeout(self.remaining()):
-                    return await self._send(user_message)
+                    return await self._guarded_send(user_message)
             except TimeoutError:
                 raise TimeoutError("MA Replay branch deadline exceeded") from None
-        return self.cap["run"](bounded(), timeout=self.remaining() + 5)
+        remaining = self.remaining()
+        return self.cap["run"](bounded(), timeout=remaining + 5 if remaining is not None else None)
 
     async def _original_material(self, material, raw):
         """Verify existing native Files without acquiring cleanup ownership."""
@@ -524,7 +568,7 @@ class ManagedAgentsSession:
                 saved = await self.cap["save_artifact"]("team-evolver-runtime-ready.json", data, self.owner)
                 self.execution_snapshot.update(runtime_ready_verified=True, runtime_ready_proof=saved)
                 return
-            await asyncio.sleep(min(2, self.remaining()))
+            await asyncio.sleep(min(2, self.remaining() or 2))
         raise ReplayUnsupported("Runtime bootstrap proof unavailable before task execution")
 
     async def _history(self):
@@ -550,7 +594,7 @@ class ManagedAgentsSession:
             await self._start()
         if not probe:
             self.turn_num += 1
-        collected, sent, accepted_ids, last_end, completed = {}, False, set(), None, False
+        collected, sent, accepted_ids, final_events = {}, False, set(), None
         seeded = False
         for _ in range(5):  # bounded reconnects, never re-submit an accepted event
             stream = self.client.stream(self.session_id)
@@ -592,7 +636,8 @@ class ManagedAgentsSession:
                         collected.update({e["id"]: e for e in history if e["id"] not in self.seen})
                     elif event.get("id") and event["id"] not in self.seen:
                         collected[event["id"]] = event
-                    current = complete(collected.values())
+                    arrival = complete(collected.values())
+                    current = sorted(arrival, key=lambda e: str(e.get("processed_at") or "\uffff"))
                     if not sent:
                         continue
                     processed = {e["id"] for e in current if e.get("processed_at")}
@@ -602,14 +647,35 @@ class ManagedAgentsSession:
                     last_end = stable_end(current)
                     if last_end:
                         history, children_done = await self._history()
-                        collected.update({e["id"]: e for e in history if e["id"] not in self.seen})
-                        final_events = complete(collected.values())
-                        _raise_replay_error(final_events)
-                        actual_end = stable_end(final_events)
+                        # A reconnect can deliver later SSE events before the
+                        # initiating user event arrives via history. Rebuild
+                        # with history in protocol order (including ties).
+                        ordered = {e["id"]: e for e in history if e["id"] not in self.seen}
+                        for ident, item in collected.items():
+                            if ident not in ordered or (
+                                not ordered[ident].get("processed_at") and item.get("processed_at")
+                            ):
+                                ordered[ident] = item
+                        collected = ordered
+                        # Some stream-only progress messages lack timestamps.
+                        # Place them before the next timed non-user SSE event
+                        # instead of moving them after the final response.
+                        event_keys, anchor = {}, "\uffff"
+                        for item in reversed(arrival):
+                            stamp = item.get("processed_at")
+                            if stamp and item.get("type") != "user.message":
+                                anchor = stamp
+                            elif not stamp:
+                                event_keys[item["id"]] = (anchor, -1)
+                        reconciled = sorted(complete(collected.values()),
+                                            key=lambda e: (str(e["processed_at"]), 0) if e.get("processed_at")
+                                            else event_keys.get(e["id"], ("\uffff", 0)))
+                        _raise_replay_error(reconciled)
+                        actual_end = stable_end(reconciled)
                         if children_done and actual_end and actual_end["id"] == last_end["id"]:
-                            completed = True
+                            final_events = reconciled
                             break
-                if completed:
+                if final_events is not None:
                     break
             except MAError as exc:
                 if exc.status not in {408, 429, 500, 502, 503, 504}:
@@ -619,9 +685,9 @@ class ManagedAgentsSession:
             finally:
                 await polled.aclose()
                 await stream.aclose()
-        if not completed:
+        if final_events is None:
             raise TimeoutError("MA turn did not reach stable end_turn")
-        events = complete(collected.values())
+        events = final_events
         self.seen.update(e["id"] for e in events)
         _raise_replay_error(events)
         if probe:
@@ -645,7 +711,8 @@ class ManagedAgentsSession:
                 if key in observed:
                     observed[key] += value
             self.bootstrap_metrics = {}
-        artifacts = await self._artifacts(expected=declared_outputs(events))
+        required, optional = declared_outputs(events)
+        artifacts = await self._artifacts(required=required, optional=optional)
         # Persist the exact protocol events as well as the judge projection.
         # The adapter's transport metrics still count only real tool events.
         await self.cap["save_artifact"](
@@ -664,13 +731,18 @@ class ManagedAgentsSession:
             execution_snapshot=copy.deepcopy(self.execution_snapshot),
         )
 
-    async def _artifacts(self, *, expected=()):
+    async def _artifacts(self, *, required=(), optional=()):
         # MA may register Write outputs after the stable end_turn event. Keep
-        # the Session alive until declared output bytes have actually arrived.
-        deadline = min(self.deadline, time.monotonic() + ARTIFACT_REGISTRATION_SECONDS)
+        # the Session alive until required output bytes have actually arrived.
+        deadline = time.monotonic() + ARTIFACT_REGISTRATION_SECONDS
+        optional_deadline = time.monotonic() + ARTIFACT_OPTIONAL_SECONDS
+        if self.deadline is not None:
+            deadline = min(self.deadline, deadline)
+            optional_deadline = min(self.deadline, optional_deadline)
+        required, optional = set(required), set(optional)
+        expected = required | optional
         while True:
             result = await self._download_artifacts()
-            expected = set(expected)
             # Files API may return only a basename for an output in a nested
             # directory. Match it only when both sides identify a unique file;
             # a supplied directory must still match exactly.
@@ -682,13 +754,16 @@ class ManagedAgentsSession:
                     path = next(p for p in expected if p.rsplit("/", 1)[-1] == path)
                 if path != item["path"]:
                     item["ma_filename"], item["path"] = item["path"], path
-            missing = expected - {item["path"] for item in result}
-            if not missing:
-                return result
-            if time.monotonic() >= deadline:
+            actual = {item["path"] for item in result}
+            missing_required = required - actual
+            if not missing_required:
+                if not (optional - actual) or time.monotonic() >= optional_deadline:
+                    return result
+            elif time.monotonic() >= deadline:
                 raise ReplayUnsupported("Declared MA outputs unavailable after tool completion: "
-                                        + ", ".join(sorted(missing)))
-            await asyncio.sleep(min(1, deadline - time.monotonic()))
+                                        + ", ".join(sorted(missing_required)))
+            wait_until = deadline if missing_required else optional_deadline
+            await asyncio.sleep(max(0, min(1, wait_until - time.monotonic())))
 
     async def _download_artifacts(self):
         result, after, total = [], None, 0
@@ -709,15 +784,21 @@ class ManagedAgentsSession:
                 async with self.client.download_http.stream("GET", url) as response:
                     if response.status_code != 200:
                         continue
-                    data = await _bounded(response, 80 * 1024 * 1024)
+                    data = await _bounded(response, ARTIFACT_MAX_FILE_BYTES)
                 total += len(data)
-                if total > 200 * 1024 * 1024 or len(result) >= 100:
+                if total > ARTIFACT_MAX_TOTAL_BYTES or len(result) >= 100:
                     raise ReplayUnsupported("Replay artifacts exceed archival limits")
                 name = item.get("filename") or item.get("name") or item["id"]
                 saved = await self.cap["save_artifact"](name, data, self.owner)
-                from ..evidence import artifact_evidence
-                evidence = await asyncio.to_thread(artifact_evidence, name, data)
-                result.append({**saved, "evidence": evidence})
+                from ..evidence import archive_evidence
+                cache_key = (hashlib.sha256(data).hexdigest(), name.rsplit(".", 1)[-1].lower())
+                if cache_key not in self.evidence_cache:
+                    self.evidence_cache[cache_key] = await archive_evidence(
+                        name, data, saved, lambda path, raw: self.cap["save_artifact"](path, raw, self.owner),
+                    )
+                evidence = copy.deepcopy(self.evidence_cache[cache_key])
+                result.append({**saved, "evidence": evidence, "source_session_id": self.session_id,
+                               "source_file_id": item["id"], "round": self.turn_num})
             if not page.get("has_more"):
                 return result
             after = page.get("last_id")

@@ -12,6 +12,14 @@ True Replay 用租户绑定的 Replay Adapter 驱动客户真实 Agent，对 Bas
 
 所有接口要求租户管理员；源码读写与测试要求服务 Root Key。
 
+## 多媒体产物
+
+MA 回放的原文件和视频抽帧保存在租户 ObjectStore，图片、音视频和三维模型都以 `replay-artifacts/<sha256>` 引用字节。同租户不同分支、轮次和文件名的相同内容只存一份，内容变化生成新对象。分支的 `artifacts` 按 SHA-256 合并，`occurrences` 保留文件名、来源 Session、文件 ID 和轮次；不同格式的证据保留在 `evidence_variants`。
+
+评估 JSON 不内嵌图片 Base64。`evidence.image_refs` 包含 `object_ref`、`sha256`、`size`、`mime_type`，视频抽帧额外包含 `timestamp_seconds`。裁判请求时校验引用并读取图片，缩至 960 像素范围、去重后最多附 12 张，单张 JPEG 不超过 2 MiB、总量不超过 8 MiB；未附图片显式标记，缺失或损坏的已选证据使裁判不可用。三维模型原字节可取回，未生成渲染图时不宣称完成视觉核验。
+
+`GET /api/replay-artifacts/{content_hash}` 按当前认证租户下载完整字节，`content_hash` 为 SHA-256，返回附件和 SHA-256 ETag；不存在或属于其他租户的对象返回 404。该接口不接受任意 ObjectStore 路径。旧内嵌图片在评估写入边界转为引用，历史对象去重通过别名保留旧引用可读；旧用例哈希在迁移前验证，转换后按新的完整 JSON 计算。
+
 ## Replay Adapter
 
 Replay Adapter 是租户提供的 Python 文件，源码按版本保存在 PostgreSQL，绑定保存在 `adapter_bindings`（`binding_key='replay'`）。每次运行固定受理时的 revision。
@@ -73,7 +81,7 @@ Adapter 在 Worker 进程内执行。AST 校验只检查结构，不是沙箱，
 
 ```json
 {
-  "timeout_seconds": 600,
+  "timeout_seconds": 0,
   "max_interactions": 4,
   "agentshub": {
     "backend_root": "/opt/AgentsHub/backend",
@@ -141,7 +149,7 @@ Baseline 与 Candidate 必须解析出相同的 Skill 集合；实验可以替�
 | `dataset` | 是 | 内联数据集文档 |
 | `baseline` / `candidate` | 是 | Skill：`{"revision", "payload"}`；Memory：`{"revision", "uri", "content"}`，两个分支 URI 必须相同 |
 | `runtime` | 是 | `{"type": "<runtime_type>", ...}` |
-| `options` | 否 | `concurrency`（1–2）、`timeout_seconds`（30–1800）、`max_interactions`（1–20） |
+| `options` | 否 | `concurrency`（1–2）、`timeout_seconds`（默认 0 表示不设总截止，正整数至少 30 秒）、`max_interactions`（1–20） |
 
 ```json
 {"status": "queued", "run_id": "skill:...", "job_id": "skill:...", "status_url": "/api/jobs/skill:..."}

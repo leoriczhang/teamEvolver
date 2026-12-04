@@ -5,39 +5,14 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
+from teamEvolver.prompts.mining.artifacts import (
+    ADDITIVE_BODY_PATCH_RULE as RULE,  # noqa: F401 - legacy import path
+)
+
 from . import bounded_compile_plan as planning
 from . import skill_body_patch as body_patch
 from .source_unit_scope import exact_candidate_scope
 from .source_units import load_source_unit
-
-RULE = """Generate an additive method patch, never rewrite a whole Skill or copy full dialogues.
-The host renders all accepted steps and their attached conditions deterministically. Follow the exact
-derived_controls.body_patch protocol, assignment_sha256, base_state_sha256, input_ids,
-next_atom_id and Chinese title.
-Use the candidate task/trigger/boundary as the exclusive operational goal. Only operative_ids can support
-new steps. Context may explain a condition or an unresolved source claim; a neighboring scenario, shared
-table heading, course journey or example cannot authorize a new operation outside this candidate.
-Keep ONE reusable method. When a step already exists in atom_directory, attach only a genuinely new
-condition/exception/example to that step; do not add duplicate persona/scenario versions of it. Preserve
-optional nature, consent, timing additions, inputs, completion conditions and dependencies. Keep concrete
-people, amounts, channels and company claims in their original scenario as replaceable parameters.
-Compare explicit numerical totals and role references in the current raw Evidence: if they conflict,
-record a Chinese conflict atom identifying the unresolved source issue, not an invented corrected fact.
-Never turn training dialogue into authorization for real-world eligibility or purchase decisions.
-Return exactly schema_version='skill-miner.body-patch.v1', assignment_sha256, base_state_sha256,
-input_ids (ALL CURRENT source-unit IDs exactly once), title, add, attach, step_order, no_change_reason.
-add rows have exactly id, kind (step/limit/example/conflict), text, support_ids. attach rows additionally
-have parent_id, kind (condition/example/conflict), and must point to an existing or newly added step.
-IDs continue from next_atom_id, counting all add rows first then attach rows. step_order is an exact
-permutation of ALL existing plus new step IDs, in execution order, not source traversal order. Reordering
-does not delete or replace atoms or their conditions. All text and titles must be Chinese. Each atom text
-is at most 1200 characters. No new atom: use empty add/attach and explain in Chinese no_change_reason;
-when atoms are added that reason is empty. A no-add reorder needs a Chinese explanation there.
-Current source IDs are support, old atom_directory is generated context and never new Evidence. The
-entire JSON must fit 12000 characters. If this CURRENT assignment needs smaller inputs, return exactly
-schema_version='skill-miner.body-patch.capacity.v1', assignment_sha256, base_state_sha256, input_ids and
-a Chinese reason (max400). Never omit input IDs, truncate raw sources or remove an old condition to fit.
-"""
 
 
 def _host():

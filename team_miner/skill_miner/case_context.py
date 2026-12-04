@@ -5,32 +5,29 @@ from __future__ import annotations
 import hashlib
 import json
 
+from teamEvolver.prompts.mining.cases import (
+    CASE_ACTOR_IDENTITY_RULE,
+    CASE_CANDIDATE_ANCHOR,
+    CASE_COVERAGE_ANCHOR,
+    CASE_COVERAGE_RULE,
+    CASE_NARRATIVE_ANCHOR,
+    CASE_NARRATIVE_RULE,
+    CASE_PREVIOUS_QUERY_RULE,
+)
+
 CASE_NARRATIVE_PROTOCOL = "te-source-bound-case-context.v1"
 CASE_CONTEXT_BATCH_STAGE = "case_batch_source_bound"
 CASE_CONTEXT_GROUP_STAGE = "case_group_source_bound"
-CASE_NARRATIVE_RULE = (
-    "Bind actors, roles, amounts and preferences to one original scenario; never merge customer facts across "
-    "method/context inputs. Context adds no goal outside candidate boundaries. Keep query/materials/checks consistent. "
-    "Prior generated text/feedback confirms no facts; unknowns stay unknown. Fingerprints are opaque dedup metadata."
-)
-CASE_COVERAGE_RULE = (
-    "coverage_dimension is a preference, never a required domain condition. "
-    "If an exception/refusal/numerical preference lacks support, choose another distinct scenario within "
-    "the method's trigger/outcome using documented inputs, decisions or verification paths. "
-    "Do not defer merely because the preferred dimension is absent. Defer only if no valid distinct in-boundary "
-    "scenario with the required source-grounded checks is supported; never invent conditions or pad checks."
-)
 
 
 def source_bound_case_rules(rules: str) -> str:
     """Render a new version only; accepted compilers retain the original bytes."""
-    start = rules.index("Use derived_controls.coverage_dimension")
-    end = rules.index("The assigned derived_controls.candidate", start)
+    start = rules.index(CASE_COVERAGE_ANCHOR)
+    end = rules.index(CASE_CANDIDATE_ANCHOR, start)
     rules = rules[:start] + CASE_COVERAGE_RULE + (
-        " Whole previous queries stay local; the host rejects exact duplicates. "
-        "Renaming actors or IDs is not a distinct scenario. "
+        CASE_PREVIOUS_QUERY_RULE
     ) + rules[end:]
-    rules = rules.replace("Example names and amounts are scenario inputs, not universal rules.", CASE_NARRATIVE_RULE)
+    rules = rules.replace(CASE_NARRATIVE_ANCHOR, CASE_NARRATIVE_RULE)
     return rules + "\nCase context protocol: " + CASE_NARRATIVE_PROTOCOL + "."
 
 
@@ -41,8 +38,7 @@ def case_history_controls(cases: list[dict]) -> dict:
         "case_narrative_rule": CASE_NARRATIVE_RULE,
         "scenario_binding_policy": "te-case-scenario-binding.v1",
         "actor_identity_policy": "te-case-role-identity.v1",
-        "actor_identity_rule": "Do not give unnamed executors a customer name/alias. Keep source role mappings; "
-        "an unknown identity stays unknown.",
+        "actor_identity_rule": CASE_ACTOR_IDENTITY_RULE,
         "previous_queries": [],
         "previous_queries_omitted": bool(cases),
         "previous_query_fingerprints": [

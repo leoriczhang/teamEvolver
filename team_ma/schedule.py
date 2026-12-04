@@ -1,6 +1,7 @@
 """Per-tenant MA dispatch, serialized across Worker replicas in PostgreSQL."""
 
 from .commands import enqueue
+from .discovery import LEGACY_SKILL_ID_COLLISION
 from .repository import MARepository
 
 
@@ -13,34 +14,33 @@ async def tick(services, *, tenant_id):
             if not connection["enabled"] or connection["status"] not in {"ready", "error", "drift"}:
                 continue
             errors = await repo.operation_errors(conn, connection)
-            if "ma.discover" in errors:
-                if errors["ma.discover"]["error"] == "ma_EnvironmentNotObserved":
-                    active = await conn.fetchval(
-                        f"SELECT 1 FROM {repo.schema}.worker_tasks WHERE subject_id=$1 AND kind='ma.discover' "
-                        "AND status IN ('queued','running','retry_wait','waiting_external','reconciling') LIMIT 1",
-                        connection["connection_id"],
-                    )
+            ident, config = connection["connection_id"], connection["config"]
+            active_discovery = await conn.fetchval(
+                f"SELECT 1 FROM {repo.schema}.worker_tasks WHERE subject_id=$1 AND kind='ma.discover' "
+                "AND status IN ('queued','running','retry_wait','waiting_external','reconciling') LIMIT 1",
+                ident,
+            )
+            discovery_error = errors.get("ma.discover", {}).get("error")
+            recovering_skill_id = discovery_error == LEGACY_SKILL_ID_COLLISION
+            if discovery_error:
+                if not active_discovery and (recovering_skill_id or discovery_error == "ma_EnvironmentNotObserved"):
                     last = await conn.fetchval(
                         f"SELECT max(created_at) FROM {repo.schema}.ma_operations "
                         "WHERE connection_id=$1 AND kind='ma.discover'", connection["connection_id"],
                     )
-                    if not active and (not last or (now - last).total_seconds()
-                                       >= connection["config"]["poll_interval_seconds"]):
+                    if not last or (now - last).total_seconds() >= config["poll_interval_seconds"]:
                         await enqueue(conn, services, tenant_id=tenant_id,
-                                      connection_id=connection["connection_id"], kind="ma.discover")
+                                      connection_id=ident, kind="ma.discover")
+            if (discovery_error or active_discovery) and not recovering_skill_id:
                 continue
-            if await conn.fetchval(
-                f"SELECT 1 FROM {repo.schema}.worker_tasks WHERE subject_id=$1 AND kind='ma.discover' "
-                "AND status IN ('queued','running','retry_wait','waiting_external','reconciling') LIMIT 1",
-                connection["connection_id"],
-            ):
+            if connection["status"] != "ready" and not await repo.applied(conn, ident):
                 continue
-            if connection["status"] != "ready" and not await repo.applied(conn, connection["connection_id"]):
-                continue
-            ident, config = connection["connection_id"], connection["config"]
             for kind, interval in (("ma.collect", config["poll_interval_seconds"]),
                                    ("ma.reconcile", config["sync_interval_seconds"])):
-                if kind in errors and not errors[kind].get("retryable"):
+                if recovering_skill_id and kind == "ma.reconcile":
+                    continue
+                if (kind in errors and not errors[kind].get("retryable")
+                        and not (kind == "ma.reconcile" and errors[kind].get("error") == LEGACY_SKILL_ID_COLLISION)):
                     continue
                 last = await conn.fetchval(
                     f"SELECT max(created_at) FROM {repo.schema}.ma_operations WHERE connection_id=$1 AND kind=$2",

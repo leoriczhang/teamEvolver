@@ -6,7 +6,7 @@
 
 填写 MA API 地址、入口 Agent ID、Environment ID、业务 Vault；默认归属用户可留空。表单自动读取并明文填入当前租户 Key，接入时直接复用。MA Key 和租户 Key 加密保存为 Secret Ref；MA 配置接口只显示是否配置，租户管理员可在 MA 页面点击「查看租户 Key」直接查看、复制，也可在「成员与接入」查看。刷新或重新打开页面后仍读取同一个已保存的 Key。旧 Key 若未留存，可填入原 Key 后保存，无需重新签发。生产 MA 地址使用 HTTPS。
 
-连接会递归发现成员和全部自定义 Skill。预置 Skill 保留引用；自定义 Skill 的最新内容取云端 `latest_version`，成员实际使用的 `bound_version` / `bound_versions` 单独展示。发现不导入 TE 团队库，不上传旧版本，完成回读后状态为 `ready`。跨连接同名 Skill 需指定 `connection_id`。名称、角色和模型不依赖 CodingVideo。
+连接会递归发现成员和全部自定义 Skill。同一连接遇到同名原生 Skill 时，以创建时间最新的业务 Session 中实际使用的 Agent 图及其 `skill_id` 为准；排除 TE 回放和测试会话。未在该会话中出现的 Skill 仍由当前 Agent 图发现；优先来源内有多个同名 ID 时提示冲突。Skill 最新内容取选中 ID 的云端 `latest_version`。历史会话只决定 ID，发布目标仍须来自当前绑定或明确配置。发现不导入 TE 团队库，不上传旧版本，完成回读后状态为 `ready`。跨连接同名 Skill 需指定 `connection_id`。
 
 Session 标签传 `{"key":"te-user","value":"<user_id>"}`，归属优先于渠道身份和默认用户；读取时规范化为 `te-user:<user_id>`。MA 不接受字符串标签数组。缺少标签时，从首条主用户消息的 `ChannelContext` 提取实际发起人，后续发言者保留在各轮次中。OpenID 按 `provider.app_id.sender_open_id` 保存；姓名只使用同一身份的渠道头信息，未提供时显示身份 ID。渠道消息身份缺失时标记未知，不归给连接配置人；普通非渠道消息仍记录默认归属来源。标题提取实际请求正文，去掉渠道协议头、读取策略和开头的 Bot 路由提及，原始消息保留。已有会话的身份和标题在下次采集时仅修正元数据，保留分析、产物和时间，不重放。控制台同时展示业务事件时间与拉取时间。一个主 Session 的多轮范围或语义切分仍只计一个独立 Evidence 来源。
 
@@ -18,7 +18,7 @@ Session 标签传 `{"key":"te-user","value":"<user_id>"}`，归属优先于渠�
 
 Session 列表显示“实际使用 N / 可用 M”。可用数量来自运行快照中配置的技能目录；实际使用来自主、子 Agent 的明确调用证据。配置的 15 个 Skill 不意味着每个 Session 都实际使用了 15 个。
 
-MA 的模型、Agent、工具或 Environment 配置变化不阻止 Skill Evolution，也不因执行指纹不同归档历史 Evidence / Case。每次进化和候选保存来源 Session 的实际 Agent 版本、模型及接口地址、Skill 引用版本、Environment 身份与配置哈希；候选详情同时展示业务时间和入库时间。连接暂停或来源快照缺失仍限制自动使用。技能基线更新继续归档旧候选和旧 Evidence，新候选从最新技能包生成。True Replay 保持来源执行快照固定，只切换目标 Skill；当前连接提供 MA API 访问凭证。
+MA 的模型、Agent、工具或 Environment 配置变化不阻止 Skill Evolution，也不因执行指纹不同归档历史 Evidence / Case。每次进化和候选保存来源 Session 的实际 Agent 版本、模型及接口地址、Skill 引用版本、Environment 身份与配置哈希；候选详情同时展示业务时间和入库时间。连接暂停或来源快照缺失仍限制自动使用。同一原生 Skill 的版本变化保留候选与 Evidence；待审候选可将改动融合到最新版本再验证。Skill 身份变化、删除和主动重置仍可归档旧候选。True Replay 保持来源执行快照固定，只切换目标 Skill；当前连接提供 MA API 访问凭证。
 
 Worker 为 MA 发现、采集与同步保留独立执行槽，避免长时间分析或回放占满接入能力；各槽按租户轮转，健康状态合并判断。同一连接仍通过数据库租约串行执行，等锁使用延后调度，不消耗执行重试次数。单个 Session 回读返回 404 时保留已有范围、记录 `unavailable` 并继续其余采集；认证失败和服务错误仍按连接错误处理。
 
@@ -28,8 +28,7 @@ Worker 为 MA 发现、采集与同步保留独立执行槽，避免长时间分
 
 Skills 管理通过 MA Secret Ref 调用云端接口；连接器身份不作为任何业务会话的提交人。
 
-候选验证默认选择经验审阅或一个相关 Candidate 场景。经验审阅不需要配置隔离回放，
-也不宣称真实 Runtime 执行；候选执行与完整 A/B 才消费以下隔离要求。候选执行只运行
+候选验证必须真实回放，并遵循以下隔离要求。候选执行只运行
 Candidate，明确阶段或完整交付范围；完整 A/B 保留双分支和效率比较。详见 [候选 API](../api/10-validation.md)。
 
 新连接默认开启「启用隔离 MA True Replay」，已有连接保留显式开关。Baseline 与 Candidate 创建两个原生 Session，复用来源 Environment 和 Vault 引用；Environment 是配置身份，每个 Session 仍有独立沙箱。无需另建 Environment / Vault 或复制凭证。旧 API 字段 `replay_environment_id` / `replay_vault_ids` 保留读取兼容，但新任务始终固定来源 Session 的引用。
@@ -58,6 +57,8 @@ MA 主线程回复也携带 `session_thread_id`。回放按实际主线程身份
 
 MA 文件登记可能晚于工具完成。回放从原生 Write/Edit 路径和最终回复的 `<display>` 引用识别声明产物，最多等待 60 秒回读实际字节后才进入裁判与清理；仍不可下载时明确失败，不能只用工具的写入成功消息作为交付证据。
 
+视频源包和源帧包按原始字节完整归档，单文件上限 768 MiB，每次产物归档总量上限 2 GiB、最多 100 个文件。超限明确失败，不跳过大文件后宣称完整交付。多媒体采用独立对象引用与内容去重，源包不会内嵌进评估 JSON。
+
 临时资源先记外部效果意图，远端结果不明时先对账，完成后按账本精确清理。原业务 Session 与资源保留。
 
 只修改显示名称或采集/同步周期时可复用原发现记录；凭证、运行环境及隔离配置变化仍需重新发现。人工确认按主、子线程事件识别，`session.error` 无需等待 idle 才上报。最终历史归档失败仍执行资源清理，并保留归档失败；已清理的历史账目不占用待清理查询窗口。
@@ -72,7 +73,9 @@ MA 文件登记可能晚于工具完成。回放从原生 Write/Edit 路径和�
 
 管理员在 Candidate Review 查看验证结果后 Publish。版本列表、文件编辑、导入、新建、发布、回滚和删除走 MA 原生接口。新增 Skill 可先创建为未挂载资源，再选择目标成员；已有 Skill 保留成员关联。写入返回 `202` 和 `ma.skill` Job，Worker 上传新版本、更新关联成员及祖先并回读，成功后才标记 published。回滚将历史完整包上传为新的云端版本；删除先解绑、缓存经校验的历史包，再逐个删除原生版本和 Skill 资源，每一步保存效果回执。历史业务 Session 和 TE 验证快照保留。
 
-新 Candidate 发布未指定成员时默认挂载到所选连接的入口 Agent；明确保存空成员列表时须补选成员才能发布。手工创建资源可保持未挂载，控制台区分“已挂载”“已发布，未挂载”和“已挂载旧版本”。在“成员与 Skill”编辑关联会异步更新方舟引用，并等待回读成功；取消全部成员会卸载。仅调整挂载不增加 Skill 版本；重复提交相同内容通常复用版本，仍须核对实际 Agent 引用。
+新 Candidate 发布未指定成员时，从其直接来源 `session_ids` 对应的执行身份自动确定连接及入口 Agent，在受理命令时固定目标；规划时参考的其他历史 Session 不参与选择。直接来源跨多个连接时须明确选择其中一个；来源身份不完整或连接不可用时直接拒绝受理。旧 Candidate 无来源身份时仍支持单连接默认入口。已有 Skill 保留原连接及成员关联；明确保存空成员列表时须补选成员才能发布。手工创建资源可保持未挂载，控制台区分“已挂载”“已发布，未挂载”和“已挂载旧版本”。在“成员与 Skill”编辑关联会异步更新方舟引用，并等待回读成功；取消全部成员会卸载。仅调整挂载不增加 Skill 版本；重复提交相同内容通常复用版本，仍须核对实际 Agent 引用。
+
+发布或评估任务终止失败后，候选列表和详情停止显示进行中并提供失败提示；原评估结论保留，失败的验证命令可在重试时经审计恢复。
 
 新建 Skill 及上传版本使用包中的 Skill 名称作为方舟显示名称，并回读校验。已有 `te-<32位摘要>` 内部名称在再次提交内容时通过同内容的新版本修正，随后更新成员引用；仅调整挂载不会改名。新建请求在发送前保存已有资源 ID，网络结果未知时排除这些资源，再按名称与完整文件树对账；没有唯一匹配时暂停，不重复创建。升级前已受理的上传保留原效果账本用于恢复。
 
@@ -108,7 +111,7 @@ python scripts/connect_managed_agent.py status --config examples/managed-agents/
 
 `apply` 幂等创建 `codingvideo-ma` 租户，保留已有 Key；新 Key 只写显式 `credential_output` 指定的 0600 文件。凭证由 `secret_env` 指定的环境变量读取，禁止放 CLI 参数或示例 JSON。已有连接使用 revision 更新并受理 discover。任务、模型测试与导入都在控制台 Jobs 中查看。
 
-示例仅修改自身租户：两个真实 Session、一个用户即可形成团队 Evidence；自动 Evolution / Evaluate，Publish 仍手动；回放 1800 秒、20 次交互保护上限、并发 1。双方持续执行至全部 Checklist 满足后才比较效率；达到保护上限仍未完成时结论未定。已有租户须应用示例配置更新轮数，已受理任务保持原冻结配置。CodingVideo 媒体预批准和代码正式画面政策继续适用。
+示例仅修改自身租户：两个真实 Session、一个用户即可形成团队 Evidence；自动 Evolution / Evaluate，Publish 仍手动；回放不设总时长截止（`timeout_seconds: 0`）、20 次交互保护上限、并发 1。双方持续执行至全部 Checklist 满足后才比较效率；达到轮数或自定义时限仍未完成时结论未定。运行期间持续检查取消和任务所有权。已有租户须应用示例配置更新时限与轮数，已受理任务保持原冻结配置。CodingVideo 媒体预批准和代码正式画面政策继续适用。
 
 CodingVideo 配置 `CODINGVIDEO_TEAMEVOLVER_URL`、`CODINGVIDEO_TEAMEVOLVER_CONNECTION_ID`、`CODINGVIDEO_TEAMEVOLVER_USER_ID` 和私有 `CODINGVIDEO_TEAMEVOLVER_TENANT_KEY` 后，部署采用完整 release 的资源映射，新 Session 固定入口与 Environment。详情见 CodingVideo 的 `docs/team-evolver-integration.md`。
 
@@ -122,8 +125,8 @@ python scripts/connect_managed_agent.py apply --config examples/managed-agents/g
 python scripts/connect_managed_agent.py status --config examples/managed-agents/generic.json --env-file .env.ma
 ```
 
-模板默认先采集与生成 Candidate，经验审阅可直接执行；候选执行或完整 A/B 需开启 `replay_enabled`，
-系统自动准备独立 Environment/Vault，外部工具隔离与缺失凭证仍需补齐。不要把私有环境文件提交到版本库。也可复制 CodingVideo 示例，
+模板默认先采集与生成 Candidate。候选执行或完整 A/B 需开启 `replay_enabled`，
+回放复用源会话的 Environment/Vault 引用，外部工具隔离与缺失凭证仍需补齐。不要把私有环境文件提交到版本库。也可复制 CodingVideo 示例，
 替换租户、连接、入口、Environment/Vault、默认用户及环境变量名称；没有专有运行时可删掉
 `runtime_binding`。`$env` 从环境读取，`$json` 加 `pointer` 可读取现有部署文件，`$text` 读取无凭据
 的初始化脚本，普通字段可直接填写非敏感 ID。省略 `skills`、`replay`、`model` 时保留租户现有策略。

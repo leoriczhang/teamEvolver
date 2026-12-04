@@ -99,12 +99,11 @@
 | `skill.evolve` | Skill 进化 | 进化触发、Prompt 测试、模型 / 链路观测测试、OpenViking 目录初始化 |
 | `skill.validate` | Skill 验证 | Candidate 评估与验证 |
 | `skill.transfer` | Skill 导入导出 | Skill 导入导出 |
-| `experience.sync` | 成功经验 | 经验同步、全量导入、Pattern 编译 |
 | `memory.aggregate`、`memory.compile`、`memory.replay` | 团队 Memory | Memory 运行、维护、Memory Skill 发布、Memory Replay |
 | `miner.track_compile`、`miner.rebuild_index` | 知识库挖掘 | 挖掘任务、上传、编辑、删除 |
 | `replay.run`、`dataset.run` | Replay | Replay 运行、Adapter 测试、数据集运行与合成 |
 
-Worker 每轮刷新租户时应用追踪配置，并调度数据源拉取、Skill 进化、Memory 维护与成功经验同步。任务调度由租约和去重键保护，多副本 Worker 可同时运行。
+Worker 每轮刷新租户时应用追踪配置，并调度数据源拉取、Skill 进化、Memory 维护。任务调度由租约和去重键保护，多副本 Worker 可同时运行。
 
 ## 服务日志状态
 

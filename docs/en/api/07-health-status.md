@@ -99,12 +99,11 @@ Only affects `failed` tasks, putting them back to `queued`; `attempt` increments
 | `skill.evolve` | Skill evolution | Evolution trigger, Prompt tests, model / tracing tests, OpenViking directory initialization |
 | `skill.validate` | Skill validation | Candidate evaluation and validation |
 | `skill.transfer` | Skill transfer | Skill import and export |
-| `experience.sync` | Successful experiences | Experience sync, full import, Pattern compile |
 | `memory.aggregate`, `memory.compile`, `memory.replay` | Team Memory | Memory runs, maintenance, Memory Skill publishing, Memory Replay |
 | `miner.track_compile`, `miner.rebuild_index` | Knowledge base mining | Mining jobs, uploads, edits, deletes |
 | `replay.run`, `dataset.run` | Replay | Replay runs, Adapter tests, dataset runs and synthesis |
 
-On each tenant refresh the Worker applies the tracing configuration and dispatches data source pulls, Skill evolution, Memory maintenance and successful experience sync. Task dispatch uses leases and dedupe keys, so multiple Worker replicas can run concurrently.
+On each tenant refresh the Worker applies the tracing configuration and dispatches data source pulls, Skill evolution, and Memory maintenance. Task dispatch uses leases and dedupe keys, so multiple Worker replicas can run concurrently.
 
 ## Service Logging Status
 

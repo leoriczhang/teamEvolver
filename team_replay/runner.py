@@ -6,6 +6,7 @@ import copy
 from ._util import stable_hash
 from .aggregation import aggregate_true_replay_windows
 from .artifacts import validate_skill_treatment
+from .comparison import compare_replay_pair, summarize_comparisons
 from .config import DEFAULT_REPLAY_CONFIG
 from .contracts import REPLAY_RUN_RESULT_SCHEMA, ReplaySpec
 from .engine import execute_pair, make_context, render_trajectory, source_runtime_type, treatment_for_case
@@ -48,7 +49,7 @@ def evaluate_case(spec: ReplaySpec, case: dict, *, host, factory, judge=None, fe
                 raise ValueError("invalid fixed Skill treatment")
             skill = treatment_for_case(payload, case)
         contexts[branch] = make_context(
-            branch, skill, case, source, int(spec.limits.get("timeout_seconds", 600)), snapshot=branch_snapshot,
+            branch, skill, case, source, int(spec.limits.get("timeout_seconds", 0)), snapshot=branch_snapshot,
         )
     if not source_runtime_type(source):
         raise ReplayUnsupported("Replay runtime.type is required")
@@ -91,10 +92,21 @@ def adjudicate_results(spec, case, results, *, adapter_revision="", runtime_type
         policy.update(accepted=False, verdict="inconclusive", no_regression=False, decision_basis="metrics_unavailable")
     if any(not r.get("ok") for r in results.values()):
         policy.update(accepted=False, verdict="inconclusive", no_regression=False, decision_basis="branch_failure")
+    elif any(report.get("external_blocked") for report in checklists.values()):
+        policy.update(accepted=False, verdict="inconclusive", no_regression=False, decision_basis="external_blocked")
+    elif any(r.get("status") in {"assessment_pending", "execution_incomplete"} for r in results.values()):
+        reason = ("execution_resume_required" if any(r.get("status") == "execution_incomplete"
+                                                     for r in results.values()) else "assessment_pending")
+        policy.update(accepted=False, verdict="inconclusive", no_regression=False, decision_basis=reason)
+    comparison = compare_replay_pair(
+        results, checklists, efficiency, runtime_type=runtime_type,
+        method=spec.metadata.get("validation_method", "full_ab"), subject_kind=spec.subject_kind,
+        materials=case.get("materials") or [],
+    )
     return {
         "schema_version": REPLAY_RUN_RESULT_SCHEMA, "run_id": spec.run_id, "status": "evaluated",
         "accepted": policy["accepted"], "verdict": policy["verdict"], "no_regression": policy["no_regression"],
-        "decision_policy": policy, "efficiency": efficiency, "checklist": checklists,
+        "decision_policy": policy, "efficiency": efficiency, "checklist": checklists, "comparison": comparison,
         "runtime_type": runtime_type, "case_count": 1, "case_id": case["case_id"],
         "case_hash": stable_hash(case), "dataset_hash": spec.metadata.get("dataset_hash", ""),
         "adapter_revision": adapter_revision, "reason": policy["decision_basis"],
@@ -124,12 +136,13 @@ def evaluate_spec(spec, *, host, case_index=None, judge=None, feedback=None):
 def aggregate_results(outputs):
     """A missing or failed Case cannot be hidden by the aggregate efficiency."""
     result = aggregate_true_replay_windows(outputs)
+    result["comparison"] = summarize_comparisons(outputs)
     verdicts = {value.get("verdict") for _, value in outputs}
-    if "reject" in verdicts:
-        result.update(accepted=False, verdict="reject", no_regression=False, reason="one or more Cases rejected")
-        result["decision_policy"] = {**result.get("decision_policy", {}), "accepted": False, "verdict": "reject"}
-    elif "inconclusive" in verdicts or any(value.get("status") != "evaluated" for _, value in outputs):
+    if "inconclusive" in verdicts or any(value.get("status") != "evaluated" for _, value in outputs):
         result.update(accepted=False, verdict="inconclusive", no_regression=False,
                       reason="one or more Cases are inconclusive")
         result["decision_policy"] = {**result.get("decision_policy", {}), "accepted": False, "verdict": "inconclusive"}
+    elif "reject" in verdicts:
+        result.update(accepted=False, verdict="reject", no_regression=False, reason="one or more Cases rejected")
+        result["decision_policy"] = {**result.get("decision_policy", {}), "accepted": False, "verdict": "reject"}
     return result

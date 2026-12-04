@@ -2,12 +2,26 @@
 
 from __future__ import annotations
 
-import base64
+import asyncio
 import json
 import shutil
 import subprocess
 import tempfile
 from pathlib import Path
+
+from teamEvolver.storage.artifacts import reference
+
+
+async def archive_evidence(name, data, saved, save_preview):
+    """Probe off-loop, then persist previews before exposing JSON evidence."""
+    evidence = await asyncio.to_thread(artifact_evidence, name, data)
+    frames = evidence.pop("_frames", [])
+    if evidence["kind"] == "image" and evidence["available"]:
+        evidence["image_refs"] = [reference(saved)]
+    for timestamp, frame in frames:
+        preview = await save_preview(name + f".frame-{timestamp:.3f}.jpg", frame)
+        evidence.setdefault("image_refs", []).append({**reference(preview), "timestamp_seconds": timestamp})
+    return evidence
 
 
 def artifact_evidence(name, data):
@@ -24,9 +38,10 @@ def artifact_evidence(name, data):
     if suffix in {".png", ".jpg", ".jpeg", ".webp"}:
         if len(data) > 8 * 1024 * 1024:
             return {"kind": "image", "available": False, "reason": "image evidence exceeds limit"}
-        mime = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}[suffix]
-        return {"kind": "image", "available": True,
-                "images": ["data:" + mime + ";base64," + base64.b64encode(data).decode()]}
+        return {"kind": "image", "available": True}
+    if suffix in {".glb", ".gltf", ".obj", ".stl", ".fbx", ".ply", ".usd", ".usda", ".usdc", ".usdz", ".blend"}:
+        return {"kind": "model3d", "available": True, "size": len(data), "format": suffix[1:],
+                "visual_verification": "unavailable", "reason": "3D bytes archived; no rendered preview"}
     if suffix not in {".mp4", ".webm", ".mov", ".mp3", ".wav", ".m4a"}:
         return {"kind": "binary", "available": True, "size": len(data)}
     if not shutil.which("ffprobe") or not shutil.which("ffmpeg"):
@@ -45,15 +60,21 @@ def artifact_evidence(name, data):
             video = next((s for s in streams if s.get("codec_type") == "video"), None)
             audio = [s for s in streams if s.get("codec_type") == "audio"]
             duration = float(info.get("format", {}).get("duration") or 0)
-            # Decode actual tracks rather than trusting container metadata alone.
-            subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-f", "null", "-"],
-                           capture_output=True, timeout=60, check=True)
+            # Default stream selection can miss a corrupt alternate audio
+            # track, and ffmpeg can otherwise exit zero after decode errors.
+            decoded = subprocess.run(
+                ["ffmpeg", "-v", "error", "-xerror", "-i", str(path),
+                 "-map", "0:v?", "-map", "0:a?", "-f", "null", "-"],
+                capture_output=True, timeout=60, check=True,
+            )
+            if decoded.stderr.strip():
+                raise ValueError("Decoder reported an error")
             result = {"kind": "media", "available": True, "decodable": True, "duration_seconds": duration,
                       "audio_tracks": len(audio), "streams": [
                           {k: s[k] for k in ("codec_type", "codec_name", "width", "height", "sample_rate", "channels")
                            if k in s} for s in streams]}
             if video:
-                result.update(width=video.get("width"), height=video.get("height"), images=[])
+                result.update(width=video.get("width"), height=video.get("height"), _frames=[])
                 for index, fraction in enumerate((0.1, 0.5, 0.9)):
                     frame = root / f"frame-{index}.jpg"
                     subprocess.run(
@@ -62,9 +83,8 @@ def artifact_evidence(name, data):
                         capture_output=True, timeout=30, check=True,
                     )
                     if frame.exists():
-                        encoded = base64.b64encode(frame.read_bytes()).decode()
-                        result["images"].append("data:image/jpeg;base64," + encoded)
-                if not result["images"]:
+                        result["_frames"].append((duration * fraction, frame.read_bytes()))
+                if not result["_frames"]:
                     result.update(available=False, reason="video frame extraction failed")
             return result
         except (OSError, ValueError, subprocess.SubprocessError):

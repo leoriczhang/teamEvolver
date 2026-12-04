@@ -28,7 +28,6 @@ _SKILL_FAMILIES = {
     "skill_datasets": "Skill Test Dataset",
     "evolution_datasets": "Evolution 合成数据集",
     "skill_evidence": "Skill 效果 Evidence",
-    "experience_library": "Skill 使用经验",
     "skill_version_context": "Skill 版本上下文",
     "skill_mutation_commits": "Skill 变更提交记录",
     "skill_tombstones": "Skill 删除标记",
@@ -276,5 +275,4 @@ def _parse_asset_uri(
     if not _allowed_key(source, clean):
         raise HTTPException(status_code=403, detail="platform asset path is not exposed")
     return source, clean
-
 

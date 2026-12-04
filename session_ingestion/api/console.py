@@ -20,7 +20,8 @@ def create_router(services):
     router = APIRouter(tags=["sessions"])
     tx = services.tx
 
-    async def listing(request, limit, offset, search="", decision="", skill="", start="", end=""):
+    async def listing(request, limit, offset, search="", decision="", skill="", start="", end="",
+                      *, oldest_first=False):
         _require_tenant_admin(request)
         if not 1 <= limit <= 200 or offset < 0:
             raise HTTPException(400, "invalid Session page")
@@ -31,11 +32,13 @@ def create_router(services):
             "AND ($5::text='' OR business_time<=$5::timestamptz)"
         )
         params = (search, decision, skill, start, end)
+        direction = "ASC" if oldest_first else "DESC"
         async with tx.tenant_tx(current_tenant_id()) as conn:
             rows = await conn.fetch(
                 f"SELECT session_id,user_id,source,decision,judge,meta,content_ref,content_hash,"
                 f"business_time,ingested_at "
-                f"FROM {tx.pool.schema}.sessions {where} ORDER BY ingested_at DESC,session_id DESC "
+                f"FROM {tx.pool.schema}.sessions {where} "
+                f"ORDER BY business_time {direction} NULLS LAST, session_id {direction} "
                 "LIMIT $6 OFFSET $7", *params, limit, offset)
             total = await conn.fetchval(f"SELECT count(*) FROM {tx.pool.schema}.sessions {where}", *params)
 
@@ -92,8 +95,9 @@ def create_router(services):
 
     @router.get("/api/sessions/page")
     async def page(request: Request, limit: int = 20, offset: int = 0, search: str = "", decision: str = "",
-                   skill: str = "", start: str = "", end: str = ""):
-        return await listing(request, limit, offset, search, decision, skill, start, end)
+                   skill: str = "", start: str = "", end: str = "", sort_by: str = "", order: str = ""):
+        return await listing(request, limit, offset, search, decision, skill, start, end,
+                             oldest_first=sort_by == "time" and order == "asc")
 
     @router.get("/api/sessions/analysis")
     async def analysis(request: Request):
@@ -202,6 +206,9 @@ def create_router(services):
                 item["result_unavailable_reason"] = "阶段产物暂不可读取"
             else:
                 item.update(result_available=True, result=stage_result(stage, {**session, "user_id": row["user_id"]}))
+                runtime = session.get("runtime")
+                if isinstance(runtime, dict) and runtime.get("type") == "managed-agents":
+                    item["connection_id"] = runtime.get("connection_id") or None
         else:
             item["result_unavailable_reason"] = "该阶段尚未保存产物"
         return item

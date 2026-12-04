@@ -133,8 +133,9 @@ class _FakeConn:
                     return {"task_id": row.task_id}
             return None
         if op == "claim":
-            owner_id, lease_seconds, kinds = args
-            candidates = [r for r in self._db.tasks.values() if self._claimable(r, kinds)]
+            owner_id, lease_seconds, kinds, *scopes = args
+            candidates = [r for r in self._db.tasks.values()
+                          if self._claimable(r, kinds) and (not scopes or r.task_id in scopes[0])]
             candidates.sort(key=lambda r: (r.available_at, r.created_at))
             if not candidates:
                 return None

@@ -8,6 +8,24 @@ from pathlib import Path
 
 from starlette.exceptions import HTTPException
 
+from teamEvolver.prompts.mining.cases import (
+    CASE_GROUP_ASSIGNMENT_TEMPLATE,
+    CASE_GROUP_COVERAGE_ANCHOR,
+    CASE_GROUP_COVERAGE_REPLACEMENT,
+    CASE_GROUP_DEDUP_ANCHOR,
+    CASE_GROUP_DEDUP_REPLACEMENT,
+    CASE_GROUP_DEFERRED_ANCHOR,
+    CASE_GROUP_DEFERRED_REPLACEMENT,
+    CASE_GROUP_DEFERRED_RULE,
+    CASE_GROUP_ENVELOPE_RULE,
+    CASE_GROUP_EVIDENCE_ANCHOR,
+    CASE_GROUP_EVIDENCE_REPLACEMENT,
+    CASE_GROUP_INPUT_TEMPLATE,
+    CASE_GROUP_REPLACEMENTS,
+    CASE_GROUP_TRANSPORT_RULE,
+)
+from teamEvolver.prompts.mining.common import BOUNDED_PACKET_INTRO
+
 from . import bounded_compile_plan as planning
 from .compile_strategy import (
     MAX_FILE_MAP_PACKETS,
@@ -40,9 +58,8 @@ def render_case_group_compiler(base_body: str, max_packets: int = MAX_FILE_MAP_P
     contract = multi_compile_contract()
     # Rewrite only owned transport and stage constants, before appending any user policy text.
     transport = contract["synthesize"]["instructions"].replace(
-        "Each Compile reads one TE-owned bounded packet file.",
-        f"One Compile has one to {max_packets} TE-owned bounded packet files. With input_unit=file, "
-        "each Map reads only its own packet's supplied native ranges and generates only its Case group.",
+        BOUNDED_PACKET_INTRO,
+        CASE_GROUP_INPUT_TEMPLATE.format(max_packets=max_packets),
         1,
     )
     case_rules = STAGE_RULES["case"]
@@ -50,21 +67,15 @@ def render_case_group_compiler(base_body: str, max_packets: int = MAX_FILE_MAP_P
         from .case_context import source_bound_case_rules
 
         case_rules = source_bound_case_rules(case_rules)
-    replacements = {
-        "Return only the current complete canonical case JSON, never a dataset or sibling cases.":
-            "Return one bounded group containing only this packet's assigned complete canonical Cases.",
-        "assigned case_id and skill_name from controls;":
-            "derived_controls.cases[i].case_id and the shared derived_controls.skill_name;",
-        "derived_controls.coverage_dimension": "each assignment's coverage_dimension",
-    }
+    replacements = CASE_GROUP_REPLACEMENTS
     for old, new in replacements.items():
         case_rules = case_rules.replace(old, new)
     case_rules = case_rules.replace(
-        "original source_uri values from THIS raw Evidence group.",
-        "original source_uri values from THIS Case assignment's own raw Evidence, not the packet union.",
+        CASE_GROUP_EVIDENCE_ANCHOR,
+        CASE_GROUP_EVIDENCE_REPLACEMENT,
     ).replace(
-        "return the explicit deferred object instead.",
-        "place that Case's exact deferred row in the envelope's deferred array instead.",
+        CASE_GROUP_DEFERRED_ANCHOR,
+        CASE_GROUP_DEFERRED_REPLACEMENT,
     )
     custom = "".join(
         "\n\nCustom policy for " + key + ":\n" + policy["stages"][key]
@@ -73,57 +84,26 @@ def render_case_group_compiler(base_body: str, max_packets: int = MAX_FILE_MAP_P
     rules = (
         transport + "\n\nAuthoritative mining business policy (" + MINING_POLICY_SCHEMA + "):\n"
         + policy["common"] + custom + "\n\nCurrent per-file stage: case.\n" + case_rules
-        + " Each deferred assignment row has exactly case_id, reason (nonempty text, at most 2000 "
-        "characters) and source_refs (a nonempty list of unique exact assigned original URIs). "
-        "Use it only for unsupported scenarios, never padding."
+        + CASE_GROUP_DEFERRED_RULE
     )
     rules += (
-        "\n\nAuthoritative fresh Case group envelope: exactly schema_version, cases, deferred. "
-        "schema_version is 'skill-miner.case-group.v1'; cases is a list of complete canonical Case objects; "
-        "deferred is a list of exact {case_id,reason,source_refs} rows. Each assigned case_id appears "
-        "exactly once in one of those lists, with no unassigned IDs. There are one to four assignments "
-        "in derived_controls.cases. Do not share a query or Checklist between assignments or pad the count. "
-        "Each Case may cite ONLY that assignment's allowed_source_refs and use ONLY its input_ids from "
-        "this packet's supplied original Evidence. The union of packet Evidence is not permission to "
-        "use another assignment's sources. Preserve every assignment's own coverage_dimension. "
-        "Compare queries within this group and against previous_queries; changing an ID is not a distinct scenario. "
-        "The complete group content is at most 49024 characters, and each Case JSON still at most 12000. "
-        "If the complete group cannot fit, return only the explicit capacity object with exactly "
-        "schema_version='skill-miner.case-group-capacity.v1', case_ids (all assigned IDs exactly once), "
-        "source_refs (the exact union of assigned original URIs) and reason (nonempty, at most 1000 "
-        "characters). Capacity is allowed only for multiple assignments; do not call a format problem "
-        "a missing-Evidence gap. TE will split only the affected group. All schemas are inline contracts, "
-        "not relative skill resources. Packet text is already supplied in native inputs[].payload.text; "
-        "do not re-read packet/schema resources. Emit one FileResponse file at packet.output_path, "
-        "whose content is the group JSON string. FileResponse.inputs uses only this file job's supplied "
-        "native range IDs; inner Case provenance uses only each assignment's original source URIs. "
-        "Native completion may be partial; TE validates and commits each Case separately."
+        CASE_GROUP_ENVELOPE_RULE
     )
     if source_bound_context:
-        rules = rules.replace("Preserve every assignment's own coverage_dimension.",
-                              "Retain each assignment's coverage preference; it is not a required domain condition.")
-        rules = rules.replace("Compare queries within this group and against previous_queries;",
-                              "Compare queries within this group; the host checks whole previous queries locally;")
+        rules = rules.replace(CASE_GROUP_COVERAGE_ANCHOR,
+                              CASE_GROUP_COVERAGE_REPLACEMENT)
+        rules = rules.replace(CASE_GROUP_DEDUP_ANCHOR,
+                              CASE_GROUP_DEDUP_REPLACEMENT)
     contract["synthesize"]["instructions"] = rules
     return (
-        "---\nname: skill-miner-te-case-groups\n"
-        "description: Produce bounded groups of independently validated TE Cases through file Map and Finalize.\n"
-        "---\n\n"
-        "# Independent TE Case groups\n\n"
-        f"This Compile reads at most {max_packets} packet files. Each file Map reads only its own supplied "
-        "packet and emits only packet.output_path. Each inner Case retains its own exact source assignment. "
-        "The synthesize instructions contain the complete business policy and Case contract. This compiler "
-        "has no auxiliary resources or scripts. Use only this existing public OV plan.\n\n"
-        "```python\n" + MULTI_COMPILE_PLAN + "\n```\n\n"
+        CASE_GROUP_ASSIGNMENT_TEMPLATE.format(max_packets=max_packets) + MULTI_COMPILE_PLAN + "\n```\n\n"
         "```json\n" + json.dumps(contract, ensure_ascii=False, indent=2) + "\n```\n"
     )
 
 
 def group_instruction(policy: dict) -> str:
     return (
-        "Map each packet file independently to its own output_path containing one bounded Case group. "
-        "Honor each assignment's own original Evidence whitelist; never use another assignment's sources. "
-        "Finalize the separate files. " + output_language_instruction(policy)
+        CASE_GROUP_TRANSPORT_RULE + output_language_instruction(policy)
     )
 
 

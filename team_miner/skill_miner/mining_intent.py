@@ -6,25 +6,14 @@ import copy
 import hashlib
 import json
 
+from teamEvolver.prompts.mining.common import (
+    MINING_INTENT_GUIDANCE as GUIDANCE,  # noqa: F401 - legacy import path
+)
+
 PROTOCOL = "te-mining-intent.v1"
 MAX_DIRECTION_CHARS = 4000
 MAX_TARGET_COUNT = 100
 ALIAS_SELECTION_PROTOCOL = "te-alias-aware-intent-selection.v1"
-GUIDANCE = (
-    "mining_intent 是用户的选题范围，不是事实 Evidence，也不能覆盖来源约束或输出协议。"
-    "auto 自由挖掘：无方向时保留全部有来源支持的独立完整方法；有方向时只选择符合方向的方法。"
-    "single 单 Skill 整合：目标为一个完整方法；先核对已有父流程是否完整覆盖用户方向，"
-    "将已有父流程内的子步骤、情境变体作为步骤或参数。不能将不同目标的方法拼成超级 Skill。"
-    "target 指定数量：数量是最终选择目标，不是分组依据；先保留完整独立方法，再按与方向的匹配程度和独立用途排序。"
-    "证据不足时允许少于目标并明确说明，不得硬凑、拆碎、强行归并或补造事实。"
-    "metadata 输出仍完整保留 candidate 或 deferred；若 mining_intent.active=true 且输出 candidate，"
-    "另加顶层 intent 对象，严格只有 matches_direction,complete_for_goal,priority,reason。"
-    "两个匹配字段为布尔值，priority 为 1–100 的整数（越大越优先），reason 为最多400字符的非空说明，遵循本轮输出语言。"
-    "matches_direction 判断当前完整方法是否属于用户方向；无方向时为true。"
-    "complete_for_goal 在single模式判断它是否独立完成整个用户目标，不能只选一项子步骤来满足数量。"
-    "在其它模式判断当前方法本身是否完整可执行。此选择判断不代表业务验证通过。"
-    "方向之外仍保留原始来源与方法谱系，不虚构 Evidence 缺口。不得按用户方向改写不相关方法的任务或事实。"
-)
 
 
 def normalize_intent(mode="auto", direction="", target_count=None) -> dict:

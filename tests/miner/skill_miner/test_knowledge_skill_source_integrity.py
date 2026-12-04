@@ -6,7 +6,7 @@ import pytest
 from tests.miner.skill_miner.support import COMPILER_ROOT
 from tests.miner.skill_miner.support.knowledge_skill_preparation import Workspace, table
 
-SCRIPT = COMPILER_ROOT / "compiler_skills/knowledge-point-v8/scripts/prepare_point.py"
+SCRIPT = COMPILER_ROOT / "knowledge-point-v8/scripts/prepare_point.py"
 SPEC = importlib.util.spec_from_file_location("source_integrity_v8", SCRIPT)
 PREP = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(PREP)

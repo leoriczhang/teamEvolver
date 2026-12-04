@@ -11,6 +11,11 @@ from pathlib import Path
 import httpx
 from starlette.exceptions import HTTPException
 
+from teamEvolver.prompts.mining.cases import (
+    CASE_BATCH_TRANSPORT_RULE,
+    CASE_PACKET_EVIDENCE_RULE,
+)
+
 from . import bounded_compile_plan as planning
 from .case_context import (
     CASE_CONTEXT_BATCH_STAGE,
@@ -165,9 +170,7 @@ def _batch_ledger(root: Path, name: str, ids: list[str], case_index: int, prior_
 
 def _batch_instruction(policy: dict) -> str:
     return (
-        "Map each input file as one independent Case packet; "
-        "emit exactly its packet.output_path with one complete Case JSON. Do not combine packets, "
-        "generate a whole dataset, or cite another packet's Evidence. Finalize all individual files. "
+        CASE_BATCH_TRANSPORT_RULE
         + output_language_instruction(policy)
     )
 
@@ -542,8 +545,7 @@ class OvCaseBatchOrchestrationMixin:
                 **case_source_roles(chunks, scope, root=root, group_index=group_index),
                 "coverage_dimension": planning.CASE_DIMENSIONS[ordinal],
                 **case_history_controls(previous),
-                "source_scope_rule": "Only this packet's exact original Evidence may support this Case. "
-                "Other packets are separate assignments. Missing runtime inputs are not missing business rules.",
+                "source_scope_rule": CASE_PACKET_EVIDENCE_RULE,
                 "case_batch_size": min(MAX_CASE_PACKETS, len(pending)),
             }
             if slot["error"]:

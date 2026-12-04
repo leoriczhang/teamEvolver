@@ -123,6 +123,8 @@ def test_real_worker_transport_exhaustion_resumes_without_erasing_sync_failure(p
     ("ma.reconcile", "Published manifest omission is not a confirmed Skill deletion", {"ma.collect"}),
     ("ma.reconcile", "drift: managed Skill was changed externally: notes", {"ma.collect"}),
     ("ma.discover", "ma_TransportFailed", set()),
+    ("ma.discover", "Same-name cloud Skill IDs are ambiguous in this connection", {"ma.collect", "ma.discover"}),
+    ("ma.reconcile", "Same-name cloud Skill IDs are ambiguous in this connection", {"ma.collect", "ma.reconcile"}),
 ])
 def test_legacy_error_state_dispatches_only_recoverable_operations(pg_env, kind, code, expected):
     repo = MARepository(pg_env.tx)

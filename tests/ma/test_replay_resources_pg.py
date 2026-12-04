@@ -31,6 +31,8 @@ def test_discovery_reuses_source_without_remote_writes_or_reading_credentials(pg
     def respond(request):
         requests.append((request.method, request.url.path))
         assert request.method == "GET"
+        if request.url.path.endswith("/sessions"):
+            return httpx.Response(200, json={"data": []})
         if request.url.path.endswith("/agents/root"):
             return httpx.Response(200, json={"id": "root", "version": 1})
         if request.url.path.endswith("/environments/business"):

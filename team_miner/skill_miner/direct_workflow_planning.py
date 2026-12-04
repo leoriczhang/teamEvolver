@@ -6,6 +6,10 @@ import json
 from pathlib import Path
 from typing import Any
 
+from teamEvolver.prompts.mining.workflow import (
+    DISPOSITION_CONTEXT_RULE,
+)
+
 from . import bounded_compile_plan as planning
 from .source_scope import EFFICIENCY_PROTOCOL, SOURCE_SCOPE_PROTOCOL_V3, prepare_source_routing
 
@@ -153,9 +157,7 @@ def related_context(root: Path, state: dict, records: list[dict]) -> dict:
     result = {
         "related_facts": [], "provisional_gaps": [], "context_omitted": False,
         "readonly_context_audit": audit,
-        "readonly_context_rule": "Only assigned items are dispositions. These notes are readonly routing context, "
-        "not Evidence; never consume their IDs. Omitted notes do not establish an Evidence gap. "
-        "Verify business rules against the frozen original ranges in subsequent writers and Cases.",
+        "readonly_context_rule": DISPOSITION_CONTEXT_RULE,
     }
     counts = state["catalog_counts"]
     # Two passes prioritize method-local notes without retaining a global catalog in RAM.

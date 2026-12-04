@@ -12,6 +12,14 @@ Code entry points:
 
 All endpoints require a tenant administrator; source read/write and tests require the service Root Key.
 
+## Multimedia artifacts
+
+Original MA Replay files and sampled video frames live in the tenant ObjectStore. Images, audio, video and 3D models reference bytes at `replay-artifacts/<sha256>`. Identical content across branches, rounds and filenames shares one object within a tenant; changed content creates a new object. Branch `artifacts` merge by SHA-256, while `occurrences` retain filenames, source Sessions, file IDs and rounds. Different evidence representations remain in `evidence_variants`.
+
+Evaluation JSON contains no embedded image Base64. `evidence.image_refs` contain `object_ref`, `sha256`, `size` and `mime_type`; video frames also carry `timestamp_seconds`. At the model request boundary, the judge verifies and loads references, resizes images to fit 960 pixels, and attaches at most 12 unique images with a 2 MiB JPEG limit per image and 8 MiB total. Omitted images are explicit; missing or corrupt selected evidence makes assessment unavailable. Original 3D bytes are retrievable, but without rendered previews no visual verification is claimed.
+
+`GET /api/replay-artifacts/{content_hash}` downloads full bytes for the authenticated tenant as an attachment with a SHA-256 ETag; `content_hash` is the SHA-256 digest. Missing objects and other tenants' objects return 404. Arbitrary ObjectStore paths are not accepted. Evaluation writes convert legacy embedded images to references. Historical deduplication retains readable aliases; migration verifies old case hashes before recalculating hashes over the complete converted JSON.
+
 ## Replay Adapter
 
 A Replay Adapter is a tenant-supplied Python file whose source is versioned in PostgreSQL, with the binding in `adapter_bindings` (`binding_key='replay'`). Each run pins the revision current at acceptance.
@@ -73,7 +81,7 @@ Upload `team_replay/adapters/examples/agentshub.py`, bind `agentshub.py`, and se
 
 ```json
 {
-  "timeout_seconds": 600,
+  "timeout_seconds": 0,
   "max_interactions": 4,
   "agentshub": {
     "backend_root": "/opt/AgentsHub/backend",
@@ -141,7 +149,7 @@ Baseline and Candidate must resolve to the same Skill set; an experiment can rep
 | `dataset` | Yes | Inline dataset document |
 | `baseline` / `candidate` | Yes | Skill: `{"revision", "payload"}`; Memory: `{"revision", "uri", "content"}`, and both branch URIs must match |
 | `runtime` | Yes | `{"type": "<runtime_type>", ...}` |
-| `options` | No | `concurrency` (1–2), `timeout_seconds` (30–1800), `max_interactions` (1–20) |
+| `options` | No | `concurrency` (1–2), `timeout_seconds` (default 0 disables the total deadline; positive integers must be at least 30 seconds), `max_interactions` (1–20) |
 
 ```json
 {"status": "queued", "run_id": "skill:...", "job_id": "skill:...", "status_url": "/api/jobs/skill:..."}

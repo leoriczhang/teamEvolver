@@ -43,6 +43,33 @@ describe("MA console", () => {
     expect(screen.getByText("business-session")).toBeTruthy();
     view.unmount();
   });
+  it("keeps the details visible when the selected connection is clicked again", async () => {
+    render(<ManagedAgentsView active canManage />);
+    await screen.findByRole("heading", { name: "笔记 MA" });
+    fireEvent.click(screen.getByRole("tab", { name: "会话采集" }));
+    fireEvent.click(screen.getByRole("button", { name: /笔记 MA/ }));
+    expect(screen.getByRole("heading", { name: "笔记 MA" })).toBeTruthy();
+    expect(screen.getByText("business-session")).toBeTruthy();
+  });
+  it("shows the connection and its members while release history is still loading", async () => {
+    let finishHistory!: () => void;
+    mocks.api.mockImplementation(async (path: string) => {
+      if (path.endsWith("/releases")) return new Promise(resolve => {
+        finishHistory = () => resolve({ releases: [] });
+      });
+      if (path.includes("/resources?")) return { resources: path.includes("kind=agent") ? resources : [] };
+      if (path.endsWith("/generic")) return connection;
+      return { connections: [connection] };
+    });
+    render(<ManagedAgentsView active />);
+    try {
+      await waitFor(() => expect(finishHistory).toBeTypeOf("function"));
+      expect(await screen.findByRole("heading", { name: "笔记 MA" })).toBeTruthy();
+      expect(await screen.findByText("编辑")).toBeTruthy();
+    } finally {
+      finishHistory?.();
+    }
+  });
   it("keeps member access read only", async () => {
     const view = render(<ManagedAgentsView active />);
     await screen.findByText("版本漂移");

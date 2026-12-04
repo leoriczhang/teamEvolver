@@ -107,8 +107,8 @@ YAML 示例见仓库 `config/config.yaml`。PostgreSQL TLS 通过 YAML 字段 `s
 | 模块 | 内容 | 写入接口 |
 | --- | --- | --- |
 | `session` | `datasource_schedule` 等 | `PUT /api/datasource/schedule` |
-| `skills` | Bundle 上限、进化参数、`model`、`prompt_overrides`、`stage_settings`、`experience_sync` | `/api/skill-evolution/settings`、`/api/skill-evolution/prompts/*`、`/api/model-settings`；经验同步目标无专用接口 |
-| `replay` | `concurrency`（默认 2）、`timeout_seconds`（600）、`max_interactions`（4） | 无专用接口 |
+| `skills` | Bundle 上限、进化参数、`model`、`prompt_overrides`、`stage_settings` | `/api/skill-evolution/settings`、`/api/skill-evolution/prompts/*`、`/api/model-settings` |
+| `replay` | `concurrency`（默认 2）、`timeout_seconds`（0，不设总截止）、`max_interactions`（20） | `/api/replay/settings` |
 | `memory` | `aggregation` 对象 | `POST /api/aggregation/settings` |
 | `miner` | 知识库挖掘根目录与 Skill | 无专用接口 |
 

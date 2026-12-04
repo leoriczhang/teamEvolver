@@ -47,6 +47,8 @@ The evolution flow is in [Evolution Loop](../concepts/02-evolution-loop.md), and
 
 `evolve_skill`, `create_skill` and `merge` run as an Agent loop: the model plans, calls tools to load evidence as needed, and finally submits a result.
 
+The effective prompts for session analysis and Skill evolution, creation, and merging include an inline reference rule. In summaries and explanations, the model can refer to known entities with `<skill>SkillName</skill>`, `<session>SessionID</session>`, `<candidate>CandidateID</candidate>`, `<dataset>DatasetID</dataset>`, or `<case>DatasetID/CaseID</case>`. An MA session badge shows the original `sesn-…` ID and opens that session in the Volcengine Ark console in a new tab. Other references open a read-only preview on the same page; a preview for an MA cloud Skill also shows its native Skill ID and a link to its Ark detail page. Structured fields and Skill files keep their existing format. Prompt Studio preserves the raw tags in test output for inspection.
+
 ### Shared Blocks
 
 The `evolve_skill` and `create_skill` templates contain shared-block placeholders that expand into common rules at run time:
@@ -102,8 +104,8 @@ Tests use the real model, write no Candidate and change no Skill. With trace obs
 | Method | Path | Description |
 |------|------|------|
 | GET | `/api/skill-evolution/pipeline` | Pipeline nodes and edges |
-| GET | `/api/skill-evolution/prompts` | Summary of every stage, including override flags and current model parameters |
-| GET | `/api/skill-evolution/prompts/{stage_id}` | Stage details: default template, current template, expanded text, variables |
+| GET | `/api/skill-evolution/prompts` | Editable stage summaries with override flags and current model parameters |
+| GET | `/api/skill-evolution/prompts/{stage_id}` | Stage details: default template, current template, expanded text, and variables |
 | PUT | `/api/skill-evolution/prompts/{stage_id}` | Save stage settings, optionally with `expected_revision` |
 | POST | `/api/skill-evolution/prompts/{stage_id}/reset` | Restore defaults |
 | GET | `/api/skill-evolution/settings` | Process parameters and `revision` |

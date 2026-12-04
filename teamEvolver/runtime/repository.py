@@ -136,6 +136,7 @@ class WorkerTaskRepository:
         owner_id: str,
         lease_seconds: float,
         kinds: Sequence[str] | None = None,
+        task_ids: Sequence[str] | None = None,
     ) -> ClaimedTask | None:
         """Claim one ready task on this tenant-scoped connection.
 
@@ -145,6 +146,8 @@ class WorkerTaskRepository:
         ``FOR UPDATE SKIP LOCKED`` so concurrent workers never collide.
         """
         kind_list = list(kinds) if kinds else None
+        scope_clause = "     AND c.task_id = ANY($4::text[]) " if task_ids is not None else ""
+        scope_args = (list(task_ids),) if task_ids is not None else ()
         row = await conn.fetchrow(
             f"-- te:op=claim\n"
             f"UPDATE {self._schema}.worker_tasks AS t SET "
@@ -158,6 +161,7 @@ class WorkerTaskRepository:
             "      OR (c.status IN ('running', 'reconciling', 'waiting_external') "
             "          AND c.lease_until IS NOT NULL AND c.lease_until < now())) "
             "     AND ($3::text[] IS NULL OR c.kind = ANY($3)) "
+            f"{scope_clause}"
             "   ORDER BY c.available_at, c.created_at "
             "   FOR UPDATE SKIP LOCKED LIMIT 1) "
             "RETURNING t.tenant_id, t.task_id, t.kind, t.attempt, t.fence, t.subject_type, "
@@ -166,6 +170,7 @@ class WorkerTaskRepository:
             owner_id,
             float(lease_seconds),
             kind_list,
+            *scope_args,
         )
         if row is None:
             return None
@@ -341,6 +346,22 @@ class WorkerTaskRepository:
             sets="status = 'cancelled'",
             args=[], from_states=_ACTIVE_FOR_RESULT,
         )
+
+    async def resume_parked_analysis(self, conn: Any, *, limit: int) -> int:
+        """Make the newest explicitly parked analysis jobs eligible without resetting retries."""
+        return int(await conn.fetchval(
+            f"WITH parked AS (SELECT w.tenant_id, w.task_id FROM {self._schema}.worker_tasks w "
+            f"LEFT JOIN {self._schema}.ingestions i ON i.tenant_id = w.tenant_id AND i.ingestion_id = w.subject_id "
+            "WHERE w.kind = 'session.analyze' AND w.status IN ('queued', 'retry_wait') "
+            "AND w.available_at = 'infinity'::timestamptz AND NOT w.cancel_requested "
+            "ORDER BY i.business_time DESC NULLS LAST, w.created_at DESC, w.task_id "
+            "LIMIT $1 FOR UPDATE OF w SKIP LOCKED), "
+            f"resumed AS (UPDATE {self._schema}.worker_tasks AS t "
+            "SET available_at = now(), updated_at = now() FROM parked "
+            "WHERE t.tenant_id = parked.tenant_id AND t.task_id = parked.task_id "
+            "RETURNING t.task_id) SELECT count(*) FROM resumed",
+            limit,
+        ))
 
     async def requeue(self, conn: Any, *, task_id: str) -> str | None:
         """Operator/user re-queue of a *terminal-failed* task.

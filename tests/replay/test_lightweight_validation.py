@@ -7,6 +7,7 @@ import pytest
 from team_replay.contracts import skill_job_from_spec
 from team_replay.gateway import HostReplayGateway
 from team_replay.hooks import AgentObservation
+from team_replay.repository import reusable_execution
 from team_replay.runner import evaluate_spec
 from team_skills.evolution.validation import TrueReplayValidator
 from tests.support.replay import Host, judge, spec
@@ -118,3 +119,76 @@ async def test_judge_retry_uses_archived_result_without_new_agent_session():
     )
     assert result["candidate_completed"] == 1 and result["verdict"] == "accept"
     assert not host.contexts
+
+
+@pytest.mark.parametrize("limit", [1, 4])
+@pytest.mark.parametrize("prior", ["assessment_pending", "external_blocked"])
+def test_recovered_judge_does_not_count_interrupted_baseline_as_finished(limit, prior):
+    host = Host()
+    pinned = spec()
+
+    def initial(**kwargs):
+        if kwargs["interactions"][0]["metrics"]["total_tokens"] == 20:
+            if prior == "external_blocked":
+                return {
+                    "judge": "model", "all_satisfied": False, "external_blocked": True,
+                    "blocking_conditions": ["Large preview could not be opened"],
+                    "items": [{**item, "satisfied": False, "evidence": "Large preview could not be opened"}
+                              for item in kwargs["checklist"]],
+                }
+            return {"judge": "unavailable", "items": []}
+        return judge(**kwargs)
+
+    original = HostReplayGateway(host, initial).evaluate(pinned, max_interactions=limit)
+    assert original["cases"][0]["baseline"]["status"] == prior
+    host.contexts.clear()
+
+    def recovered(**kwargs):
+        return {
+            "judge": "model", "all_satisfied": False,
+            "items": [{**item, "satisfied": False, "evidence": "delivery omitted required detail"}
+                      for item in kwargs["checklist"]],
+        }
+
+    reassessed = HostReplayGateway(host, recovered).rejudge(
+        pinned, case_index=0, result=original, retry_external_blocked=prior == "external_blocked",
+    )
+    baseline = reassessed["cases"][0]["baseline"]
+    assert baseline["checklist_report"]["judge"] == "model"
+    assert not host.contexts
+    if limit == 4:
+        assert baseline["status"] == "execution_incomplete"
+        assert reassessed["comparison"]["winner"] == "inconclusive"
+        assert reassessed["verdict"] == "inconclusive" and not reassessed["accepted"]
+        assert not reusable_execution(reassessed, full_ab=True)
+    else:
+        assert baseline["status"] == "checklist_incomplete"
+        assert reassessed["comparison"]["winner"] == "candidate"
+
+
+def test_unavailable_rejudge_retains_last_evidenced_blocker():
+    host = Host()
+    pinned = spec()
+
+    def initial(**kwargs):
+        if kwargs["interactions"][0]["metrics"]["total_tokens"] == 20:
+            return {
+                "judge": "model", "external_blocked": True,
+                "blocking_conditions": ["Sandbox writes failed with ENOSPC"],
+                "items": [{**item, "satisfied": False, "evidence": "Native tool returned ENOSPC"}
+                          for item in kwargs["checklist"]],
+            }
+        return judge(**kwargs)
+
+    result = HostReplayGateway(host, initial).evaluate(pinned, max_interactions=4)
+    original = result["cases"][0]["baseline"]
+    host.contexts.clear()
+    attempted = HostReplayGateway(host, lambda **_: {"judge": "unavailable"}).rejudge(
+        pinned, case_index=0, result=result, retry_external_blocked=True,
+    )
+    baseline = attempted["cases"][0]["baseline"]
+    assert baseline["checklist_report"] == original["checklist_report"]
+    assert baseline["status"] == baseline["stop_reason"] == "external_blocked"
+    assert baseline["assessment_retry"]["error_code"] == "REPLAY_JUDGE_UNAVAILABLE"
+    assert attempted["comparison"]["basis"] == "execution_externally_blocked"
+    assert not attempted["accepted"] and not host.contexts

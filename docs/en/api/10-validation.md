@@ -35,7 +35,19 @@ For explicit historical reprocessing, submit `{"session_ids":["session_..."],"re
 A nonempty ID list, mandatory analysis, and matching content hashes are required. Only the selected
 Evidence and derived Cases participate in this candidate; archived candidates, Evidence, and automatic
 datasets remain archived. Planning uses the current effective bundle and retains version, reset-boundary,
-and candidate-revision concurrency checks.
+and candidate-revision concurrency checks. An explicit reprocess can specify `target_skill`
+to run only that Skill's branch when the selected Sessions used it. This does not consume
+the Sessions for full-cycle evolution.
+
+### POST /api/skill-evolution/experience
+
+A tenant admin submits 1–10 readable Session archive IDs as `session_ids`, a published `target_skill`, and an optional `connection_id`. The API returns `202` and creates a `skill.experience` task with fixed archive references, content hashes, and configuration. The task drafts reusable collaboration practices, assistant methods, and ways to check results. It retains the Markdown and its source turns, without formal evolution planning or automatic publication.
+
+Drafts remain readable if the Skill has an open Candidate or lacks an optional experience entry. Submit `{"draft_job_id":"experience:..."}` to retry staging the existing draft without calling the model again.
+
+### GET /api/skill-evolution/experience
+
+Tenant admins can list the 20 most recent distillation tasks and their states. Use the result endpoint below to read the Markdown and source turns.
 
 ### GET /api/skill-evolution/jobs/{job_id}/result
 
@@ -93,13 +105,10 @@ Marks whether the Candidate has been reviewed; only `reviewed` is accepted.
 Evaluate without publishing: creates a `skill.validate` task that runs static checks and Candidate
 Validation, writes the verdict (`accept`, `reject`, `inconclusive`), and returns the Candidate to `open`.
 
-The request can be empty or contain `{"validation_method":"auto"}`. Methods are `auto` (default,
-selected by the Worker LLM from actual differences and current Evidence), `experience_review`,
-`candidate_execution` and `full_ab`. Review cannot pass unsupported behavioral changes. Experience
-review reports Evidence references and scope without asserting Runtime execution. Candidate execution
-runs one relevant Candidate Case with an explicit stage or complete-delivery scope. Full A/B retains
-isolated branches and efficiency comparison. All model and execution work stays in the Worker; acceptance
-still returns 202.
+The request can be empty or contain `{"validation_method":"auto"}`. The Worker checks the actual file changes.
+Changes limited to Markdown under `References/Experience/` get lightweight checks; all other changes
+require full isolated A/B. Historical experience reviews and candidate-only results remain visible.
+Acceptance returns 202.
 
 `evaluation.replay` records `validation_method`, `validation_scope`, `basic_validation`,
 `candidate_completed`, `ab_completed`, `ab_verdict` and `assessment`. Candidate completion is independent
@@ -113,19 +122,17 @@ of the legacy `succeeded` count of completed pairs. Basic acceptance never rewri
 
 | mode | Behavior |
 | --- | --- |
-| `auto` | Publishes when static checks and the chosen method's gate pass with verdict `accept`; rejects on `reject`; returns to `open` on `inconclusive` |
-| `force` | An administrator directly adopts and publishes the current Candidate without rerunning assessment, creating Candidate Execution or A/B Sessions, or requiring execution gates to pass. Authorization, Candidate revision, static content, baseline version, and cloud publication readback still apply. The original validation remains unchanged; overriding failed or absent validation records `validation_overridden=true`, with `review_overridden=true` additionally recorded for Experience Review. The console shows publication progress instead of Replay Case progress |
+| `auto` | Formal changes require a full A/B pass. Experience notes require checks on the same revision and a separate administrator review before publication. |
 
 Validation pins current Evidence, Candidate bytes, Replay Adapter revision and the `replay` module
-configuration. Missing execution configuration does not prevent accepting experience review; only
-execution methods consume MA resource gates. Publication retains the evaluated method by default and
-reuses completion with matching Candidate and execution fingerprints. Only `open` Candidates can be submitted.
+configuration. Missing execution configuration or Cases prevents A/B from passing.
+Only `open` Candidates can be submitted.
 
-Forced experience-review adoption reuses the saved review for the current Candidate revision without another model call. Publication runs in the background and reports success only after the version is written and read back. A blocked publication keeps its details open and shows the reason.
+Publication runs in the background. A blocked publication keeps its details open and shows the reason.
 
 ### POST /api/skill-candidates/{candidate_id}/reject
 
-Manual rejection; the Candidate becomes `rejected` immediately. Related successful experience Patterns record the outcome.
+Manual rejection; the Candidate becomes `rejected` immediately.
 
 ## Prompt and Evolution Settings
 
@@ -175,7 +182,7 @@ Fields of `settings.evolve` and `settings.validation`:
 updates affect newly accepted tasks only. The budget includes model queueing, HTTP requests and retries.
 Each HTTP request uses the remaining budget after queueing and previous attempts, reserving up to 5 seconds for cleanup.
 Coroutine cancellation cannot forcibly stop a synchronous HTTP thread; its concurrency slot stays occupied until the request ends.
-This setting controls strategy selection and Experience Review only, not Candidate Execution or True Replay execution timeouts.
+This setting controls replay strategy selection only, not Candidate Execution or True Replay execution timeouts.
 Identical source contracts appear once in the assessment input's `source_contracts` table, referenced by each Evidence's
 `source_contract_ref`. Evidence IDs, summaries, distinct contracts and material visibility remain separate.
 

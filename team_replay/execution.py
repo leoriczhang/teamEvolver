@@ -6,6 +6,9 @@ import copy
 import time
 from typing import Any, Callable, Mapping
 
+from teamEvolver.prompts.replay.continuations import KNOWN_REQUIREMENTS_HEADER, SERVICE_RECOVERY
+from teamEvolver.storage.artifacts import deduplicate_artifacts
+
 from ._util import stable_hash
 from .hooks import (
     RUNTIME_METRICS,
@@ -18,6 +21,17 @@ from .hooks import (
 from .judging import judge_checklist, render_user_feedback
 from .metrics import UNAVAILABLE, count_tool_calls
 from .policy import normalize_case_checklist, normalize_checklist_report, progressive_config, select_disclosure_items
+
+
+def _ma_service_failures(messages):
+    """Accept only native failed tool returns, not assistant text or command input."""
+    return [
+        message["event_id"] for message in messages
+        if message.get("role") == "tool" and message.get("has_error") is True
+        and message.get("tool_call_id") and message.get("event_id")
+        and str(message.get("tool_name", "")).lower() in {"bash", "task_get", "read", "write"}
+        and str(message.get("content", "")).strip().lower().startswith("task service unavailable:")
+    ]
 
 
 def run_branch(
@@ -48,11 +62,13 @@ def run_branch(
     current_message = query
     disclosed_ids: set[str] = set()
     disclosed_texts: list[str] = []
+    service_recovery_used = False
     batch_size = progressive_config(case)["batch_size"]
     turn_limit = max(1, min(20, max_interactions))
+    result["interaction_limit"] = turn_limit
     lightweight = case.get("validation_method") == "candidate_execution"
     if lightweight:
-        current_message += "\n\n本次任务的已知要求：\n" + "\n".join(item["text"] for item in checklist)
+        current_message += KNOWN_REQUIREMENTS_HEADER + "\n".join(item["text"] for item in checklist)
         turn_limit = min(2, turn_limit)
     try:
         if not query.strip() or not checklist:
@@ -62,12 +78,12 @@ def run_branch(
         if not callable(getattr(session, "send", None)) or not callable(getattr(session, "close", None)):
             raise TypeError("factory.open(context) must return a ReplaySession with send() and close()")
         for turn in range(1, turn_limit + 1):
-            if time.monotonic() - started >= context.timeout_seconds:
+            if context.timeout_seconds > 0 and time.monotonic() - started >= context.timeout_seconds:
                 raise TimeoutError("Replay branch timeout")
             observation = validate_observation(session.send(current_message))
             if observation.execution_snapshot:
                 result["execution_snapshot"] = copy.deepcopy(dict(observation.execution_snapshot))
-            if time.monotonic() - started >= context.timeout_seconds:
+            if context.timeout_seconds > 0 and time.monotonic() - started >= context.timeout_seconds:
                 raise TimeoutError("Replay branch timeout")
             round_metrics = dict(observation.metrics or {})
             if "tool_call_count" not in round_metrics and any(
@@ -80,7 +96,7 @@ def run_branch(
                 else:
                     totals[key] = totals.get(key, 0) + round_metrics[key]
             result["messages"].extend(copy.deepcopy(list(observation.messages)))
-            result["artifacts"].extend(copy.deepcopy(list(observation.artifacts)))
+            result["artifacts"] = deduplicate_artifacts([*result["artifacts"], *observation.artifacts])
             if observation.trace_id:
                 result["trace_ids"].append(observation.trace_id)
             if observation.metrics_incomplete_reason:
@@ -122,10 +138,20 @@ def run_branch(
                               execution_status="returned", assessment_status="pending")
                 break
             if report.get("external_blocked"):
+                failures = (_ma_service_failures(observation.messages)
+                            if context.runtime_type == "managed-agents" and not lightweight else [])
+                if (failures and not service_recovery_used and turn < turn_limit
+                        and (context.timeout_seconds <= 0 or time.monotonic() - started < context.timeout_seconds)):
+                    service_recovery_used = True
+                    result["service_recovery"] = {"after_turn": turn, "tool_event_ids": failures}
+                    current_message = (
+                        SERVICE_RECOVERY
+                    )
+                    continue
                 result.update(status="external_blocked", stop_reason="external_blocked",
                               external_blocked=True, blocking_conditions=report.get("blocking_conditions") or [])
                 break
-            if time.monotonic() - started >= context.timeout_seconds:
+            if context.timeout_seconds > 0 and time.monotonic() - started >= context.timeout_seconds:
                 raise TimeoutError("Replay branch timeout")
             if report.get("all_satisfied"):
                 result.update(completed=True, status="completed", stop_reason="checklist_satisfied")
@@ -133,7 +159,7 @@ def run_branch(
             if turn >= turn_limit:
                 result["stop_reason"] = "interaction_limit"
                 break
-            if time.monotonic() - started >= context.timeout_seconds:
+            if context.timeout_seconds > 0 and time.monotonic() - started >= context.timeout_seconds:
                 raise TimeoutError("Replay branch timeout")
             selected = ([item for item in checklist
                          if item["id"] in {r["id"] for r in report.get("items", []) if not r.get("satisfied")}]
@@ -143,7 +169,7 @@ def run_branch(
             if not selected:
                 raise RuntimeError("Checklist has unmet items but no continuation requirements")
             current_message = feedback(
-                harness=harness, response=observation.response,
+                harness=harness, response=observation.response, initial_request=query,
                 positive_observations=list(report.get("positive_observations") or []),
                 selected_items=copy.deepcopy(selected), disclosed_requirements=list(disclosed_texts),
                 round_number=turn + 1,
