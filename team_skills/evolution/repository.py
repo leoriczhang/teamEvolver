@@ -143,7 +143,8 @@ class EvolutionRepository:
 
     async def pending_experience_sessions(self, conn, *, limit):
         rows = await conn.fetch(
-            "SELECT s.session_id,s.user_id,s.content_ref,s.content_hash,s.business_time,s.ingested_at "
+            "SELECT s.session_id,s.user_id,s.content_ref,s.content_hash,s.business_time,s.ingested_at,"
+            "coalesce(s.meta->>'ma_connection_id','') AS connection_id "
             f"FROM {self.schema}.sessions s WHERE s.content_ref<>'' AND s.content_hash<>'' "
             f"AND s.ingested_at >= (SELECT applied_at FROM {self.schema}.schema_versions WHERE version=28) "
             "AND (s.decision='valuable' OR (s.decision='skipped' AND s.judge->>'source'='llm' "

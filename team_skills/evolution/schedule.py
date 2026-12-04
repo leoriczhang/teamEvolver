@@ -34,12 +34,16 @@ async def experience_tick(services, *, tenant_id: str) -> dict:
         )
         if not sources:
             return {"state": "insufficient_sessions"}
+        # The catalog and Candidate scope must match the archives' MA connection.
+        # Start with the oldest source, leaving other connections for later passes.
+        connection_id = sources[0].get("connection_id", "")
+        sources = [source for source in sources if source.get("connection_id", "") == connection_id]
         command_id = "experience:auto:" + uuid4().hex
         command, _ = await enqueue_command(
             conn, services, tenant_id=tenant_id, command_id=command_id, kind="skill.experience",
             request={"sources": sources},
             payload={"operation": "automatic", "sources": sources, "actor": "experience-distillation",
-                     "config": config.config, "config_revision": config.revision},
+                     "connection_id": connection_id, "config": config.config, "config_revision": config.revision},
         )
         return {"state": "enqueued", "job_id": command["command_id"]}
 

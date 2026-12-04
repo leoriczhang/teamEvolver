@@ -24,9 +24,10 @@ async def test_experience_schedule_has_its_own_trigger_and_accepts_one_archive(
     services = SimpleNamespace(tx=SimpleNamespace(tenant_tx=tenant_tx), extras={"config_repo": None})
     config = SkillsModuleConfig(1, {"experience_trigger_mode": mode, "evolution_trigger_mode": evolution_mode,
                                     "min_group_sessions": 50, "min_group_users": 50})
-    sources = [{"session_id": "s1", "content_hash": "v1"}]
+    first = {"session_id": "s1", "content_hash": "v1", "connection_id": "ma-one"}
+    other = {"session_id": "s2", "content_hash": "v2", "connection_id": "ma-two"}
     repo = SimpleNamespace(automatic_experience_status=AsyncMock(return_value=(False, None)),
-                           pending_experience_sessions=AsyncMock(return_value=sources))
+                           pending_experience_sessions=AsyncMock(return_value=[first, other]))
     enqueue = AsyncMock(return_value=({"command_id": "experience:auto:job"}, True))
     monkeypatch.setattr(schedule, "load_skills_config", AsyncMock(return_value=config))
     monkeypatch.setattr(schedule, "lock_key", AsyncMock())
@@ -36,6 +37,7 @@ async def test_experience_schedule_has_its_own_trigger_and_accepts_one_archive(
     assert result["state"] == expected
     if expected == "enqueued":
         assert enqueue.await_args.kwargs["kind"] == "skill.experience"
-        assert enqueue.await_args.kwargs["payload"]["sources"] == sources
+        assert enqueue.await_args.kwargs["payload"]["sources"] == [first]
+        assert enqueue.await_args.kwargs["payload"]["connection_id"] == "ma-one"
     else:
         enqueue.assert_not_awaited()
