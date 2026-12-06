@@ -123,10 +123,14 @@ class SessionQueries:
 
     async def evolution_page(self, conn: Any, *, session_ids: list[str] | None = None,
                              after: tuple | None = None, limit: int = 100,
-                             include_skipped: bool = False) -> list[dict]:
+                             include_skipped: bool = False, with_scope_meta: bool = False) -> list[dict]:
         """Select archived evidence, including prior low-value decisions on request."""
+        extra = (",decision,jsonb_build_object('ma_connection_id',meta->'ma_connection_id',"
+                 "'ma_parent_session_id',meta->'ma_parent_session_id','user_attribution',meta->'user_attribution',"
+                 "'used_skills',meta->'used_skills','used_skill_versions',meta->'used_skill_versions') AS meta"
+                 if with_scope_meta else "")
         rows = await conn.fetch(
-            f"SELECT session_id,user_id,content_ref,content_hash,business_time,ingested_at "
+            f"SELECT session_id,user_id,content_ref,content_hash,business_time,ingested_at{extra} "
             f"FROM {self._schema}.sessions WHERE (decision='valuable' "
             "OR ($5 AND decision='skipped' AND content_ref<>'' AND content_hash<>'' "
             "AND judge->>'source'='llm' AND filter_audit->>'mode'='merged')) "
@@ -136,7 +140,7 @@ class SessionQueries:
             session_ids, after[0] if after else None, after[1] if after else "",
             _clamp_limit(limit), include_skipped,
         )
-        return [dict(r) for r in rows]
+        return [{**dict(r), **({"meta": _loads(r["meta"])} if with_scope_meta else {})} for r in rows]
 
     async def experience_page(self, conn, *, until, after=None, since=None, limit=100):
         """Public read contract for model-authored lessons in archived Sessions."""

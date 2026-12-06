@@ -16,13 +16,14 @@ def snapshot(tx):
 
 
 @asynccontextmanager
-async def skill_scope(services, tenant_id, *, versions=None, connection_id=""):
+async def skill_scope(services, tenant_id, *, versions=None, connection_id="", isolate_connection=False):
     provider = services.extras.get("cloud_skill_provider")
     if provider is None:
         yield None
         return
     existing = snapshot(services.tx)
-    if existing is not None and existing.tenant == tenant_id:
+    if (existing is not None and existing.tenant == tenant_id
+            and (not isolate_connection or existing.selected == connection_id)):
         yield existing
         return
     value = await provider.load(tenant_id, versions=versions, connection_id=connection_id)

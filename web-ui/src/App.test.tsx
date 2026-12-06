@@ -188,6 +188,23 @@ describe("login restoration", () => {
 });
 
 describe("original console functionality", () => {
+  it("restores the selected page and dashboard tab after leaving an experience link and refreshing", async () => {
+    window.history.replaceState(null, "", "/?view=experience-library&tenant=default");
+    let app = render(<App />);
+    const nav = () => screen.findByRole("navigation", { name: "主导航" });
+    fireEvent.click(within(await nav()).getByRole("button", { name: "模型配置" }));
+    app.unmount();
+    app = render(<App />);
+    expect(await screen.findByText("model-body")).toBeVisible();
+
+    fireEvent.click(within(await nav()).getByRole("button", { name: "运行总览" }));
+    fireEvent.click(screen.getByRole("tab", { name: "进化审计" }));
+    app.unmount();
+    render(<App />);
+    expect(await screen.findByRole("tab", { name: "进化审计", selected: true })).toBeVisible();
+    expect(new URLSearchParams(window.location.search).get("tenant")).toBe("default");
+  });
+
   it.each([false, true])("keeps every original entry with customer_mode=%s", async (mode) => {
     state.customerMode = mode;
     render(<App />);

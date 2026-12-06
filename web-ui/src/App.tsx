@@ -370,11 +370,13 @@ export default function App() {
 
   useEffect(() => {
     const url = new URL(window.location.href);
-    if (view === "daily-evolution-report" || url.searchParams.get("view") === "daily-evolution-report") {
-      url.searchParams.set("view", view);
-      window.history.replaceState(null, "", url.toString());
+    url.searchParams.set("view", view);
+    if (view === "dashboard" && dashTab !== "overview") url.searchParams.set("tab", dashTab);
+    else url.searchParams.delete("tab");
+    if (url.href !== window.location.href) {
+      window.history.replaceState(window.history.state, "", url);
     }
-  }, [view]);
+  }, [view, dashTab]);
 
   const refreshAuth = useCallback(async (silent = false) => {
     setCheckingAuth(true);

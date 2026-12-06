@@ -59,11 +59,14 @@ def test_runtime_api_cas_validation_and_tenant_isolation(pg_env):
         initial = http.get(url)
         assert initial.status_code == 200
         assert initial.json()["config"] == asdict(TenantCapacity())
-        changed = http.put(url, json={"expected_revision": 1, "config": {"analysis_concurrency": 4}})
+        changed = http.put(url, json={"expected_revision": 1, "config": {
+            "analysis_concurrency": 4, "llm_max_concurrency": 16,
+        }})
         assert changed.status_code == 200 and changed.json()["revision"] == 2
         assert changed.json()["config"]["analysis_concurrency"] == 4
+        assert changed.json()["config"]["llm_max_concurrency"] == 16
         assert http.put(url, json={"expected_revision": 1, "config": {"analysis_concurrency": 2}}).status_code == 409
-        for invalid in ({"analysis_concurrency": 0}, {"llm_max_concurrency": True},
+        for invalid in ({"analysis_concurrency": 0}, {"llm_max_concurrency": True}, {"llm_max_concurrency": 17},
                         {"llm_max_concurrency": 8, "llm_queue_capacity": 2}, {"unknown": 1}):
             assert http.put(url, json={"expected_revision": 2, "config": invalid}).status_code == 400
         assert http.get("/api/tenants/beta/runtime-config").status_code == 403

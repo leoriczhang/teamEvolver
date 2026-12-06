@@ -114,6 +114,7 @@ def create_router(services):
         from ..config import DEFAULT_SKILLS_CONFIG
         row = await read()
         evolve_keys = (
+            "ma_evidence_ranges",
             "evolution_max_sessions", "min_group_sessions", "min_group_users",
             "evolution_trigger_mode", "evolution_interval_seconds", "bundle_allow_delete",
             "experience_trigger_mode", "experience_interval_seconds",
@@ -135,6 +136,7 @@ def create_router(services):
         async with tx.tenant_tx(current_tenant_id()) as conn:
             row = await configs.read_tenant_module(conn, "skills")
             evolve_allowed = {
+                "ma_evidence_ranges",
                 "evolution_max_sessions", "min_group_sessions", "min_group_users",
                 "evolution_trigger_mode", "evolution_interval_seconds", "bundle_allow_delete",
                 "experience_trigger_mode", "experience_interval_seconds",
@@ -150,6 +152,14 @@ def create_router(services):
                 raise HTTPException(400, "unsupported process parameter")
             if evolve.get("evolution_trigger_mode", "manual") not in {"manual", "automatic"}:
                 raise HTTPException(400, "evolution_trigger_mode must be manual or automatic")
+            if "ma_evidence_ranges" in evolve:
+                from ..evolution.evidence_range import validate_ranges
+                if type(raw.get("revision")) is not int:
+                    raise HTTPException(400, "revision required to confirm MA evidence ranges")
+                try:
+                    evolve["ma_evidence_ranges"] = validate_ranges(evolve["ma_evidence_ranges"])
+                except ValueError as exc:
+                    raise HTTPException(400, str(exc)) from None
             interval = evolve.get("evolution_interval_seconds", 600)
             if type(interval) is not int or not 60 <= interval <= 604800:
                 raise HTTPException(400, "evolution_interval_seconds must be 60..604800")

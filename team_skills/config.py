@@ -27,6 +27,7 @@ DEFAULT_SKILLS_CONFIG: dict[str, Any] = {
     "max_file_bytes": 16 * 1024 * 1024,
     "runtime_cache_enabled": True,
     "evolution_max_sessions": 100,
+    "ma_evidence_ranges": [],
     "evolution_parallel_groups": 4,
     "min_group_sessions": 2,
     "min_group_users": 2,

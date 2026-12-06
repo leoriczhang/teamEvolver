@@ -22,6 +22,7 @@ from .config import (
     DEFAULT_LLM_MODEL_ID,
     DEFAULT_LLM_QUEUE_CAPACITY,
     DEFAULT_LLM_TEMPERATURE,
+    LLM_CONCURRENCY_LIMIT,
 )
 from .observability import (
     langfuse_observation,
@@ -43,7 +44,7 @@ _DEFAULT_LLM_CONCURRENCY = _env_int(
     "TEAMEVOLVER_LLM_CONCURRENCY",
     DEFAULT_LLM_MAX_CONCURRENCY,
     minimum=1,
-    maximum=8,
+    maximum=LLM_CONCURRENCY_LIMIT,
 )
 
 
@@ -64,14 +65,14 @@ class _TenantLLMDispatcher:
 
     def __init__(self, tenant_id: str, concurrency: int, queue_capacity: int) -> None:
         self.tenant_id = tenant_id
-        self.concurrency = max(1, min(8, int(concurrency or 1)))
+        self.concurrency = max(1, min(LLM_CONCURRENCY_LIMIT, int(concurrency or 1)))
         self.queue_capacity = max(
             self.concurrency,
             min(10000, int(queue_capacity or self.concurrency)),
         )
         label = re.sub(r"[^a-zA-Z0-9_-]+", "-", tenant_id).strip("-")[:24]
         self._executor = ThreadPoolExecutor(
-            max_workers=8,
+            max_workers=LLM_CONCURRENCY_LIMIT,
             thread_name_prefix=f"te-llm-{label or 'default'}",
         )
         self._slots_lock = threading.Lock()
@@ -164,7 +165,7 @@ def _dispatcher_for(
     queue_capacity: int,
 ) -> _TenantLLMDispatcher:
     scope = str(tenant_id or "default").strip() or "default"
-    normalized_concurrency = max(1, min(8, int(concurrency or 1)))
+    normalized_concurrency = max(1, min(LLM_CONCURRENCY_LIMIT, int(concurrency or 1)))
     normalized_capacity = max(
         normalized_concurrency,
         min(10000, int(queue_capacity or normalized_concurrency)),

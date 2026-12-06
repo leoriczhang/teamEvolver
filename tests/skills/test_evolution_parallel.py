@@ -104,6 +104,29 @@ def proposal():
 
 
 @pytest.mark.asyncio
+async def test_confirmed_native_range_can_propose_before_first_discovery(branch, monkeypatch):
+    from datetime import datetime, timezone
+
+    rule = {"skill_name": "film", "skill_id": "native-film", "connection_id": "ma", "min_version": 55}
+    branch.services.extras = {}
+    branch.library.get_skill.return_value = {
+        "backend": "managed-agents", "skill_id": "native-film", "connection_id": "ma", "version": 59,
+        "evolution_reset_at": datetime(2026, 12, 4, tzinfo=timezone.utc),
+    }
+    branch.library.read_version_bundle = AsyncMock(return_value={
+        "SKILL.md": b"---\nname: film\ndescription: Shared tasks\n---\nOriginal procedure.",
+    })
+    for s in branch.sessions:
+        s.update(_confirmed_ranges=[rule], business_time="2026-12-01T00:00:00+00:00")
+    monkeypatch.setattr(cycle, "groups", lambda sessions: {"film": sessions})
+    planner = AsyncMock(return_value={"action": "improve_skill", "skill": {"content": "Updated procedure."}})
+    await branch.run(planner, AsyncMock(return_value=[{"case_id": "held-out"}]),
+                     config_overrides={"ma_evidence_ranges": [rule]})
+    assert branch.candidates.create.await_args.kwargs["detail"]["baseline_identity"]["skill_id"] == "native-film"
+    assert branch.repo.finish.await_args.args[-1]["candidates_queued"] == 1
+
+
+@pytest.mark.asyncio
 async def test_planner_timeout_keeps_distilled_notes_and_finishes_cycle(branch, monkeypatch):
     name = "existing"
     monkeypatch.setattr(cycle, "groups", lambda sessions: {name: sessions})

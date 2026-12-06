@@ -94,6 +94,8 @@ API 只做认证、授权、校验、短事务受理和查询；长任务写入 
 
 ## 快速开始
 
+**已有火山方舟 MA？** 客户从[第一次 Skill 自进化](./docs/zh/getting-started/04-for-humans-ma-first-evolution.md)开始；负责安装和接入的 Coding Agent 执行 [MA 本地部署手册](./docs/agents/ma/for-agents-ma-local-setup.md)。下面是完整平台的通用部署路径。
+
 要求：Python 3.11、PostgreSQL 14+、OpenViking、OpenAI 兼容模型端点。
 
 ```bash

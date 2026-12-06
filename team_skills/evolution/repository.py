@@ -45,6 +45,7 @@ def evidence_projection(session: dict, *, retain_user_turns: bool = False) -> di
         "execution_fingerprint": execution_fingerprint(session.get("runtime") or {}),
         "execution_provenance": execution_provenance(session),
         "_independent_session_id": independent_session_id(session),
+        **({"_range_facts": session["_range_facts"]} if session.get("_range_facts") else {}),
         **({"_sop_turns": user_turns(session), "_experience_user_inputs": experience_user_inputs(session)}
            if retain_user_turns else {}),
         "_source_contract": source_contract(session),
@@ -239,6 +240,39 @@ class EvolutionRepository:
         )
         return {(r["session_id"], r["content_hash"]) for r in rows}
 
+    async def range_recoverable(self, conn, sessions, rules):
+        """Recover only a proven boundary-only skip, never evidence used for an existing proposal."""
+        rows = await conn.fetch(
+            f"SELECT e.session_id,e.content_hash,name "
+            f"FROM {self.schema}.skill_evolution_sessions e JOIN {self.schema}.skill_commands c "
+            "USING (tenant_id,command_id) CROSS JOIN unnest($2::text[]) AS names(name) "
+            "WHERE e.session_id=ANY($1::text[]) AND (c.result->>'confirmed_ranges_applied'='true' OR EXISTS ("
+            "SELECT 1 FROM jsonb_array_elements(c.result->'evolutions') g WHERE g->>'skill_name'=name "
+            "AND g->>'action'='skip' AND g->'session_ids'='[]'::jsonb "
+            "AND g->>'rationale'='Previous Skill Evidence archived after manual update')) "
+            f"AND NOT EXISTS (SELECT 1 FROM {self.schema}.skill_evolution_branches b WHERE "
+            "b.tenant_id=e.tenant_id AND b.branch_key=name AND b.result ? 'candidate_id' "
+            "AND e.session_id=ANY(b.session_ids))", [s["session_id"] for s in sessions],
+            sorted({r["skill_name"] for r in rules}),
+        )
+        return {(r["session_id"], r["content_hash"], r["name"]) for r in rows}
+
+    async def range_receipts(self, conn, sessions):
+        rows = await conn.fetch(
+            f"SELECT session_id,content_hash,connection_id,skill_id FROM {self.schema}.skill_range_receipts "
+            "WHERE session_id=ANY($1::text[])", [s["session_id"] for s in sessions],
+        )
+        return {tuple(row.values()) for row in rows}
+
+    async def record_range_receipts(self, conn, tenant_id, command_id, descriptors):
+        await conn.executemany(
+            f"INSERT INTO {self.schema}.skill_range_receipts "
+            "(tenant_id,session_id,content_hash,connection_id,skill_id,command_id) VALUES ($1,$2,$3,$4,$5,$6) "
+            "ON CONFLICT DO NOTHING",
+            [(tenant_id, d["session_id"], d["content_hash"], r["connection_id"], r["skill_id"], command_id)
+             for d in descriptors for r in d.get("ma_evidence_ranges", ())],
+        )
+
     async def consume(self, conn, *, tenant_id: str, command_id: str, sessions: list[dict]) -> None:
         await conn.executemany(
             f"INSERT INTO {self.schema}.skill_evolution_sessions "
@@ -283,7 +317,8 @@ class EvolutionRepository:
         boundary = await evolution_boundary(conn, self.tx, name)
         projections = []
         for s in sessions:
-            if not after_reset(s, boundary):
+            scoped = any(r["skill_name"] == name for r in s.get("_confirmed_ranges", ()))
+            if not scoped and not after_reset(s, boundary):
                 continue
             projection = evidence_projection(s, retain_user_turns=True)
             projections.append((tenant_id, name, s["session_id"], s["content_hash"], canonical(projection)))

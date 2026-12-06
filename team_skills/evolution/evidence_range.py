@@ -1,0 +1,145 @@
+"""Confirmed MA evidence ranges, frozen in the accepted evolution command."""
+from datetime import datetime, timezone
+
+from session_ingestion.queries import SessionQueries
+
+
+def validate_ranges(value):
+    if not isinstance(value, list) or len(value) > 200:
+        raise ValueError("ma_evidence_ranges must be an array with at most 200 entries")
+    rows, seen, names = [], set(), set()
+    for rule in value:
+        required = {"connection_id", "skill_id", "skill_name"}
+        if (not isinstance(rule, dict) or not required <= rule.keys()
+                or rule.keys() - (required | {"min_version", "since"})
+                or any(not isinstance(rule[k], str) or not rule[k].strip() or len(rule[k]) > 200 for k in required)):
+            raise ValueError("each range requires connection_id, skill_id and skill_name")
+        key = (rule["connection_id"], rule["skill_id"])
+        name_key = rule["connection_id"], rule["skill_name"]
+        if key in seen or name_key in names:
+            raise ValueError("duplicate MA evidence range")
+        seen.add(key)
+        names.add(name_key)
+        floor, since = rule.get("min_version"), rule.get("since")
+        if floor is None and since is None:
+            raise ValueError("specify min_version, since, or both")
+        if floor is not None and (type(floor) is not int or floor < 1):
+            raise ValueError("min_version must be a positive integer")
+        row = dict(rule)
+        if since is not None:
+            try:
+                stamp = datetime.fromisoformat(since)
+                if stamp.utcoffset() is None:
+                    raise ValueError
+                row["since"] = stamp.astimezone(timezone.utc).isoformat()
+            except (TypeError, ValueError, OverflowError):
+                raise ValueError("since requires an ISO timestamp with timezone") from None
+        rows.append(row)
+    return rows
+
+
+def matches(row, rule):
+    meta = row["meta"]
+    if row["decision"] != "valuable" or meta.get("ma_connection_id") != rule["connection_id"]:
+        return False
+    if since := rule.get("since"):
+        stamp = row["business_time"]
+        if isinstance(stamp, str):
+            stamp = datetime.fromisoformat(stamp)
+        if stamp is None or stamp < datetime.fromisoformat(since):
+            return False
+    floor = rule.get("min_version")
+    for ref in meta.get("used_skill_versions") or ():
+        if ref.get("skill_id") != rule["skill_id"]:
+            continue
+        version = str(ref.get("version") or "")
+        if floor is None or (version.isascii() and version.isdigit() and int(version) >= floor):
+            return True
+    return False
+
+
+async def range_inputs(conn, repo, tx, payload, *, scheduling=False):
+    """Filter before the batch limit. Never admit a different Skill from a recovered Session."""
+    rules = payload["config"]["ma_evidence_ranges"]
+    by_connection = {}
+    for rule in rules:
+        by_connection.setdefault(rule["connection_id"], []).append(rule)
+    configured_names = {r["skill_name"] for r in rules}
+    limit = min(200, max(1, int(payload["config"]["evolution_max_sessions"])))
+    accepted = datetime.fromisoformat(payload["accepted_at"])
+    ids = payload.get("session_ids") or None
+    explicit = bool(ids and payload.get("reprocess"))
+    selected, cursor, chosen = [], None, {}
+    parents, users, anonymous = set(), set(), set()
+    min_sessions = max(1, int(payload["config"].get("min_group_sessions", 2)))
+    min_users = int(payload["config"].get("min_group_users", 2))
+    while scheduling or len(selected) < limit:
+        page = await SessionQueries(tx).evolution_page(
+            conn, session_ids=ids, after=cursor, limit=200, include_skipped=True, with_scope_meta=True,
+        )
+        if not page:
+            break
+        consumed = await repo.consumed(conn, page)
+        recoverable = await repo.range_recoverable(conn, page, rules) if consumed else set()
+        processed = await repo.range_receipts(conn, page) if not explicit else set()
+        for row in page:
+            if row["ingested_at"] > accepted:
+                return False if scheduling else selected
+            key = row["session_id"], row["content_hash"]
+            connection = row["meta"].get("ma_connection_id")
+            if payload.get("connection_id") and connection != payload["connection_id"]:
+                continue
+            item = {k: v.isoformat() if isinstance(v, datetime) else v for k, v in row.items()
+                    if k not in {"meta", "decision"}}
+            item["ma_parent_session_id"] = row["meta"].get("ma_parent_session_id")
+            item["user_attribution"] = row["meta"].get("user_attribution")
+            item["ma_connection_id"] = connection
+            if connection in by_connection:
+                configured = by_connection[connection]
+                matched = [r for r in configured if matches(row, r)
+                           and (not payload.get("target_skill") or payload["target_skill"] == r["skill_name"])
+                           and (*key, connection, r["skill_id"]) not in processed
+                           and (explicit or key not in consumed or (*key, r["skill_name"]) in recoverable)]
+                used = set(row["meta"].get("used_skills") or ())
+                used.update(ref["name"] for ref in row["meta"].get("used_skill_versions") or () if ref.get("name"))
+                others = used - {r["skill_name"] for r in configured}
+                if key in consumed and not explicit:
+                    others.clear()
+                if not matched and not others and (used or key in consumed or payload.get("target_skill")):
+                    continue
+                item["ma_evidence_ranges"] = matched
+                item["range_facts"] = {"ma_connection_id": connection, "decision": row["decision"],
+                                       "used_skill_versions": row["meta"].get("used_skill_versions") or []}
+                item["other_skills"] = sorted(others)
+            elif not explicit and key in consumed:
+                continue
+            # Branch keys are logical names. Reserve each relevant name for exactly one source
+            # connection per cycle, including legacy sources that share a configured name.
+            names = ({r["skill_name"] for r in item["ma_evidence_ranges"]} | set(item["other_skills"])
+                     if "ma_evidence_ranges" in item else set(row["meta"].get("used_skills") or ()))
+            relevant = names & configured_names
+            if not scheduling and any(chosen.get(name, connection) != connection for name in relevant):
+                continue
+            chosen.update(dict.fromkeys(relevant, connection))
+            if connection and relevant:
+                item["range_connections"] = dict.fromkeys(sorted(relevant), connection)
+            if scheduling:
+                parent = connection, item["ma_parent_session_id"]
+                if len(parents) < min_sessions:
+                    parents.add(parent if all(parent) else row["session_id"])
+                user = row["user_id"]
+                if user and not user.startswith("unknown.") and item["user_attribution"] != "connection_default":
+                    if len(users) < min_users:
+                        users.add(user)
+                elif all(parent) and len(anonymous) < max(2, min_sessions):
+                    anonymous.add(parent)
+                if len(parents) >= min_sessions and (len(users) >= min_users or len(anonymous) >= max(2, min_sessions)):
+                    return True
+                continue
+            selected.append(item)
+            if len(selected) == limit:
+                break
+        if len(page) < 200:
+            break
+        cursor = page[-1]["ingested_at"], page[-1]["session_id"]
+    return False if scheduling else selected

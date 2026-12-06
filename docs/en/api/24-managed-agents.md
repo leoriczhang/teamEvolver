@@ -1,5 +1,7 @@
 # Managed Agents API
 
+For the first evolution, preview the five latest actual versions and Sessions since midnight seven days ago. After confirmation, a tenant administrator can persist `evolve.ma_evidence_ranges` with `PUT /api/skill-evolution/settings` and read it with GET. Pass the current `revision` when replacing the array. Each entry requires `connection_id`, native `skill_id`, `skill_name`, and at least one inclusive lower bound: `min_version` (positive integer) or `since` (timezone-aware ISO timestamp). Both bounds are fixed and combined with AND. Archived valuable Sessions must show actual use; a configured mount is insufficient. Manual and scheduled evolution use the accepted settings snapshot. Saving does not rerun collection or analysis or publish a Skill.
+
 After discovery, collection and synchronization are scheduled independently.
 `detail.operation_errors` records each operation's error, Job ID and `retryable`
 flag. Success clears only that operation's error. Transient network and upstream
@@ -47,7 +49,7 @@ MA Skills use the existing [Skill management endpoints](./09-skills-admin.md) fo
 | `environment_id` | Optional or empty, at most 200 characters; the Worker observes and updates it from the entry Agent's latest business Session; an explicit value supplies the initial environment when no Session exists |
 | `default_user_id` | Optional, at most 200 characters; an explicit default attribution. Empty defaults show an unknown submitter when tags/channel identity are absent |
 | `ma_base_url` | Default `https://ark.cn-beijing.volces.com/api/v3`; HTTPS in production |
-| `ma_api_key`, `tenant_token` | One-time plaintext input, encrypted storage, presence-only responses |
+| `ma_api_key`, `tenant_token` | `ma_api_key` is the Ark key. For a new tenant, a platform administrator calls `POST /api/tenants`: use the returned `tenant.tenant_id` as `X-Tenant-Id` and `agent_token` as `tenant_token`. For an existing tenant, an authorized administrator can reuse `agent_token` from `GET /api/tenants/{tenant_id}/token` when `available` is true. The MA connection stores encrypted credentials and reports only their presence. |
 | `ma_secret_ref`, `tenant_token_ref` | Existing refs owned by this tenant; omitted credentials remain unchanged |
 | `team_evolver_url` | Compatibility field; native MA Skill management no longer uses TE pull |
 | `vault_ids`, `replay_vault_ids` | Business Vaults; Replay freezes source Session references; legacy Replay IDs no longer control new runs |

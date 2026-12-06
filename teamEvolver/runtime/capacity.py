@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 
+from ..config import LLM_CONCURRENCY_LIMIT
+
 
 @dataclass(frozen=True)
 class TenantCapacity:
@@ -24,7 +26,7 @@ class TenantCapacity:
             raise ValueError(f"unknown runtime keys: {', '.join(sorted(unknown))}")
         values.update(raw)
         for key, value in values.items():
-            maximum = 10000 if key == "llm_queue_capacity" else 8 if key == "llm_max_concurrency" else 32
+            maximum = {"llm_queue_capacity": 10000, "llm_max_concurrency": LLM_CONCURRENCY_LIMIT}.get(key, 32)
             if type(value) is not int or not 1 <= value <= maximum:
                 raise ValueError(f"{key} must be an integer between 1 and {maximum}")
         if values["llm_queue_capacity"] < values["llm_max_concurrency"]:
