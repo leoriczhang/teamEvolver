@@ -23,7 +23,7 @@ class DailyReportQueries:
         )
         return {"valuable": valuable, "consumed_sessions": consumed}
 
-    async def read(self, conn, *, tenant_id, start, end, section, limit, offset):
+    async def read(self, conn, *, tenant_id, start, end, section, limit, offset, summary_keys=None):
         brief = section == "brief"
         counts = {} if brief else await self._counts(conn, tenant_id, start, end)
         changes = "(kind IN ('created','revised') AND actor='evolution')"
@@ -38,6 +38,10 @@ class DailyReportQueries:
                 (actor IN ('evolution','experience-distillation') OR detail ? 'experience_batch')))"""
         else:
             event_filter = changes if section == "changes" else outcomes
+        args = (tenant_id, start, end, limit, offset)
+        if summary_keys is not None:
+            event_filter += " AND (candidate_id || ':' || seq::text) = ANY($6::text[])"
+            args += (summary_keys,)
         events = await conn.fetch(
             f"""
             WITH page AS (
@@ -93,11 +97,11 @@ class DailyReportQueries:
             ) verified ON true
             ORDER BY e.created_at DESC, e.candidate_id, e.seq DESC
             """,
-            tenant_id, start, end, limit, offset,
+            *args,
         )
         if events:
             total = events[0]["total"]
-        elif offset:
+        elif offset and summary_keys is None:
             total = await conn.fetchval(
                 f"SELECT count(*) FROM {self.schema}.skill_candidate_events "
                 f"WHERE tenant_id=$1 AND created_at >= $2 AND created_at < $3 AND {event_filter}",
@@ -105,8 +109,8 @@ class DailyReportQueries:
             )
         else:
             total = 0
-        items = [_event(row, brief=brief) for row in events]
-        if brief:
+        items = [_event(row, brief=brief, for_summary=summary_keys is not None) for row in events]
+        if brief and summary_keys is None:
             ids = {sid for item in items for sid in item["source_ids"]}
             sources = await self.sessions.report_sources(conn, sorted(ids))
             for item in items:
@@ -120,8 +124,16 @@ class DailyReportQueries:
                 item["sources"] = list(unique.values())
         return {**counts, "activity_count": total, "events": items}
 
+    async def experience_bodies(self, conn, tenant_id, hashes):
+        rows = await conn.fetch(
+            f"SELECT sha256, substring(content FOR 7200) AS content FROM {self.schema}.skill_blobs "
+            "WHERE tenant_id=$1 AND sha256=ANY($2::text[])",
+            tenant_id, hashes,
+        )
+        return {row["sha256"]: bytes(row["content"]).decode("utf-8", errors="ignore") for row in rows}
 
-def _event(row, *, brief=False):
+
+def _event(row, *, brief=False, for_summary=False):
     detail = unpack(row["event_detail"])
     output = {k: row[k] for k in ("candidate_id", "seq", "kind", "revision", "created_at", "skill_name")}
     if row["kind"] in ("created", "revised") or brief:
@@ -138,12 +150,28 @@ def _event(row, *, brief=False):
             changes = prompt_changes(frozen, tree_sha256=tree)
         if brief and row["kind"] != "transition" and revision.get("previous_revision_changes"):
             changes = revision["previous_revision_changes"]
-        output["prompt_changes"] = changes
+        if for_summary and changes and "brief_evidence" not in changes:
+            # Only reuse a fuller archive if it represents the same exact comparison.
+            candidates = [frozen]
+            if row["current_diff"] is not None:
+                candidates.insert(0, {"bundle_diff": unpack(row["current_diff"])})
+            for candidate in candidates:
+                diff = candidate.get("bundle_diff") or {}
+                if diff.get("before_tree_sha256") == changes.get("before_tree_sha256"):
+                    richer = prompt_changes(candidate, tree_sha256=tree)
+                    if richer:
+                        changes = {**changes, "brief_evidence": richer["brief_evidence"]}
+                        break
+        output["prompt_changes"] = changes if changes is None or for_summary else {
+            key: value for key, value in changes.items() if key != "brief_evidence"
+        }
         if brief:
             experience = revision.get("experience_batch") or frozen.get("experience_batch") or current.get(
                 "experience_batch",
             ) or {}
             paths = {file["path"] for file in (changes or {}).get("files", [])}
+            added_experiences = (changes or {}).get("brief_evidence", {}).get("added_experiences", [])
+            paths.update(file["path"] for file in added_experiences)
             ids = set(revision["report_source_ids"] if "report_source_ids" in revision
                       else frozen.get("session_ids") or current.get("session_ids") or [])
             ids.update(source["session_id"] for entry in experience.get("sources", [])

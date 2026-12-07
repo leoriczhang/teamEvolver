@@ -83,7 +83,7 @@ def create_router(services):
         job = "model-test:" + uuid.uuid4().hex
         async with tx.tenant_tx(current_tenant_id()) as conn:
             row, model = await model_update(conn, raw)
-            from team_skills.evolution.candidate_pipeline import enqueue_command
+            from team_skills.commands import enqueue_command
             await enqueue_command(conn, services, tenant_id=current_tenant_id(), command_id=job,
                                   kind="skill.evolve", request={"model": model},
                                   payload={"operation": "model_test", "config_revision": row.revision,
@@ -144,7 +144,7 @@ def create_router(services):
         if set(raw) - {"account"}:
             raise HTTPException(400, "expected account")
         job = "ov-bootstrap:" + uuid.uuid4().hex
-        from team_skills.evolution.candidate_pipeline import enqueue_command
+        from team_skills.commands import enqueue_command
         async with tx.tenant_tx(current_tenant_id()) as conn:
             row = await repo.read_tenant_module(conn, "skills")
             await enqueue_command(conn, services, tenant_id=current_tenant_id(), command_id=job,
@@ -209,7 +209,7 @@ def create_router(services):
                     conn, tenant_id="default", plaintext=raw.pop("secret_key"), purpose="langfuse-test")
             raw["secret_ref"] = ref.ref
         job = "tracing-test:" + uuid.uuid4().hex
-        from team_skills.evolution.candidate_pipeline import enqueue_command
+        from team_skills.commands import enqueue_command
         async with tx.tenant_tx(current_tenant_id()) as conn:
             row = await repo.read_tenant_module(conn, "skills")
             await enqueue_command(conn, services, tenant_id=current_tenant_id(), command_id=job,

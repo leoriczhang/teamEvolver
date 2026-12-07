@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import copy
 import hashlib
 import io
 import json
@@ -109,6 +110,50 @@ def test_treatment_replaces_all_recorded_references_even_when_current_targets_di
         assert root["skills"][0]["skill_id"] != "original-core"
     finally:
         session.close()
+
+
+def test_latest_peer_binding_clones_an_otherwise_unchanged_child_for_both_branches():
+    server = FakeMA()
+    historical = {"entry_agent_id": "root", "agents": {
+        "root": {"id": "root", "version": 1, "skills": [{"type": "custom", "skill_id": "core-id", "version": "2"}],
+                 "multiagent": {"agents": [{"type": "agent", "id": "writer", "version": 1}]}},
+        "writer": {"id": "writer", "version": 1, "system": "original child",
+                   "skills": [{"type": "custom", "skill_id": "studio-id", "version": "6"}]},
+    }}
+    online = copy.deepcopy(historical)
+    online["agents"]["writer"]["skills"][0]["version"] = "8"
+    record = {"connection_id": "one", "config": {}, "agent_graph": historical, "execution_agent_graph": online,
+              "live_skill_versions": {"core-id": 2, "studio-id": 8},
+              "skill_bindings": {"core": {"id": "core-id", "agents": ["root"]}},
+              "environment": {"config": {"type": "cloud"}}, "replay_environment": {"id": "env", "config": {}}}
+
+    async def client(record):
+        return server.client()
+
+    async def cleanup(*args):
+        pass
+
+    cap = {"run": lambda coroutine, timeout=None: asyncio.run(coroutine), "client": client,
+           "effects": lambda *args: FakeEffects(), "cleanup": cleanup,
+           "replay_capability": lambda *args: {"supported": True}, "save_artifact": save_artifact}
+    factory = ManagedAgentsFactory({"case": record}, cap)
+    for branch in ("baseline", "candidate"):
+        context = ReplayContext(
+            request_id=branch, runtime_type="managed-agents", materials=(), context_snapshot={}, timeout_seconds=30,
+            treatment=ReplayTreatment(branch, {"name": "core", "bundle": encode_bundle_payload({"SKILL.md": branch})}),
+            source_session={"runtime": {"connection_id": "one", "agent_graph": historical}},
+        )
+        session = factory.open(context)
+        try:
+            observation = session.send("test")
+            child, = list(server.agents.values())[-1:]
+            assert child["system"] == "original child" and child["skills"][0]["version"] == "8"
+            assert observation.execution_snapshot["online_skill_versions"]["studio-id"] == 8
+            native = server.sessions[observation.execution_snapshot["session_id"]]
+            assert native["agent"]["multiagent"]["agents"][0]["id"] == child["id"]
+        finally:
+            session.close()
+    assert historical["agents"]["writer"]["skills"][0]["version"] == "6"
 
 
 @pytest.mark.parametrize("source", ["embedded", "skill_mount", "openviking"])

@@ -12,9 +12,9 @@ from starlette.exceptions import HTTPException
 from session_ingestion.queries import SessionQueries
 from teamEvolver.tenants.registry import current_tenant_id
 
-from ..evolution import prompt_studio as studio
-from ..evolution.candidate_pipeline import enqueue_command
-from ..evolution.prompt_context import prompt_context
+from ..commands import enqueue_command
+from ..prompt_studio import catalog as studio
+from ..prompt_studio.context import prompt_context
 from .candidates import accepted, actor, command_id
 from .common import read_json
 

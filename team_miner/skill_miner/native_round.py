@@ -15,9 +15,15 @@ from pathlib import Path
 from starlette.exceptions import HTTPException
 
 from teamEvolver.prompts.mining.native import (
+    COMPLETION_REVISION_PREFIX,
+    COMPLETION_SOURCE_RULE,
     COMPLETION_TASK_TEMPLATE,
     COMPONENT_CATALOG_GUIDANCE,
+    COMPONENT_CATALOG_NOTE,
     METHOD_CATALOG_GUIDANCE,
+    METHOD_CATALOG_NOTE,
+    ROUND_REVISION_CONTEXT_RULE,
+    ROUND_SOURCE_RULE,
     ROUND_TASK_TEMPLATE,
 )
 
@@ -69,7 +75,7 @@ def _reviewed_method_catalog(root: Path, reviewed: Path, previous_round: int) ->
                         "method_sha256": hashlib.sha256(raw).hexdigest()})
     return json.dumps({"schema_version": "te-native-method-catalog.v1", "round": previous_round,
                        "is_evidence": False, "requires_source_review": True,
-                       "note": "上一轮已复核产物的身份与边界目录；不是新增事实，旧方法仍须依据本轮原始来源核验。",
+                       "note": METHOD_CATALOG_NOTE,
                        "methods": methods}, ensure_ascii=False, separators=(",", ":"))
 
 
@@ -146,10 +152,7 @@ def _reviewed_component_catalog(
     return json.dumps({
         "schema_version": "te-native-component-catalog.v1", "round": previous_round,
         "is_evidence": False, "requires_source_review": True,
-        "note": "上一轮已复核组件的完整分工与实际文件摘要；path相对同一Compile目标。"
-                "这是宿主复制的修订上下文，不是人工新增要求或Evidence，也不是远端当前版本证明。"
-                "保留未受影响组件、稳定路径与Case ID；历史正文仍须按当前单元targets召回。"
-                "本地派生benchmark.json、BENCHMARK.md与装配审计不属于远端组件。",
+        "note": COMPONENT_CATALOG_NOTE,
         "methods": packages,
     }, ensure_ascii=False, separators=(",", ":"))
 
@@ -507,8 +510,8 @@ class NativeRoundMixin:
             ROUND_TASK_TEMPLATE.format(name=job['name'], number=number, max_rounds=job['max_rounds'])
             + json.dumps(intent_from_job(job), ensure_ascii=False)
             + output_language_instruction(policy)
-            + "\n原文与补证引用仅允许已冻结的文件URI；禁止引用产物作为Evidence。"
-            + "revision/下文件是人工编辑的产物上下文，按其明确修改要求修订，不能作为事实来源。"
+            + ROUND_SOURCE_RULE
+            + ROUND_REVISION_CONTEXT_RULE
             + (METHOD_CATALOG_GUIDANCE
                if any(item["kind"] == "context" and item["relative_path"] == "revision/method-catalog.json"
                       for item in entries) else "")
@@ -524,14 +527,12 @@ class NativeRoundMixin:
                 COMPLETION_TASK_TEMPLATE.format(name=job['name'], number=number)
                 + json.dumps(intent_from_job(job), ensure_ascii=False)
                 + output_language_instruction(policy)
-                + "\n原始来源和实际补证才是 Evidence，已有产物只是修订上下文。"
+                + COMPLETION_SOURCE_RULE
                 + guidance
             )
             if number > 1:
                 instruction += (
-                    "\n本轮是对同一任务既有产物的修订，revision/下文件是上一轮原始返回内容，"
-                    "只作修订上下文，不作为新增事实。按本轮明确反馈修改涉及的文件，保留其他有效内容、"
-                    "稳定目录和资源引用；不要将旧产物再次当成知识点来源。修订要求如下：\n"
+                    COMPLETION_REVISION_PREFIX
                     + str((job.get("last_checkpoint_submission") or {}).get("feedback") or "")
                 )
         payload = {"from": [source], "to": job["stable_output_uri"],

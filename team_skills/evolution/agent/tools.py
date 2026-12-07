@@ -14,6 +14,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
+from team_skills.config import SkillsModuleConfig
 from team_skills.evolution.kernel.enums import SLUG_RE
 from team_skills.evolution.kernel.skill_edits import apply_skill_edits, format_edit_failures
 from teamEvolver.prompts.skills.agent import (
@@ -64,7 +65,7 @@ class ToolContext:
     candidate_reader: Optional[Callable[[str], Any]] = None
     read_candidate_ids: list[str] = field(default_factory=list)
     relevant_candidate_ids: list[str] = field(default_factory=list)
-    bundle_contract: dict[str, Any] = field(default_factory=dict)
+    bundle_contract: dict[str, Any] = field(default_factory=lambda: SkillsModuleConfig(0, {}).bundle_edit_options)
     compact_source_contracts: bool = False
 
     original_content: str = ""

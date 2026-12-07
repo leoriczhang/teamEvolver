@@ -7,9 +7,9 @@ from unittest.mock import AsyncMock
 import pytest
 
 from session_ingestion.stages import SessionStages
-from team_skills.evolution.prompt_studio import get_prompt
-from team_skills.evolution.prompt_test import run_stage_test
 from team_skills.evolution.stages.analyze import SessionAnalysisError, analyze_session
+from team_skills.prompt_studio.catalog import get_prompt
+from team_skills.prompt_studio.runner import run_stage_test
 
 
 def session():

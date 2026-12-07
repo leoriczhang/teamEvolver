@@ -45,7 +45,6 @@ import math
 import re
 from typing import Any, Optional
 
-from team_skills.evolution.entity_references import with_entity_references
 from team_skills.evolution.stages.judge import (
     _apply_judge_scores,
     _extract_json_object,
@@ -58,6 +57,7 @@ from team_skills.evolution.stages.summarize import (
     _extract_session_metadata,
     build_session_trajectory,
 )
+from team_skills.prompt_studio.entity_references import with_entity_references
 from teamEvolver.evidence import bounded_evidence
 from teamEvolver.llm import AsyncLLMClient
 from teamEvolver.prompts.sessions.analysis import (
@@ -112,7 +112,7 @@ def _section(text: Any, tag: str) -> Optional[str]:
 
 def _effective_analyze_system() -> str:
     try:
-        from team_skills.evolution.prompt_studio import effective_prompt
+        from team_skills.prompt_studio.catalog import effective_prompt
 
         return effective_prompt("analyze_session", _ANALYZE_SYSTEM)
     except Exception:  # noqa: BLE001 - prompt wiring must not break the pipeline
@@ -141,7 +141,7 @@ def _compose_system(base: str, used_skills: list[str]) -> str:
 
 def _analyze_call_options() -> dict[str, Any]:
     try:
-        from team_skills.evolution.prompt_studio import stage_call_options
+        from team_skills.prompt_studio.catalog import stage_call_options
 
         return stage_call_options("analyze_session")
     except Exception:  # noqa: BLE001 - retain stable defaults if settings corrupt

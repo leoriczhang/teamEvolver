@@ -12,17 +12,18 @@ from session_ingestion.queries import SessionQueries
 from team_skills.api.common import read_json
 from team_skills.api.store_scope import selected_connection
 from team_skills.candidates.repository import CandidateRepository
+from team_skills.commands import enqueue_command
 from team_skills.config import load_skills_config
-from team_skills.evolution.candidate_pipeline import enqueue_command, submit_validation
+from team_skills.evolution.candidate_pipeline import submit_validation
 from team_skills.evolution.evidence_range import range_inputs
-from team_skills.evolution.experience import (
+from team_skills.evolution.experience.notes import (
     experience_filename,
     experience_title,
     legacy_experience_path,
     normalize_experience_directory,
     review_bundle,
 )
-from team_skills.evolution.experience_staging import published_experience_batch, stage_experience
+from team_skills.evolution.experience.staging import published_experience_batch, stage_experience
 from team_skills.evolution.history import candidate_payload, feedback
 from team_skills.evolution.kernel.enums import SLUG_RE
 from team_skills.evolution.rebase import candidate_on_head, same_identity

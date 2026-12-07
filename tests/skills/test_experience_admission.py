@@ -2,8 +2,7 @@ import json
 
 import pytest
 
-from team_skills.evolution.experience_admission import admitted_sessions
-from team_skills.evolution.manual_experience import distill_selected
+from team_skills.evolution.experience.distillation import admitted_sessions, distill_selected
 from team_skills.evolution.repository import evidence_projection
 from teamEvolver.prompts.experience.distillation import ASSESS_USER_APPROVAL
 

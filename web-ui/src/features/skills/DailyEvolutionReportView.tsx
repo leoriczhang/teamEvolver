@@ -32,9 +32,19 @@ type Summary = {
   groups: Record<Category, { title: string; finding: string; case_count: number;
     evidence: { run_id: string; case_id: string; case: string; requirement: string; before: string; after: string }[] }[]>;
 };
+type BriefChange = { event_key: string; skill: string; path: string; action: string; text: string };
+type BriefExperience = { event_key: string; skill: string; path: string; text: string | null };
+type Brief = {
+  event_keys: string[];
+  changes: BriefChange[];
+  experiences: BriefExperience[];
+  unavailable: ("changes" | "experiences")[];
+  historical_incomplete: boolean;
+};
 type Report = {
   day: string; tenant_id: string; activity_count: number; events: Activity[]; replays: Replay[];
   summary?: Summary; summaryError?: boolean;
+  brief?: Brief; briefError?: boolean;
 };
 const MIN_DAY = "2000-01-01";
 const TIME_ZONE = "Asia/Shanghai";
@@ -44,12 +54,26 @@ const timeFormatter = new Intl.DateTimeFormat("zh-CN", {
 });
 const fmtDate = (value?: string) => value ? timeFormatter.format(new Date(value)) : "未记录";
 const fmt = (value: unknown) => typeof value === "number" ? value.toLocaleString("zh-CN") : "—";
+const originalMetricReasons: Record<string, string> = {
+  original_model_usage_incomplete: "原事件缺少完整用量",
+  original_event_range_unverified: "无法确认原会话统计范围",
+  original_archive_unavailable: "原会话归档不可读取",
+};
+function baselineMetric(side: ReplaySide | undefined, key: "interaction_turns" | "total_tokens" | "tool_call_count") {
+  if (side?.source !== "original_session" || key === "interaction_turns" || typeof side?.[key] === "number") {
+    return fmt(side?.[key]);
+  }
+  const reason = side.metrics_missing?.[key];
+  return <>— <small>{(reason && originalMetricReasons[reason]) || "历史快照未记录"}</small></>;
+}
 const labels = { created: "新建候选", revised: "修订候选", verdict: "验证结果",
   validation_blocked: "验证未启动", published: "已发布" };
 const verdicts: Record<string, string> = { accept: "通过", reject: "未通过", inconclusive: "证据不足", not_run: "未运行" };
 const methods: Record<string, string> = { experience_only: "经验检查", experience_review: "经验审阅",
   candidate_execution: "候选单跑", full_ab: "双分支 A/B", historical_reevaluation: "历史重评" };
 const fileStates: Record<string, string> = { added: "新增", deleted: "删除", modified: "修改" };
+const eventKey = (item: Activity) => `${item.candidate_id}:${item.seq}`;
+const isChange = (item: Activity) => item.kind === "created" || item.kind === "revised" || item.kind === "published";
 
 function shiftDay(day: string, delta: number) {
   const date = new Date(`${day}T00:00:00Z`);
@@ -132,6 +156,66 @@ function Revision({ item, showDiff = true }: { item: Activity; showDiff?: boolea
   </div>;
 }
 
+function BriefStatus({ report, kind, empty }: { report: Report; kind: "changes" | "experiences"; empty: string }) {
+  if (!report.events.some(isChange)) return <p className="te-daily-empty">{empty}</p>;
+  if (report.briefError || report.brief?.unavailable.includes(kind)) {
+    return <p className="te-daily-empty">部分摘要暂未生成。可查看版本与来源。</p>;
+  }
+  if (!report.brief) return <p className="te-daily-empty" role="status">正在生成摘要…</p>;
+  if (report.brief.historical_incomplete) {
+    return <p className="te-daily-empty">部分历史修订未留存完整差异，仅展示能核对的内容。</p>;
+  }
+  return report.brief[kind].length ? null : <p className="te-daily-empty">{empty}</p>;
+}
+
+function SkillBrief({ report, skills }: { report: Report; skills: Map<string, Activity[]> }) {
+  const changes = new Map<string, BriefChange[]>();
+  for (const change of report.brief?.changes || []) {
+    const entries = changes.get(change.skill) || [];
+    entries.push(change);
+    changes.set(change.skill, entries);
+  }
+  return <section id="daily-skills">
+    <h2><span>01</span> Skill 改动简报</h2>
+    <p className="te-daily-note">只列对使用方式、工作步骤或验收有明显影响的改动。</p>
+    {skills.size ? <BriefStatus report={report} kind="changes" empty="这个窗口未发现需要列出的 Skill 大改动。" />
+      : <p className="te-daily-empty">这个窗口没有记录到候选修订、验证或发布活动。</p>}
+    {[...changes].map(([name, entries]) => <article className="te-daily-card" key={name}>
+      <h3>{name}</h3>
+      <ul className="te-daily-brief-list">{entries.map((entry, index) =>
+        <li key={`${entry.event_key}:${index}`}>
+          <span className="te-daily-tag" data-action={entry.action}>{fileStates[entry.action]}</span>
+          <div>{entry.text} <a className="te-daily-note" href={`#daily-event-${entry.event_key}`}>来源 ↘</a></div>
+        </li>)}</ul>
+    </article>)}
+    {skills.size > 0 && <details className="te-daily-evidence">
+      <summary>查看版本与来源 · {skills.size} 个 Skill</summary>
+      {[...skills].map(([name, entries]) => <article className="te-daily-card" key={name}>
+        <div className="te-daily-row"><h3>{name}</h3><span className="te-daily-note">{entries.length} 条活动</span></div>
+        {entries.map(item => <div id={`daily-event-${eventKey(item)}`} key={eventKey(item)}>
+          <Revision item={item} showDiff={isChange(item)} />
+        </div>)}
+      </article>)}
+    </details>}
+  </section>;
+}
+
+function ExperienceBrief({ report }: { report: Report }) {
+  return <section id="daily-experiences">
+    <h2><span>02</span> 经验摘要</h2>
+    <BriefStatus report={report} kind="experiences" empty="这个窗口未记录到新增经验。" />
+    <ul className="te-daily-experiences">{(report.brief?.experiences || []).map(note =>
+      <li className="te-daily-card" key={`${note.skill}:${note.path}`}>
+        <div className="te-daily-row">
+          <h3>{note.path.slice(note.path.lastIndexOf("/") + 1, -3)}</h3>
+          <span className="te-daily-tag">{note.skill}</span>
+          <a className="te-daily-note" href={`#daily-event-${note.event_key}`}>来源 ↘</a>
+        </div>
+        {note.text ? <p>{note.text}</p> : <p className="te-daily-note">暂无可核对的正文摘要。</p>}
+      </li>)}</ul>
+  </section>;
+}
+
 function ReplayResult({ run }: { run: Replay }) {
   const verdict = run.verdict === "accept" || run.verdict === "reject" ? verdicts[run.verdict] : "已逐项对照";
   const versions = Object.entries(run.baseline_versions || {}).map(([skill, version]) => `${skill} v${version}`).join(" · ");
@@ -149,7 +233,8 @@ function ReplayResult({ run }: { run: Replay }) {
             <SessionLink id={item.candidate?.session_id} label={maSessionUrl(item.candidate?.session_id) ? "打开方舟会话" : undefined} /></th></tr></thead>
           <tbody>
             {([["交互轮次", "interaction_turns"], ["Token 消耗", "total_tokens"], ["工具调用", "tool_call_count"]] as const)
-              .map(([label, key]) => <tr key={key}><th scope="row">{label}</th><td>{fmt(item.baseline?.[key])}</td><td>{fmt(item.candidate?.[key])}</td></tr>)}
+              .map(([label, key]) => <tr key={key}><th scope="row">{label}</th>
+                <td>{baselineMetric(item.baseline, key)}</td><td>{fmt(item.candidate?.[key])}</td></tr>)}
             <tr><th scope="row">验收清单</th>{[item.baseline, item.candidate].map((side, i) => <td key={i}>
               {side?.checklist_report?.total ? `${side.checklist_report.satisfied_count ?? "—"} / ${side.checklist_report.total}` : "—"}</td>)}</tr>
           </tbody>
@@ -170,7 +255,7 @@ const summaryLabels: [Category, string, string][] = [
 function ReplaySummary({ report }: { report: Report }) {
   const byRun = new Map(report.replays.map(run => [run.run_id, run]));
   return <section id="daily-summary">
-    <h2><span>01</span> AI 回放结论</h2>
+    <h2><span>03</span> AI 回放结论</h2>
     <p className="te-daily-note">按同一份验收清单对照基线与候选；基线可能是上一版 Skill，也可能是历史原会话。单例只说明该用例两侧的表现。</p>
     {!report.replays.length ? <p className="te-daily-empty">这两天没有证据完整的已完成回放。</p>
       : report.summaryError ? <p className="te-daily-empty">AI 总结暂未生成，可以直接查看下方的回放对照。</p>
@@ -225,22 +310,14 @@ export function ReportDocument({ report, today }: { report: Report; today: strin
       <p>{previous} → {report.day} · 北京时间{report.day === today ? " · 今日尚未结束" : ""}</p>
       <p className="te-daily-lead">窗口内 {skillMap.size} 个 Skill 有活动，{revisions.length} 次候选修订、
         {published.length} 次发布，{report.replays.length} 次回放完成且具备逐项对照证据。</p>
-      <nav aria-label="日报目录"><a href="#daily-summary">01 AI 回放结论</a><a href="#daily-skills">02 版本与来源</a><a href="#daily-replays">03 回放对照</a></nav>
+      <nav aria-label="日报目录"><a href="#daily-skills">01 Skill 改动简报</a><a href="#daily-experiences">02 经验摘要</a>
+        <a href="#daily-summary">03 AI 回放结论</a><a href="#daily-replays">04 回放对照</a></nav>
     </header>
+    <SkillBrief report={report} skills={skillMap} />
+    <ExperienceBrief report={report} />
     <ReplaySummary report={report} />
-    <section id="daily-skills">
-      <h2><span>02</span> Skill 版本与来源</h2>
-      {published.length > 0 && <div className="te-daily-publications">{published.map(item =>
-        <a key={`${item.candidate_id}:${item.seq}`} href={`#daily-skill-${item.skill_name}`}>{item.skill_name} {item.published_version ? `v${item.published_version}` : ""} ↗</a>)}</div>}
-      {!skillMap.size && <p className="te-daily-empty">这个窗口没有记录到候选修订、验证或发布活动。</p>}
-      {[...skillMap.entries()].map(([name, entries]) => <article className="te-daily-card" id={`daily-skill-${name}`} key={name}>
-        <div className="te-daily-row"><h3>{name}</h3><span className="te-daily-note">{entries.length} 条活动</span></div>
-        {entries.map(item => <Revision key={`${item.candidate_id}:${item.seq}`} item={item}
-          showDiff={item.kind === "created" || item.kind === "revised" || item.kind === "published"} />)}
-      </article>)}
-    </section>
     <section id="daily-replays">
-      <h2><span>03</span> 回放会话对照</h2>
+      <h2><span>04</span> 回放会话对照</h2>
       <p className="te-daily-note">按完成时间统计。候选后来更新不影响历史记录。— 表示指标没有记录。</p>
       {!report.replays.length && <p className="te-daily-empty">这个窗口没有证据完整的已完成回放。</p>}
       {report.replays.map(run => <ReplayResult key={run.run_id} run={run} />)}
@@ -265,21 +342,29 @@ export default function DailyEvolutionReportView({ tenantId }: { tenantId: strin
   const error = result?.key === key ? result.error : undefined;
   useEffect(() => {
     const abort = new AbortController();
-    loadReport(tenantId, day, abort.signal).then(async data => {
+    function update(patch: Partial<Report>) {
+      if (!abort.signal.aborted) setResult(current => current?.key === key && current.data
+        ? { key, data: { ...current.data, ...patch } } : current);
+    }
+    async function summarize<T>(section: string, ids: string[]) {
+      return runSkillCommand<T>(`/api/skill-evolution/daily-report/${section}?day=${day}`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(ids), signal: abort.signal,
+      });
+    }
+    loadReport(tenantId, day, abort.signal).then(data => {
       if (abort.signal.aborted) return;
       setResult({ key, data });
-      if (!data.replays.length) return;
       const ids = data.replays.map(run => run.run_id).sort();
-      try {
-        const summary = await runSkillCommand<Summary>(`/api/skill-evolution/daily-report/summary?day=${day}`, {
-          method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(ids), signal: abort.signal,
-        });
+      if (ids.length) void summarize<Summary>("summary", ids).then(summary => {
         if (JSON.stringify(summary.run_ids) !== JSON.stringify(ids)) throw new Error("回放快照不一致");
-        if (!abort.signal.aborted) setResult({ key, data: { ...data, summary } });
-      } catch {
-        if (!abort.signal.aborted) setResult({ key, data: { ...data, summaryError: true } });
-      }
+        update({ summary });
+      }).catch(() => update({ summaryError: true }));
+      const eventKeys = data.events.filter(isChange).map(eventKey).sort();
+      if (eventKeys.length) void summarize<Brief>("brief-summary", eventKeys).then(brief => {
+        if (JSON.stringify(brief.event_keys) !== JSON.stringify(eventKeys)) throw new Error("修订快照不一致");
+        update({ brief });
+      }).catch(() => update({ briefError: true }));
     }).catch(error => {
       if (!abort.signal.aborted) setResult({ key, error: error instanceof Error ? error.message : "加载失败" });
     });
@@ -316,7 +401,8 @@ export default function DailyEvolutionReportView({ tenantId }: { tenantId: strin
       </div>
       <div className="flex items-center gap-2">
         <Button size="sm" variant="outline" onClick={() => setReload(n => n + 1)}><RefreshCw />刷新</Button>
-        <Button size="sm" onClick={download} disabled={!data || (!!data.replays.length && !data.summary && !data.summaryError)}>
+        <Button size="sm" onClick={download} disabled={!data || (!!data.replays.length && !data.summary && !data.summaryError)
+          || (data.events.some(isChange) && !data.brief && !data.briefError)}>
           <Download />导出 HTML
         </Button>
       </div>

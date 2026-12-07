@@ -10,18 +10,25 @@ from teamEvolver.storage.postgres import PostgresObjectStore
 
 from .collection import materials, runtime_snapshot
 from .queries import freeze
+from .replay_baseline_metrics import freeze_baseline_metrics
+from .replay_live_skills import apply_live_skills, read_live_skills
 from .repository import MARepository
 
 
-async def prepare(services, task, cases, skill_name="", *, records=None):
+async def prepare(services, task, cases, skill_name="", *, records=None, skill_policy=None):
     result = {"cases": copy.deepcopy(cases), "ma_records": copy.deepcopy(records or {}),
               "ma_errors": {}, "recoveries": []}
+    live = {}
     for case in result["cases"]:
         provenance = case.get("provenance") or {}
         runtime = provenance.get("source_runtime") or (provenance.get("session_snapshot") or {}).get("runtime") or {}
         if runtime.get("type") != "managed-agents":
             continue
         case_id = case["case_id"]
+        if provenance.get("baseline_mode") == "original_session":
+            provenance["baseline_metrics"] = await freeze_baseline_metrics(
+                services.tx, task.tenant_id, provenance, runtime.get("connection_id"),
+            )
         try:
             contract = None
             if (runtime.get("materials_missing") and provenance.get("synthesis_mode") == "cross_session"
@@ -43,6 +50,14 @@ async def prepare(services, task, cases, skill_name="", *, records=None):
                 result["recoveries"].append({"case_id": case_id, **recovered["evidence"]})
             if case_id not in result["ma_records"]:
                 result["ma_records"].update(await freeze(services, task.tenant_id, [case], skill_name))
+            if skill_policy is not None:
+                record = result["ma_records"].get(case_id)
+                if not record:
+                    raise ValueError("No verifiable MA replay target for the online Skill baseline")
+                ident = record["connection_id"]
+                if ident not in live:
+                    live[ident] = await read_live_skills(services, task.tenant_id, record, skill_policy)
+                result["ma_records"][case_id] = apply_live_skills(record, *live[ident])
         except FileNotFoundError:
             result["ma_errors"][case_id] = "Recorded source object unavailable"
         except (ValueError, MAError) as exc:

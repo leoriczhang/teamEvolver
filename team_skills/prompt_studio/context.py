@@ -1,4 +1,4 @@
-"""Pinned model-stage settings passed by HTTP/Worker entrypoints."""
+"""Pinned tenant Prompt and stage settings for HTTP and Worker entry points."""
 from contextlib import contextmanager
 from contextvars import ContextVar
 

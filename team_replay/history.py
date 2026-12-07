@@ -139,6 +139,7 @@ def _branch(side):
         **{key: side.get(key) for key in (
             "status", "source", "error", "interaction_turns", "tool_call_count", "total_tokens",
         )},
+        **({"metrics_missing": side["metrics_missing"]} if side.get("metrics_missing") else {}),
         "session_id": session_id,
         "final_response": final[-6000:] if isinstance(final, str) else "",
         "checklist_report": {key: report[key] for key in (

@@ -2,7 +2,7 @@
 
 Prompt Studio is the console page "Evolution Pipeline → Skills Self-Evolution". It shows the Skill evolution pipeline, edits the system prompt and model parameters of each LLM stage, and tests stage output against real Sessions. All settings are stored per tenant in the `skills` module configuration; the Worker uses the configuration revision pinned when a task was accepted.
 
-Code entry points: `team_skills/api/prompts.py:create_router` (API), `team_skills/evolution/prompt_studio.py` (stage catalog and prompt resolution), `team_skills/evolution/prompt_test.py` (stage tests), `web-ui/src/features/skills/PromptStudioView.tsx` (page).
+Code entry points: `team_skills/api/prompts.py:create_router` (API), `team_skills/prompt_studio/catalog.py` (stage catalog and prompt resolution), `team_skills/prompt_studio/runner.py` (stage tests), `web-ui/src/features/skills/PromptStudioView.tsx` (page).
 
 ## Pipeline
 
@@ -98,6 +98,8 @@ Process parameters are edited under "Process Parameters" on the same page:
 2. Choose a real Session from the sample list.
 3. Click test. The request is accepted as a `skill.evolve` task (operation `prompt_test`) and returns a `job_id`.
 4. The Worker runs it with the edited prompt and the stage model settings; the result includes the system prompt, user message and model output. Agent-loop stages run at most 6 rounds and return a per-round transcript.
+
+Trace analysis tests use the same request builder and batch limits as ingestion. When there is more than one batch, the test shows each request and its raw model output by batch.
 
 Tests use the real model, write no Candidate and change no Skill. With trace observability enabled, test calls are reported as `team_skills.evolution.prompt_test.<stage_id>`.
 

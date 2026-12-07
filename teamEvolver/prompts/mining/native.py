@@ -540,6 +540,9 @@ ROUND_TASK_TEMPLATE = (
 mining_intent="""
 )
 
+ROUND_SOURCE_RULE = "\n原文与补证引用仅允许已冻结的文件URI；禁止引用产物作为Evidence。"
+ROUND_REVISION_CONTEXT_RULE = "revision/下文件是人工编辑的产物上下文，按其明确修改要求修订，不能作为事实来源。"
+
 METHOD_CATALOG_GUIDANCE = (
     """
 其中 revision/method-catalog.json 由上一轮已复核 METHOD.json 确定性复制，仅是旧身份与边界索引，不是人工新增要求或 Evidence；用于判断影响范围，不表示本轮必须重写目录中的所有方法。"""
@@ -550,9 +553,26 @@ COMPONENT_CATALOG_GUIDANCE = (
 revision/component-catalog.json 同样是从上一轮已复核产物确定性复制的组件目录与摘要，包含原有文件路径、CaseID和来源声明；不是人工新增要求或Evidence。据此保留既有组件身份，全文仍从本次提供的历史target召回。"""
 )
 
+METHOD_CATALOG_NOTE = "上一轮已复核产物的身份与边界目录；不是新增事实，旧方法仍须依据本轮原始来源核验。"
+
+COMPONENT_CATALOG_NOTE = (
+    "上一轮已复核组件的完整分工与实际文件摘要；path相对同一Compile目标。"
+    "这是宿主复制的修订上下文，不是人工新增要求或Evidence，也不是远端当前版本证明。"
+    "保留未受影响组件、稳定路径与Case ID；历史正文仍须按当前单元targets召回。"
+    "本地派生benchmark.json、BENCHMARK.md与装配审计不属于远端组件。"
+)
+
 COMPLETION_TASK_TEMPLATE = (
     """任务：{name}。第{number}轮。按冻结编译 Skill 的业务边界生成独立 Skill 与配套资源。本轮一次 Compile；有界分工、文件分段写入，不生成 benchmark 或验证案例。只记录挖掘完成状态，不要求内容验收；未决关系如实写入产物。
 mining_intent="""
+)
+
+COMPLETION_SOURCE_RULE = "\n原始来源和实际补证才是 Evidence，已有产物只是修订上下文。"
+
+COMPLETION_REVISION_PREFIX = (
+    "\n本轮是对同一任务既有产物的修订，revision/下文件是上一轮原始返回内容，"
+    "只作修订上下文，不作为新增事实。按本轮明确反馈修改涉及的文件，保留其他有效内容、"
+    "稳定目录和资源引用；不要将旧产物再次当成知识点来源。修订要求如下：\n"
 )
 
 

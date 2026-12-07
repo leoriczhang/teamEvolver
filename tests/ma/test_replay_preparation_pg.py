@@ -13,6 +13,7 @@ from session_ingestion.repository import SessionIngestionRepository
 from team_ma.replay_preparation import prepare
 from team_ma.repository import MARepository
 from team_ma.schemas import validate_config
+from team_replay.historical import baseline_result
 from team_replay.preparation import prepare_cases
 from team_replay.repository import ReplayRepository
 from teamEvolver.managed_agents import MAClient
@@ -20,6 +21,79 @@ from teamEvolver.security import SecretBox, SecretRepository
 from teamEvolver.storage.postgres import PostgresObjectStore
 
 pytestmark = pytest.mark.postgres
+
+
+def test_historical_replay_recovers_usage_through_the_frozen_delivery(pg_env):
+    def event(event_id, kind, **fields):
+        return {"id": event_id, "type": kind, **fields}
+
+    def reply(prefix, question, answer, input_tokens):
+        return [
+            event(prefix + "-user", "user.message", content=[{"type": "text", "text": question}]),
+            event(prefix + "-tool", "agent.tool_use", name="read"),
+            event(prefix + "-child-tool", "agent.mcp_tool_use", session_thread_id="child"),
+            event(prefix + "-usage", "span.model_request_end", model_usage={
+                **({"input_tokens": input_tokens} if input_tokens is not None else {}),
+                "output_tokens": 2, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 1,
+            }),
+            event(prefix + "-answer", "agent.message", content=[{"type": "text", "text": answer}]),
+            event(prefix + "-end", "session.status_idle", stop_reason={"type": "end_turn"}),
+        ]
+
+    async def run():
+        tenant = "alpha"
+        events = [
+            *reply("pinned", "@VideoStudio Original task\n![image](img_v3_test)", "Original delivery", 9),
+            event("later-running", "session.status_running"),
+            *reply("later", "Later revision", "Later delivery", None),
+        ]
+        runtime = {"type": "managed-agents", "connection_id": "one"}
+        archive = {
+            "session_id": "source-id", "runtime": runtime, "runtime_context": {"source_session_id": "native-id"},
+            "meta": {"raw_events": {"object_ref": "events"}, "ma_end_event_id": "later-end"},
+            "metrics": {"total_tokens": 99999, "tool_call_count": 99},
+        }
+        async with pg_env.tx.tenant_tx(tenant) as conn:
+            store = PostgresObjectStore(pg_env.tx, tenant)
+            await store.put(conn, "source", json.dumps({"session": archive}).encode())
+            await store.put(conn, "events", json.dumps(events).encode())
+            await SessionIngestionRepository(pg_env.tx).write_session(
+                conn, tenant_id=tenant, session_id="source-id", content_ref="source",
+            )
+        case = {"case_id": "case", "provenance": {
+            "session_id": "source-id", "native_session_id": "native-id", "baseline_mode": "original_session",
+            "final_reply_turn": 1, "source_runtime": runtime, "session_snapshot": {"turns": [
+                {"prompt_text": "Original task", "response_text": "Original delivery"},
+                {"prompt_text": "Later revision", "response_text": "Later delivery"},
+            ]},
+        }}
+        services = SimpleNamespace(tx=pg_env.tx)
+        task = SimpleNamespace(tenant_id=tenant)
+
+        async def baseline():
+            result = await prepare(services, task, [case], records={"case": {"frozen": True}})
+            assert not result["ma_errors"]
+            fixed, = result["cases"]
+            assert "baseline_metrics" not in case["provenance"], "Accepted case input must not be mutated"
+            return fixed["provenance"]["baseline_metrics"], baseline_result(fixed)
+
+        usage, side = await baseline()
+        assert usage == {"values": {"total_tokens": 12, "tool_call_count": 2}, "end_event_id": "pinned-end",
+                         "missing": {}}
+        assert side["total_tokens"] == 12 and side["tool_call_count"] == 2 and side["interaction_turns"] == 1
+        case["provenance"]["final_reply_turn"] = 2
+        usage, side = await baseline()
+        assert usage["end_event_id"] == "later-end" and side["tool_call_count"] == 4
+        assert "total_tokens" not in side and side["metrics_missing"] == {
+            "total_tokens": "original_model_usage_incomplete",
+        }
+        case["provenance"]["session_snapshot"]["turns"][1]["response_text"] = "Unrelated reply"
+        assert (await baseline())[0]["values"] == {}
+        task.tenant_id = "beta"
+        usage, _ = await baseline()
+        assert usage["missing"]["tool_call_count"] == "original_archive_unavailable"
+
+    asyncio.run(run())
 
 
 def test_recovery_uses_archived_boundary_and_records_verified_bytes(pg_env):
@@ -81,22 +155,25 @@ def test_preparation_checkpoint_is_immutable_and_tenant_scoped(pg_env):
     async def require_current(*args):
         return None
 
-    async def hook(task, cases, name, **kwargs):
-        calls.append(task.tenant_id)
-        return {"cases": cases, "ma_records": {}, "ma_errors": {}, "recoveries": [{"owner": task.tenant_id}]}
+    async def hook(task, cases, name, *, records, skill_policy):
+        calls.append((task.tenant_id, skill_policy))
+        return {"cases": cases, "ma_records": {"case": {"live_skill_versions": {"native": 8}}},
+                "ma_errors": {}, "recoveries": [{"owner": task.tenant_id}]}
 
     async def run():
         services = SimpleNamespace(tx=pg_env.tx, tasks=SimpleNamespace(require_current=require_current),
                                    extras={"ma_prepare_replay": hook})
         for tenant in ("alpha", "beta"):
             task = SimpleNamespace(task_id="same-id", tenant_id=tenant, payload_hash="fixed")
-            first = await prepare_cases(task, services, [{"case_id": tenant}])
-            second = await prepare_cases(task, services, [{"case_id": "changed"}])
+            first = await prepare_cases(task, services, [{"case_id": tenant}], skill_policy={"core": {"version": 8}})
+            second = await prepare_cases(task, services, [{"case_id": "changed"}],
+                                         skill_policy={"core": {"version": 9}})
             assert second == first and second["cases"] == [{"case_id": tenant}]
+            assert second["ma_records"]["case"]["live_skill_versions"]["native"] == 8
             async with pg_env.tx.tenant_tx(tenant) as conn:
                 with pytest.raises(ValueError, match="input hash"):
                     await ReplayRepository(pg_env.tx).preparation(conn, tenant, task.task_id, "different")
-        assert calls == ["alpha", "beta"]
+        assert calls == [("alpha", {"core": {"version": 8}}), ("beta", {"core": {"version": 8}})]
 
     asyncio.run(run())
 

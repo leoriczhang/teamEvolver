@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
-from team_skills.evolution.candidate_pipeline import load_command, run_validation
+from team_skills.commands import load_command
+from team_skills.evolution.candidate_pipeline import run_validation
 from team_skills.evolution.cycle import run_cycle
-from team_skills.evolution.daily_summary import run_daily_summary
-from team_skills.evolution.manual_experience import run_manual_experience
+from team_skills.evolution.experience.workflow import run_experience
 from team_skills.evolution.model import model_for
-from team_skills.evolution.prompt_context import prompt_context
-from team_skills.evolution.prompt_test import run_stage_test
 from team_skills.evolution.repository import EvolutionRepository
+from team_skills.prompt_studio.context import prompt_context
+from team_skills.prompt_studio.runner import run_stage_test
+from team_skills.reports.summary import run_daily_brief, run_daily_summary
 from team_skills.transfer.handler import transfer
 from teamEvolver.prompts.skills.evolution import (
     MODEL_PROBE,
@@ -78,11 +79,14 @@ async def evolve(task, services):
 
 async def daily_report(task, services):
     command = await load_command(task, services, command_kind="skill.evolve")
-    if command["payload"].get("operation") != "daily_replay_summary":
+    handler = {"daily_replay_summary": run_daily_summary, "daily_change_brief": run_daily_brief}.get(
+        command["payload"].get("operation"),
+    )
+    if handler is None:
         return HandlerResult.fail("invalid_daily_report_command")
     if command["result"] is not None:
         return HandlerResult.succeed(task.task_id)
-    return await run_daily_summary(task, services, command["payload"])
+    return await handler(task, services, command["payload"])
 
 
 def register_handlers():
@@ -90,7 +94,7 @@ def register_handlers():
     from team_skills.library.store import scoped_handler
     return {
         "skill.evolve": scoped_handler(evolve), "skill.validate": scoped_handler(run_validation),
-        "skill.experience": scoped_handler(run_manual_experience),
+        "skill.experience": scoped_handler(run_experience),
         "skill.daily_report": daily_report,
         "skill.transfer": scoped_handler(transfer),
     }

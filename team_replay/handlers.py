@@ -21,6 +21,7 @@ from .integration import host_for
 from .repository import ReplayRepository
 from .runner import aggregate_results, evaluate_case
 from .schemas import spec_from_dict
+from .slots import acquire_replay_slot
 
 
 async def current(task, services):
@@ -47,12 +48,23 @@ async def run(task, services):
         return await test_adapter(task, services, repo, payload)
     if payload["operation"] == "synthesis":
         return await synthesize(task, services, repo, payload)
-    from .preparation import prepare_cases
+    from .preparation import prepare_cases, skill_baseline_policy
     payload = copy.deepcopy(payload)
     case_container = payload["spec"]["dataset"] if payload["spec"] else payload["dataset"]["execution_document"]
+    policy = None
+    if domain == "skill":
+        spec = payload["spec"]
+        versions = (spec.get("metadata") or {}).get("skill_versions")
+        if not versions and spec["subject"]["kind"] == "skill":
+            versions = {spec["subject"]["id"]: spec["branches"]["baseline"]["revision"]}
+        policy = skill_baseline_policy(spec["branches"]["baseline"]["payload"],
+                                       spec["branches"]["candidate"]["payload"], versions=versions)
+    elif domain == "dataset":
+        dataset = payload["dataset"]
+        policy = skill_baseline_policy(dataset.get("skill_treatment"), versions=dataset.get("skill_versions"))
     prepared = await prepare_cases(task, services, case_container["cases"],
                                    task.subject_id if domain == "skill" else "",
-                                   records=payload.get("ma_records"))
+                                   records=payload.get("ma_records"), skill_policy=policy)
     if prepared is not None:
         case_container["cases"] = prepared["cases"]
         payload.update(ma_records=prepared["ma_records"], ma_errors=prepared["ma_errors"])
@@ -70,13 +82,7 @@ async def run(task, services):
             return HandlerResult.cancelled()
         async with services.tx.tenant_tx(task.tenant_id) as conn:
             await services.tasks.require_current(conn, task)
-            for index in range(int(payload["config"].get("concurrency", 2))):
-                key = f"replay:slot:{index}"
-                fence = await services.leases.acquire(conn, tenant_id=task.tenant_id, resource_key=key,
-                                                      owner_id=owner, lease_seconds=60)
-                if fence is not None:
-                    slot = (key, fence)
-                    break
+            slot = await acquire_replay_slot(conn, services, tenant_id=task.tenant_id, owner_id=owner)
         if slot is None:
             # Capacity waiting is normal scheduling, not a transient failure.
             await asyncio.sleep(5)

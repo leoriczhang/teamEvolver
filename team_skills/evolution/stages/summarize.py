@@ -11,14 +11,11 @@ Attaches to each session dict:
 from __future__ import annotations
 
 import logging
-from contextvars import ContextVar
 from typing import Any
 
 from team_skills.evolution.kernel.helpers import compact_tool_calls, compact_tool_observations
 
 logger = logging.getLogger(__name__)
-
-_SUMMARIZER_DEBUG_DIR: ContextVar[str] = ContextVar("summarizer_debug_dir", default="")
 
 # ------------------------------------------------------------------ #
 #  Programmatic trajectory builder (zero information loss)             #
@@ -475,19 +472,3 @@ def _extract_session_metadata(session: dict) -> None:
     session["_avg_prm"] = round(sum(prm_scores) / len(prm_scores), 3) if prm_scores else None
     session["_has_tool_errors"] = has_tool_errors
     session["_verified_skill_feedback"] = verified_feedback
-
-
-# ------------------------------------------------------------------ #
-#  Public API                                                          #
-# ------------------------------------------------------------------ #
-
-
-def set_summarizer_debug_dir(path: str) -> None:
-    """Retained no-op-friendly setter for the summarizer debug directory.
-
-    The standalone summarize LLM stage (and its debug artifact dump) was merged
-    into ``stages/analyze.py``. The orchestrator still calls this to record a
-    debug directory; the value is kept on the ContextVar for any future opt-in
-    tooling but no artifacts are written from this module anymore.
-    """
-    _SUMMARIZER_DEBUG_DIR.set(str(path or "").strip())

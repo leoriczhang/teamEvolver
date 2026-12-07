@@ -84,6 +84,13 @@ BODY_PATCH_RULE = (
 )
 
 # 产物证据及历史上下文
+ARTIFACT_BATCH_INSTRUCTION = (
+    "本 Compile 包含最多八份互相独立的 packet 文件。每个 file Map 只处理自己文件，"
+    "只输出该 packet.output_path 对应的一个完整文件。不得合并、读取或引用兄弟 packet。"
+    "FileResponse.inputs 仅当前 file Map 的原生输入 IDs；内容内 input_ids 使用该 packet 的逻辑 IDs。"
+    "不同输出路径保持独立；Finalize 收集结果，TE 逐文件验收。"
+)
+
 ARTIFACT_PACKET_EVIDENCE_RULE = (
     "Only this packet's original Evidence supports this independent file. Absence in this bounded "
     'fragment is not a whole-method Evidence gap.'

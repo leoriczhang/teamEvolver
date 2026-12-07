@@ -2,8 +2,9 @@ import json
 
 import pytest
 
-from team_skills.evolution.experience import distill, experience_filename, review_bundle
-from team_skills.evolution.experience_promotion import recurring_experiences, recurring_query_context
+from team_skills.evolution.experience.distillation import distill
+from team_skills.evolution.experience.notes import experience_filename, review_bundle
+from team_skills.evolution.experience.recurrence import recurring_experiences, recurring_query_context
 
 
 @pytest.mark.asyncio

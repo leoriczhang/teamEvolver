@@ -12,10 +12,10 @@ from starlette.exceptions import HTTPException
 from team_replay.datasets.repository import DatasetError, safe_id
 from team_replay.history import daily_replays
 from team_skills.api.candidates import accepted
-from team_skills.evolution.candidate_pipeline import enqueue_command
-from team_skills.evolution.daily_report import DailyReportQueries
-from team_skills.evolution.daily_summary import SCHEMA_VERSION
+from team_skills.commands import enqueue_command
 from team_skills.evolution.repository import digest
+from team_skills.reports.queries import DailyReportQueries
+from team_skills.reports.summary import BRIEF_SCHEMA_VERSION, REPLAY_SCHEMA_VERSION
 from teamEvolver.admin.authorization import require_tenant_admin
 from teamEvolver.config_runtime import TenantConfigMissing
 from teamEvolver.tenants.registry import current_tenant_id
@@ -69,13 +69,42 @@ def create_router(services):
                 config = await services.extras["config_repo"].read_tenant_module(conn, "skills")
             except TenantConfigMissing as error:
                 raise HTTPException(503, "Skills model configuration is unavailable") from error
-            info = {"version": SCHEMA_VERSION, "start": (start - timedelta(days=1)).isoformat(),
+            info = {"version": REPLAY_SCHEMA_VERSION, "start": (start - timedelta(days=1)).isoformat(),
                     "end": end.isoformat(), "run_ids": run_ids, "config_revision": config.revision}
             command, _ = await enqueue_command(
                 conn, services, tenant_id=tenant_id,
                 command_id="daily-report:" + digest([tenant_id, info]),
                 kind="skill.evolve", worker_kind="skill.daily_report", request=info,
                 payload={**info, "operation": "daily_replay_summary", "model": config.config.get("model") or {}},
+            )
+        return accepted(command)
+
+    @router.post("/api/skill-evolution/daily-report/brief-summary", status_code=202)
+    async def brief_summary(request: Request, day: date, event_keys: list[str] = Body(min_length=1, max_length=10000)):
+        require_tenant_admin(getattr(request.state, "console_user", None))
+        _, start, end = report_window(day)
+        try:
+            event_keys = sorted(set(event_keys))
+            for key in event_keys:
+                candidate_id, _, seq = key.rpartition(":")
+                safe_id(candidate_id)
+                if not seq.isascii() or not seq.isdecimal() or seq.startswith("0") or len(seq) > 10:
+                    raise DatasetError("invalid event sequence")
+        except DatasetError as error:
+            raise HTTPException(422, "Invalid revision event key") from error
+        tenant_id = current_tenant_id()
+        async with services.tx.tenant_tx(tenant_id) as conn:
+            try:
+                config = await services.extras["config_repo"].read_tenant_module(conn, "skills")
+            except TenantConfigMissing as error:
+                raise HTTPException(503, "Skills model configuration is unavailable") from error
+            info = {"version": BRIEF_SCHEMA_VERSION, "start": start.isoformat(), "end": end.isoformat(),
+                    "event_keys": event_keys, "config_revision": config.revision}
+            command, _ = await enqueue_command(
+                conn, services, tenant_id=tenant_id,
+                command_id="daily-brief:" + digest([tenant_id, info]),
+                kind="skill.evolve", worker_kind="skill.daily_report", request=info,
+                payload={**info, "operation": "daily_change_brief", "model": config.config.get("model") or {}},
             )
         return accepted(command)
 

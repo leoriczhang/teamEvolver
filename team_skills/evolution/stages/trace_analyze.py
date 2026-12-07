@@ -15,10 +15,9 @@ with the five-way :class:`FailureType` taxonomy plus a few trace-level
 categories that only make sense per turn (spec violation, user correction,
 incomplete / wrong output).
 
-For every produced trace result the module fires a hook exactly once, so a
-downstream consumer (e.g. a Doris uploader) can persist each result as it is
-generated. The hook itself is intentionally NOT implemented here — callers
-register one via :func:`register_trace_analysis_hook`, or point
+Ingestion stores the results with the Session. Callers that also need to
+publish results to a separate destination can use :func:`analyze_and_dispatch_traces`.
+They register a hook via :func:`register_trace_analysis_hook`, or point
 ``TEAMEVOLVER_TRACE_ANALYSIS_HOOK`` at a ``module.path:function`` to plug an
 uploader without touching this code. Hook dispatch is strictly fail-open: a
 hook that raises is logged and never breaks analysis or ingest.
@@ -29,6 +28,7 @@ from __future__ import annotations
 import importlib
 import logging
 import os
+from collections.abc import AsyncIterator
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional
 
@@ -87,7 +87,7 @@ def normalize_problem_type(value: Any) -> str:
 def _effective_trace_analyze_system() -> str:
     """Resolve the (possibly operator-edited) system prompt for this stage."""
     try:
-        from team_skills.evolution.prompt_studio import effective_prompt
+        from team_skills.prompt_studio.catalog import effective_prompt
 
         return effective_prompt("analyze_trace_badcase", _TRACE_ANALYZE_SYSTEM)
     except Exception:  # noqa: BLE001 - prompt wiring must never break the pipeline
@@ -96,7 +96,7 @@ def _effective_trace_analyze_system() -> str:
 
 def _trace_analyze_call_options() -> dict[str, Any]:
     try:
-        from team_skills.evolution.prompt_studio import stage_call_options
+        from team_skills.prompt_studio.catalog import stage_call_options
 
         return stage_call_options("analyze_trace_badcase")
     except Exception:  # noqa: BLE001 - retain stable defaults if settings corrupt
@@ -442,21 +442,21 @@ def dispatch_trace_result(result: dict[str, Any]) -> None:
 # Public API                                                          #
 # ------------------------------------------------------------------ #
 
-async def analyze_session_traces(
+async def iter_trace_requests(
     llm: AsyncLLMClient,
     session: dict[str, Any],
-) -> list[dict[str, Any]]:
-    """Analyze every trace in one session and localize any problems.
-
-    Returns one model result per trace, or raises when the model is unavailable
-    or any verdict is invalid/missing. Hooks run only after all batches succeed.
-    """
+    *,
+    system_prompt: str,
+    call_options: dict[str, Any],
+    trace_name: str,
+) -> AsyncIterator[tuple[dict[str, Any], list[dict[str, str]]]]:
+    """Build the same bounded model requests for ingestion and Prompt Studio."""
     turns = session.get("turns") or []
     if not isinstance(turns, list) or any(not isinstance(turn, dict) for turn in turns):
         raise TraceAnalysisError("Trace Analyze requires a list of turn objects")
     turns = _analysis_turns(session)
     if not turns:
-        return []
+        return
     if llm is None:
         raise TraceAnalysisError("Trace Analyze requires a configured LLM client")
 
@@ -466,20 +466,17 @@ async def analyze_session_traces(
     if not str(session.get("_summary") or "").strip() and not session.get("_trajectory"):
         session["_trajectory"] = build_session_trajectory(session)
 
-    model_results: list[dict[str, Any]] = []
     prepared: dict[int, dict[str, Any]] = {}
     offset = 0
-    try:
-        while offset < len(turns):
-            payload = build_trace_payload(session, turns=[], start_turn_num=offset + 1)
-            for idx in range(offset, min(len(turns), offset + _TRACE_BATCH_SIZE)):
-                entry = prepared.get(idx)
-                if entry is None:
-                    entry = build_trace_payload(session, turns=[turns[idx]], start_turn_num=idx + 1)["traces"][0]
-                if idx not in prepared and byte_size(entry) > MODEL_EVIDENCE_BYTES // 2:
+    while offset < len(turns):
+        payload = build_trace_payload(session, turns=[], start_turn_num=offset + 1)
+        for idx in range(offset, min(len(turns), offset + _TRACE_BATCH_SIZE)):
+            entry = prepared.get(idx)
+            if entry is None:
+                entry = build_trace_payload(session, turns=[turns[idx]], start_turn_num=idx + 1)["traces"][0]
+                if byte_size(entry) > MODEL_EVIDENCE_BYTES // 2:
                     reduced = await bounded_evidence(
-                        llm, entry, call_options=_trace_analyze_call_options(),
-                        trace_name="team_skills.evolution.analyze_trace_badcase",
+                        llm, entry, call_options=call_options, trace_name=trace_name,
                         max_bytes=MODEL_EVIDENCE_BYTES // 2,
                     )
                     entry = {
@@ -489,31 +486,46 @@ async def analyze_session_traces(
                         ) if key in entry},
                         "evidence": reduced,
                     }
-                # A reduced entry that does not fit this batch is reused by
-                # the next batch instead of sending all its chunks twice.
+                # Reuse an entry even when it only fits in the next batch.
                 prepared[idx] = entry
-                proposed = {**payload, "traces": [*payload["traces"], entry]}
-                proposed["expected_trace_identities"] = [
-                    {key: trace[key] for key in ("trace_id", "turn_num")} for trace in proposed["traces"]
-                ]
-                if payload["traces"] and byte_size(proposed) > MODEL_EVIDENCE_BYTES:
-                    break
-                payload = proposed
-            payload["total_traces"] = len(payload["traces"])
-            payload["expected_trace_identities"] = [
-                {key: trace[key] for key in ("trace_id", "turn_num")} for trace in payload["traces"]
-            ]
-            messages = [
-                {"role": "system", "content": _effective_trace_analyze_system() + (
-                    TRACE_BATCH_RULE
-                )},
-                {"role": "user", "content": _json_dumps(payload)},
-            ]
+            traces = [*payload["traces"], entry]
+            proposed = {
+                **payload, "traces": traces, "total_traces": len(traces),
+                "expected_trace_identities": [
+                    {key: trace[key] for key in ("trace_id", "turn_num")} for trace in traces
+                ],
+            }
+            if payload["traces"] and byte_size(proposed) > MODEL_EVIDENCE_BYTES:
+                break
+            payload = proposed
+        yield payload, [
+            {"role": "system", "content": system_prompt + TRACE_BATCH_RULE},
+            {"role": "user", "content": _json_dumps(payload)},
+        ]
+        for idx in range(offset, offset + len(payload["traces"])):
+            prepared.pop(idx, None)
+        offset += len(payload["traces"])
+
+
+async def analyze_session_traces(
+    llm: AsyncLLMClient,
+    session: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Analyze every trace, retrying invalid model results within each batch."""
+    model_results: list[dict[str, Any]] = []
+    call_options = _trace_analyze_call_options()
+    trace_name = "team_skills.evolution.analyze_trace_badcase"
+    offset = 0
+    try:
+        async for payload, messages in iter_trace_requests(
+            llm, session, system_prompt=_effective_trace_analyze_system(), call_options=call_options,
+            trace_name=trace_name,
+        ):
             for attempt in range(3):
                 raw = await llm.chat(
                     messages,
-                    **_trace_analyze_call_options(),
-                    trace_name="team_skills.evolution.analyze_trace_badcase",
+                    **call_options,
+                    trace_name=trace_name,
                     trace_tags=["evolve", "trace_badcase"],
                     trace_metadata={
                         "component": "team_skills.evolution",
@@ -534,8 +546,6 @@ async def analyze_session_traces(
                         TRACE_RETRY_TEMPLATE.format(error=exc)
                     )
             model_results.extend(findings)
-            for idx in range(offset, offset + len(payload["traces"])):
-                prepared.pop(idx, None)
             offset += len(payload["traces"])
     except Exception as exc:  # noqa: BLE001 - fail the whole Session, including overload
         raise TraceAnalysisError(
@@ -543,7 +553,7 @@ async def analyze_session_traces(
             f"from turn {offset + 1}: {exc}"
         ) from exc
 
-    return _build_results(session, model_results)
+    return _build_results(session, model_results) if model_results else []
 
 
 async def analyze_and_dispatch_traces(
@@ -554,7 +564,7 @@ async def analyze_and_dispatch_traces(
 ) -> list[dict[str, Any]]:
     """Analyze a session's traces and fire the hook once per trace result.
 
-    This is the single entry the ingest pipeline and the offline batch call.
+    Use this entry when the caller explicitly needs the optional hooks.
 
     - Every non-empty session is analyzed. There is no quality gate or feature
       switch that can skip this stage.

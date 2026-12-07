@@ -33,7 +33,7 @@ from team_skills.evolution.agent.contract import (
     validate_final,
 )
 from team_skills.evolution.agent.tools import ToolContext, ToolRegistry, build_protocol_appendix
-from team_skills.evolution.experience_promotion import CONTEXT_KEY, cites_recurrence
+from team_skills.evolution.experience.recurrence import CONTEXT_KEY, cites_recurrence
 from team_skills.evolution.kernel.enums import DecisionAction
 from team_skills.evolution.session_processing import independent_session_id
 from teamEvolver.evidence import MODEL_EVIDENCE_BYTES, bounded_evidence, byte_size, dumps
@@ -143,9 +143,7 @@ def _prevalidate_file_changes(skill: dict, ctx: ToolContext) -> str:
             current_bundle=candidate_skill_bundle(ctx.current_skill),
             file_changes=skill.get("file_changes") or [],
             editable_paths=ctx.editable_files.keys(),
-            extensions=ctx.bundle_contract.get("extensions") or [".py", ".sh"],
-            max_file_bytes=int(ctx.bundle_contract.get("max_file_bytes") or 262144),
-            allow_delete=bool(ctx.bundle_contract.get("allow_delete", True)),
+            **ctx.bundle_contract,
         )
         return ""
     except Exception as exc:  # noqa: BLE001 - surfaced to the model as a correction
@@ -298,7 +296,7 @@ async def run_skill_agent(
         existing_skill_names=existing_skill_names,
         library_reader=library_reader,
         candidate_reader=candidate_reader,
-        bundle_contract=dict(bundle_contract or {}),
+        **({"bundle_contract": dict(bundle_contract)} if bundle_contract is not None else {}),
         compact_source_contracts=deadline is not None,
     )
     catalog = (evolution_context or {}).get("pending_candidates") or []

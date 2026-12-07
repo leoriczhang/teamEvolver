@@ -34,7 +34,7 @@ class SessionValueClassifier:
         to construct the client when the tenant defaults are empty.
         """
         try:
-            from team_skills.evolution.prompt_studio import stage_call_options
+            from team_skills.prompt_studio.catalog import stage_call_options
 
             stage_options = stage_call_options("analyze_session", config)
         except Exception:  # noqa: BLE001 - malformed overrides fail validation later

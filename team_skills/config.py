@@ -36,6 +36,7 @@ DEFAULT_SKILLS_CONFIG: dict[str, Any] = {
     "experience_trigger_mode": "inherit",
     "experience_interval_seconds": 120,
     "experience_max_sessions": 25,
+    "experience_topic_planning_max_bytes": 0,
     "auto_evaluate": False,
     "assessment_timeout_seconds": 600,
     "publish_mode": "manual",
@@ -73,6 +74,15 @@ class SkillsModuleConfig:
             max_bytes=max(1, int(self.get("max_bundle_bytes"))),
             max_file_bytes=max(1, int(self.get("max_file_bytes"))),
         )
+
+    @property
+    def bundle_edit_options(self) -> dict[str, Any]:
+        """The same file policy for planner prechecks and Worker materialization."""
+        return {
+            "extensions": self.get("bundle_text_extensions"),
+            "max_file_bytes": self.get("bundle_edit_max_bytes"),
+            "allow_delete": self.get("bundle_allow_delete"),
+        }
 
     @property
     def runtime_cache_enabled(self) -> bool:

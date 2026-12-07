@@ -5,7 +5,8 @@ import logging
 from openai import APIError
 
 from team_skills.candidates.repository import CandidateRepository
-from team_skills.evolution.experience import (
+from team_skills.commands import enqueue_command
+from team_skills.evolution.experience.notes import (
     experience_filename,
     experience_title,
     legacy_experience_path,
@@ -13,7 +14,7 @@ from team_skills.evolution.experience import (
     normalize_experience_paths,
     review_bundle,
 )
-from team_skills.evolution.experience_topics import apply_experience_topics
+from team_skills.evolution.experience.topics import apply_experience_topics
 from team_skills.evolution.methodology import MethodologyOutputError
 from team_skills.evolution.rebase import candidate_on_head, same_identity
 from team_skills.evolution.repository import digest
@@ -122,7 +123,9 @@ def _indexed_notes(notes, target, remembered):
     return covered, pending
 
 
-async def _topic_preview(task, services, *, head, published, notes, limits, config, topics_only=False):
+async def _topic_preview(
+    task, services, *, head, published, notes, limits, config, topics_only=False, candidate_id="",
+):
     composer = getattr(services, "extras", {}).get("skill_experience_topic_merger")
     if composer is None or config is None:
         return None
@@ -130,7 +133,7 @@ async def _topic_preview(task, services, *, head, published, notes, limits, conf
     async with tx.tenant_tx(task.tenant_id) as conn:
         await services.tasks.require_current(conn, task)
         repo, live, target, _, status = await _target(conn, tx, head, published)
-        if status or (topics_only and not live):
+        if status or (topics_only and not live) or (candidate_id and (live or {}).get("candidate_id") != candidate_id):
             return None
         _, prior, _, pending = await _experience_inputs(
             conn, repo, head, live, published, target, notes,
@@ -143,7 +146,7 @@ async def _topic_preview(task, services, *, head, published, notes, limits, conf
             return None
         if not topics_only and not additions:
             return None
-        async with asyncio.timeout(340):
+        async with asyncio.timeout(420 if config.get("experience_topic_planning_max_bytes") else 340):
             groups = await composer(
                 name=head["name"], bundle=bundle, config=config, topic_paths=topic_paths,
                 required_paths={note["path"] for note in additions},
@@ -151,18 +154,18 @@ async def _topic_preview(task, services, *, head, published, notes, limits, conf
         if groups:
             merged, aliases = apply_experience_topics(bundle, groups, limits)
             validate_bundle(head["name"], merged, limits)
-            return bundle, merged, aliases
-        if not topics_only:
-            return bundle, bundle, {}
+            return bundle, merged, aliases, False
+        return bundle, bundle, {}, False
     except (APIError, SkillLibraryError, RuntimeError, TimeoutError, ValueError) as exc:
         cause = exc.__cause__
-        reason = next((str(err) for err in (cause, exc) if isinstance(err, MethodologyOutputError)),
+        reason = next((str(err) for err in (exc, cause)
+                       if isinstance(err, (MethodologyOutputError, TimeoutError)) and str(err)),
                       type(exc).__name__)
         logger.warning("Topic merge skipped for %s: %s", head["name"], reason)
         if not topics_only and isinstance(cause or exc, TimeoutError):
             # The validated notes can enter the candidate while topic composition
             # remains available as a separate maintenance action.
-            return bundle, bundle, {note["path"]: note["path"] for note in additions}
+            return bundle, bundle, {}, True
         if topics_only or notes:
             raise MethodologyOutputError("Topic merge could not be completed") from exc
     return None
@@ -178,13 +181,13 @@ async def _experience_inputs(conn, repo, head, live, published, target, notes):
 
 
 async def stage_distilled_experience(
-    task, services, *, library, head, published, notes, limits, actor, config=None, topics_only=False,
+    task, services, *, library, head, published, notes, limits, actor, config=None, topics_only=False, candidate_id="",
 ):
     """Stage grounded notes, optionally replacing related files with a verified Topic draft."""
     tx = services.tx
     preview = await _topic_preview(
         task, services, head=head, published=published, notes=notes, limits=limits, config=config,
-        topics_only=topics_only,
+        topics_only=topics_only, candidate_id=candidate_id,
     )
     async with tx.tenant_tx(task.tenant_id) as conn:
         await services.tasks.require_current(conn, task)
@@ -199,6 +202,8 @@ async def stage_distilled_experience(
             return live, status, None, {}, {}
         if topics_only and not live:
             return None, "no_open_candidate", None, {}, {}
+        if candidate_id and (live or {}).get("candidate_id") != candidate_id:
+            return None, "candidate_replaced", None, {}, {}
         previous, prior, operations, pending = await _experience_inputs(
             conn, repo, head, live, published, target, notes,
         )
@@ -219,7 +224,9 @@ async def stage_distilled_experience(
                                    or [digest(note["markdown"].strip())]})
         aliases = {}
         if preview is not None and preview[0] == bundle:
-            _, bundle, aliases = preview
+            _, bundle, aliases, deferred = preview
+        else:
+            deferred = False
         # Keep every incoming source mapped to the final Topic path.
         final_path = _experience_path_resolver(target, aliases)
         indexed = {key: final_path(op["path"]) for op in operations for key in op["inputs"]}
@@ -228,13 +235,28 @@ async def stage_distilled_experience(
             owner = live or previous
             if owner and owner["detail"].get("experience_batch") != batch:
                 await repo.record_experience_batch(conn, owner, batch)
-            return live, "already_staged", bundle, indexed, batch
+            return live, "no_topics_to_merge" if topics_only else "already_staged", bundle, indexed, batch
         candidate, status = await _write(
             conn, repo, live, target, fusion, bundle, operations or additions, status, tenant_id=task.tenant_id,
             head=head, published=published, limits=limits, actor=actor, command_id=task.task_id, published_batch=prior,
             batch=batch,
         )
+        if deferred and candidate:
+            await _queue_topic_retry(conn, services, task.tenant_id, head, candidate, config)
         return candidate, status, bundle, indexed, batch
+
+
+async def _queue_topic_retry(conn, services, tenant_id, head, candidate, config):
+    command_id = "experience:topic-retry:" + digest([candidate["candidate_id"], candidate["revision"]])[:32]
+    request = {
+        "target_skill": head["name"], "connection_id": head.get("connection_id") or "",
+        "merge_topics": True, "candidate_id": candidate["candidate_id"],
+    }
+    await enqueue_command(
+        conn, services, tenant_id=tenant_id, command_id=command_id, kind="skill.experience", request=request,
+        payload={**request, "team_target": head.get("backend") != "managed-agents", "notes": [],
+                 "actor": "experience-topic-retry", "config": config.config, "config_revision": config.revision},
+    )
 
 
 async def published_experience_batch(conn, repo, head):

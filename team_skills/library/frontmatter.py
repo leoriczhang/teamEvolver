@@ -84,8 +84,8 @@ def strip_generated_skill_metadata(text: str) -> str:
     filtered = "".join(line for line in header.splitlines(keepends=True) if line.strip("\r\n") not in markers)
     if filtered == header:
         return text
-    ending = "\r\n" if "\r\n" in header else "\n"
-    return text[:match.start("header")] + filtered.removesuffix(ending) + text[match.end("header"):]
+    newline = "\r\n" if "\r\n" in header else "\n"
+    return text[:match.start("header")] + filtered.removesuffix(newline) + text[match.end("header"):]
 
 
 def _single_line(value: Any) -> str:

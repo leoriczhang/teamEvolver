@@ -1,9 +1,9 @@
-"""Ad hoc Prompt stage execution helpers."""
+"""Run isolated Prompt Studio probes against selected Session snapshots."""
 from __future__ import annotations
 
 from typing import Any, Callable, Optional
 
-from .prompt_studio import (
+from .catalog import (
     _STAGE_CATALOG,
     _expand_shared_blocks,
     build_stage_messages,
@@ -46,26 +46,55 @@ async def run_stage_test(
             config=config,
         )
 
-    messages = build_stage_messages(stage_id, session, system_prompt=resolved_system)
     llm = llm_factory()
-    output = await llm.chat(
-        messages,
-        **stage_call_options(stage_id, config),
-        trace_name=f"team_skills.evolution.prompt_test.{stage_id}",
-        trace_tags=["evolve", "prompt-studio", stage_id],
-        trace_metadata={
-            "component": "team_skills.evolution",
-            "operation": "prompt_test",
-            "stage_id": stage_id,
-            "source_session_id": str(session.get("session_id") or ""),
-        },
-    )
+    options = stage_call_options(stage_id, config)
+    trace_name = f"team_skills.evolution.prompt_test.{stage_id}"
+
+    async def probe(messages, **metadata):
+        return await llm.chat(
+            messages,
+            **options,
+            trace_name=trace_name,
+            trace_tags=["evolve", "prompt-studio", stage_id],
+            trace_metadata={
+                "component": "team_skills.evolution",
+                "operation": "prompt_test",
+                "stage_id": stage_id,
+                "source_session_id": str(session.get("session_id") or ""),
+                **metadata,
+            },
+        )
+
+    if stage_id == "analyze_trace_badcase":
+        from team_skills.evolution.stages.trace_analyze import iter_trace_requests
+
+        system, users, outputs = "", [], []
+        async for payload, messages in iter_trace_requests(
+            llm, session, system_prompt=resolved_system, call_options=options, trace_name=trace_name,
+        ):
+            system = messages[0]["content"]
+            users.append(messages[1]["content"])
+            outputs.append(await probe(messages, trace_batch_start=payload["traces"][0]["turn_num"],
+                                       trace_batch_size=len(payload["traces"])))
+        if not users:
+            raise ValueError("Selected Session has no Traces to test")
+        return {"stage_id": stage_id, "system_prompt": system,
+                "user_message": _batch_transcript(users), "output": _batch_transcript(outputs)}
+
+    messages = build_stage_messages(stage_id, session, system_prompt=resolved_system)
+    output = await probe(messages)
     return {
         "stage_id": stage_id,
         "system_prompt": messages[0]["content"],
         "user_message": messages[1]["content"],
         "output": output,
     }
+
+
+def _batch_transcript(parts: list[str]) -> str:
+    if len(parts) == 1:
+        return parts[0]
+    return "\n\n".join(f"--- 批次 {index} ---\n{part}" for index, part in enumerate(parts, 1))
 
 
 async def _run_agent_stage_test(

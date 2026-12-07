@@ -30,7 +30,7 @@ class MethodologyOutputError(ValueError):
     """The model did not satisfy the requested evidence response shape."""
 
 
-async def _ask(llm, system, payload, key, *, timeout_seconds=240, max_tokens=8192):
+async def _ask(llm, system, payload, key, *, timeout_seconds=240, max_tokens=8192, chat_options=None):
     messages = [
         {"role": "system", "content": system},
         {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
@@ -39,6 +39,7 @@ async def _ask(llm, system, payload, key, *, timeout_seconds=240, max_tokens=819
         raw = await llm.chat(
             messages, response_format={"type": "json_object"}, max_tokens=max_tokens,
             total_timeout_seconds=timeout_seconds, trace_name=f"skill.evolution.methodology.{key}",
+            **(chat_options or {}),
         )
         try:
             decoded = json.loads(extract_json_object(raw) or "{}")

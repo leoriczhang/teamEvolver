@@ -294,7 +294,7 @@ def seed_session(env, payloads, sid, user, skill="", runtime=None):
 
 @pytest.mark.postgres
 def test_selected_session_experience_stages_without_an_existing_entry(pg_env, tmp_path, monkeypatch):
-    from team_skills.evolution import manual_experience
+    from team_skills.evolution.experience import workflow
     from tests.support.experience import accept_cited_experience
 
     payloads = Payloads()
@@ -360,7 +360,7 @@ def test_selected_session_experience_stages_without_an_existing_entry(pg_env, tm
     async def model(*args):
         return Model()
 
-    monkeypatch.setattr(manual_experience, "model_for", model)
+    monkeypatch.setattr(workflow, "model_for", model)
     services = worker(pg_env, session_payloads=payloads)
     endpoint = "/api/skill-evolution/experience"
     with _pod(pg_env, tmp_path, monkeypatch, pod="a") as client:

@@ -1,4 +1,4 @@
-"""Inline references in the prose fields displayed by the TE console."""
+"""Prompt addenda for prose fields that carry console entity links."""
 
 from teamEvolver.prompts.skills.evolution import ENTITY_REFERENCE_HEADING, ENTITY_REFERENCE_TEMPLATE
 

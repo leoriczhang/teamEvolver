@@ -11,6 +11,7 @@ import httpx
 from starlette.exceptions import HTTPException
 
 from teamEvolver.prompts.mining.artifacts import (
+    ARTIFACT_BATCH_INSTRUCTION,
     ARTIFACT_PACKET_EVIDENCE_RULE,
     ARTIFACT_REVISION_CONTEXT_RULE,
 )
@@ -31,12 +32,7 @@ MAX_ARTIFACT_ATTEMPTS = 3
 
 
 def _instruction(policy: dict) -> str:
-    return (
-        "本 Compile 包含最多八份互相独立的 packet 文件。每个 file Map 只处理自己文件，"
-        "只输出该 packet.output_path 对应的一个完整文件。不得合并、读取或引用兄弟 packet。"
-        "FileResponse.inputs 仅当前 file Map 的原生输入 IDs；内容内 input_ids 使用该 packet 的逻辑 IDs。"
-        "不同输出路径保持独立；Finalize 收集结果，TE 逐文件验收。" + output_language_instruction(policy)
-    )
+    return ARTIFACT_BATCH_INSTRUCTION + output_language_instruction(policy)
 
 
 def _ledger(root: Path, name: str) -> dict:

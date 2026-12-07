@@ -413,7 +413,9 @@ class ManagedAgentsSession:
 
     async def _start(self):
         config = self.record["config"]
-        capability = self.cap["replay_capability"](config, self.record["agent_graph"],
+        historical_graph = self.record["agent_graph"]
+        graph = self.record.get("execution_agent_graph", historical_graph)
+        capability = self.cap["replay_capability"](config, graph,
                                                   self.record["replay_environment"])
         if not capability["supported"]:
             raise ReplayUnsupported(capability["reason"])
@@ -449,7 +451,7 @@ class ManagedAgentsSession:
             replacement[semantic_name] = {"type": "custom", "skill_id": receipt["id"],
                                           "version": str(receipt.get("version")
                                                          or receipt.get("latest_version") or "1")}
-        graph, refs, member_configs = self.record["agent_graph"], {}, {}
+        refs, member_configs = {}, {}
         bindings = self.record["skill_bindings"]
         target_name = self.record.get("target_skill_name")
         entry = graph["entry_agent_id"]
@@ -497,7 +499,7 @@ class ManagedAgentsSession:
                     "system", "model", "tools", "skills", "multiagent", "context_management",
                 ) if key in desired}
                 continue
-            if desired == _agent_config(agent):
+            if desired == _agent_config(historical_graph["agents"][ident]):
                 refs[ident] = {"type": "agent", "id": ident, "version": agent["version"]}
                 member_configs[(ident, str(agent["version"]))] = desired
                 continue
@@ -523,7 +525,7 @@ class ManagedAgentsSession:
         binding = copy.deepcopy(config.get("runtime_binding") or {})
         runtime_files = {}
         # Runtime is a control variable: never install candidate runtime bytes.
-        # Both branches recover the same version from the frozen source graph.
+        # Both branches recover the same version from the frozen execution graph.
         if binding and binding.get("source") != "openviking":
             from team_skills.transfer.packages import discover, read_zip
             bound = bindings.get(binding["skill_name"]) or {}
@@ -682,6 +684,8 @@ class ManagedAgentsSession:
             }, sort_keys=True, ensure_ascii=False).encode()).hexdigest(),
             "skills": copy.deepcopy(actual_agent.get("skills") or []),
             "materials": material_proofs,
+            **({"online_skill_versions": self.record["live_skill_versions"]}
+               if "live_skill_versions" in self.record else {}),
         }
         if scratch:
             self.execution_snapshot["scratch_mount"] = {"path": "/mnt/session/storage", **scratch}

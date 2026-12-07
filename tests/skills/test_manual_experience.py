@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from team_skills.evolution.manual_experience import distill_selected
+from team_skills.evolution.experience.distillation import distill_selected
 
 
 @pytest.mark.asyncio

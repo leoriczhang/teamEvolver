@@ -34,7 +34,7 @@ async def model_for(services, tenant, model=None):
 
     _, capacity = await read_capacity(services, tenant)
     settings = await model_settings(services, tenant, model)
-    from .prompt_context import settings as prompt_settings
+    from team_skills.prompt_studio.context import settings as prompt_settings
     stage_settings = (prompt_settings() or {}).get("stage_settings", {})
     resolved = {}
     for stage_id, raw in stage_settings.items():

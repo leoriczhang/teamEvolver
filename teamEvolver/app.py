@@ -222,6 +222,9 @@ def _wire_ma_contracts(services):
     from team_ma.replay_preparation import prepare
     services.extras.setdefault(
         "ma_prepare_replay", lambda task, cases, name="", **kw: prepare(services, task, cases, name, **kw))
+    from team_ma.replay_live_skills import check_live_skills
+    services.extras.setdefault(
+        "ma_check_live_replay_skills", lambda tenant, targets: check_live_skills(services, tenant, targets))
     from team_skills.evolution.model import model_for
     services.extras.setdefault("replay_input_model", lambda tenant: model_for(services, tenant))
     from team_ma.feishu_inputs import recover_images
@@ -277,10 +280,10 @@ def build_role_services(*, role, tx, config, handlers=None):
         from team_skills.evolution.cycle import LLMSkillPlanner
         from team_skills.evolution.methodology import discover
         from team_skills.evolution.model import model_for
-        from team_skills.evolution.prompt_context import prompt_context
         from team_skills.evolution.replay_case_synthesis import LLMCrossSessionCaseSynthesizer
         from team_skills.evolution.stages.analyze import analyze_session
         from team_skills.evolution.stages.trace_analyze import analyze_session_traces
+        from team_skills.prompt_studio.context import prompt_context
 
         from .evidence import evidence_summary_cache
         from .tenants.registry import current_tenant_id
@@ -323,7 +326,7 @@ def build_role_services(*, role, tx, config, handlers=None):
         services.extras["skill_methodology_miner"] = methodology
 
         async def experience(*, config, **kwargs):
-            from team_skills.evolution.experience import distill
+            from team_skills.evolution.experience.distillation import distill
 
             client = await model_for(services, current_tenant_id(), config.config.get("model", {}))
             return await distill(client, **kwargs)
@@ -331,10 +334,12 @@ def build_role_services(*, role, tx, config, handlers=None):
         services.extras["skill_experience_distiller"] = experience
 
         async def experience_topics(*, config, **kwargs):
-            from team_skills.evolution.experience_topics import merge_experience_topics
+            from team_skills.evolution.experience.topics import merge_experience_topics
 
             client = await model_for(services, current_tenant_id(), config.config.get("model", {}))
-            return await merge_experience_topics(client, **kwargs)
+            return await merge_experience_topics(
+                client, planning_max_bytes=config.get("experience_topic_planning_max_bytes"), **kwargs,
+            )
 
         services.extras["skill_experience_topic_merger"] = experience_topics
 

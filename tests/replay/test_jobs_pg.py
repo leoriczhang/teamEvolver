@@ -384,7 +384,7 @@ def test_two_workers_execute_each_case_once(pg_env, tmp_path, monkeypatch):
 
 
 @pytest.mark.postgres
-def test_capacity_wait_does_not_exhaust_retries_or_execute_before_slot_is_free(pg_env, tmp_path, monkeypatch):
+def test_waiting_replay_uses_new_live_capacity_without_changing_frozen_options(pg_env, tmp_path, monkeypatch):
     import asyncio
 
     from team_replay import handlers
@@ -410,9 +410,16 @@ def test_capacity_wait_does_not_exhaust_retries_or_execute_before_slot_is_free(p
     monkeypatch.setattr(handlers.asyncio, "sleep", fast_sleep)
 
     async def run():
+        from teamEvolver.config_runtime import ConfigRepository
+
         async with pg_env.tx.tenant_tx("default") as conn:
-            fence = await services.leases.acquire(conn, tenant_id="default", resource_key="replay:slot:0",
-                                                  owner_id="other", lease_seconds=60)
+            occupied = {}
+            for index in range(3):
+                key = f"replay:slot:{index}"
+                occupied[key] = await services.leases.acquire(
+                    conn, tenant_id="default", resource_key=key, owner_id="other", lease_seconds=60,
+                )
+                assert occupied[key] is not None
         work = asyncio.create_task(process_once(services, owner_id="waiting"))
         await asyncio.wait_for(waiting.wait(), timeout=2)
         await original_sleep(0.06)
@@ -420,9 +427,20 @@ def test_capacity_wait_does_not_exhaust_retries_or_execute_before_slot_is_free(p
         async with pg_env.tx.tenant_tx("default") as conn:
             task = await services.tasks.get(conn, task_id=rid)
             assert task["status"] == "running" and task["attempt"] == 1
-            await services.leases.release(conn, tenant_id="default", resource_key="replay:slot:0",
-                                           owner_id="other", fence=fence)
+            configs = ConfigRepository(pg_env.tx)
+            runtime = await configs.read_tenant_module(conn, "runtime")
+            await configs.write_tenant_module(
+                conn, module="runtime", expected_revision=runtime.revision,
+                config={**runtime.config, "replay_concurrency": 4},
+            )
         await asyncio.wait_for(work, timeout=3)
+        async with pg_env.tx.tenant_tx("default") as conn:
+            # All three leases remained occupied, so the waiting job could only use slot four.
+            for key, fence in occupied.items():
+                assert await services.leases.release(conn, tenant_id="default", resource_key=key,
+                                                    owner_id="other", fence=fence)
+            record = await ReplayRepository(pg_env.tx).get(conn, "dataset", rid)
+            assert record["input"]["config"]["concurrency"] == 1
     pg_env.tx.pool.run(run())
     row = _run(pg_env, "default", lambda conn: services.tasks.get(conn, task_id=rid))
     assert row["status"] == "succeeded" and row["attempt"] == 1

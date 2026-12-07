@@ -9,14 +9,10 @@ from datetime import datetime, timezone
 from team_replay.fingerprints import execution_provenance
 from team_skills.candidates.repository import CandidateRepository, CandidateStateError
 from team_skills.candidates.static_checks import validate_candidate_bundle
+from team_skills.commands import enqueue_command, load_command
 from team_skills.config import SkillsModuleConfig
-from team_skills.evolution.candidate_pipeline import (
-    enqueue_command,
-    load_command,
-    recover_failed_validations,
-    submit_validation,
-)
-from team_skills.evolution.experience_promotion import (
+from team_skills.evolution.candidate_pipeline import recover_failed_validations, submit_validation
+from team_skills.evolution.experience.recurrence import (
     CONTEXT_KEY,
     add_historical_sources,
     cites_recurrence,
@@ -24,7 +20,7 @@ from team_skills.evolution.experience_promotion import (
     recurring_experiences,
     recurring_query_context,
 )
-from team_skills.evolution.experience_staging import experience_batch, published_experience_batch
+from team_skills.evolution.experience.staging import experience_batch, published_experience_batch
 from team_skills.evolution.history import evolution_feedback, skill_payload
 from team_skills.evolution.kernel.bundle_changes import materialize_bundle_changes, select_editable_files
 from team_skills.evolution.kernel.enums import NO_SKILL_KEY, DecisionAction
@@ -49,6 +45,7 @@ from team_skills.library.bundle import (
 from team_skills.library.publication_policy import changed_paths, experience_directory, experience_only, experience_path
 from team_skills.library.repository import SkillLibraryRepository
 from teamEvolver.observability.langfuse import private_trace_content
+from teamEvolver.prompts.replay.templates import RECURRENCE_REPLAY_GUIDANCE
 from teamEvolver.runtime import HandlerResult
 from teamEvolver.runtime.leases import LeaseGuard
 
@@ -142,8 +139,7 @@ async def _prepare_branch(task, services, *, name, planning, current, names, con
                 raise CandidateStateError(f"unresolved Bundle file conflicts: {sorted(conflicts - resolved)}")
             material, diff = materialize_bundle_changes(
                 proposed, current_bundle=bundle, file_changes=proposed.get("file_changes") or [],
-                editable_paths=target_editable, extensions=config.get("bundle_text_extensions"),
-                max_file_bytes=config.get("bundle_edit_max_bytes"), allow_delete=config.get("bundle_allow_delete"),
+                editable_paths=target_editable, **config.bundle_edit_options,
             )
             material["_pending_inputs"] = inputs
             material["_target_base_version"] = target["base_version"]
@@ -208,8 +204,7 @@ async def _prepare_branch(task, services, *, name, planning, current, names, con
             )
         material, diff = materialize_bundle_changes(
             proposed, current_bundle=target_bundle, file_changes=proposed.get("file_changes") or [],
-            editable_paths=target_editable, extensions=config.get("bundle_text_extensions"),
-            max_file_bytes=config.get("bundle_edit_max_bytes"), allow_delete=config.get("bundle_allow_delete"),
+            editable_paths=target_editable, **config.bundle_edit_options,
         )
         if (not _check_formal_bundle(target_bundle, candidate_skill_bundle(material), target_published)
                 or experience_only(target_published, candidate_skill_bundle(material))):
@@ -244,10 +239,7 @@ async def _prepare_branch(task, services, *, name, planning, current, names, con
             evidence_context["corroborated_methodologies"] = method_subset
             evidence_context["require_methodology_coverage"] = require_coverage
         if promotion:
-            evidence_context["recurrence_replay_guidance"] = (
-                "Use the cited outcomes to test the shared behavior on new inputs and include a nearby "
-                "out-of-scope task where the rule should not trigger. Do not copy the reference text as requirements."
-            )
+            evidence_context["recurrence_replay_guidance"] = RECURRENCE_REPLAY_GUIDANCE
         return asyncio.create_task(asyncio.wait_for(
             case_synthesizer(
                 skill_name=name, sessions=copy.deepcopy(replay_evidence), candidate_skill={},
@@ -453,7 +445,7 @@ class LLMSkillPlanner:
                 return None
         return await evolve_skill_from_sessions(
             self.llm, name, sessions, current, names, evolution_context=context,
-            candidate_reader=candidate_reader,
+            candidate_reader=candidate_reader, bundle_contract=config.bundle_edit_options,
         )
 
     async def merge(self, target, sources, *, context, config=None):

@@ -3,13 +3,13 @@ import json
 
 import pytest
 
-from team_skills.evolution.prompt_studio import build_stage_messages, get_prompt
 from team_skills.evolution.replay_case_synthesis import (
     SYNTHESIS_ATTEMPTS,
     CrossSessionCaseSynthesisError,
     LLMCrossSessionCaseSynthesizer,
     hydrate_cross_session_cases,
 )
+from team_skills.prompt_studio.catalog import build_stage_messages, get_prompt
 
 
 def sessions():

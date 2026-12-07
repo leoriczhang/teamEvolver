@@ -2,9 +2,7 @@
 
 The standalone judge LLM stage was merged into the single ``analyze_session``
 call (see ``stages/analyze.py``). Only the programmatic helpers survive here —
-JSON/score parsing, weighted overall, artifact extraction, and the
-defect-evidence predicate — which ``analyze`` and the orchestrator reuse so
-scoring stays byte-identical.
+JSON and score parsing, weighted overall, and artifact extraction.
 """
 
 from __future__ import annotations
@@ -12,7 +10,6 @@ from __future__ import annotations
 import json
 import logging
 import math
-import os
 import re
 from pathlib import Path
 from typing import Any, Optional
@@ -377,45 +374,3 @@ def _parse_scores(raw: str) -> Optional[dict[str, Any]]:
     if "skill_experiences" in payload:
         result["skill_experiences"] = skill_experiences
     return result
-
-
-_DEFECT_SCORE_THRESHOLD_DEFAULT = 0.5
-
-
-def _defect_threshold() -> float:
-    try:
-        return max(
-            0.0,
-            min(
-                1.0,
-                float(
-                    os.environ.get(
-                        "EVOLVE_REQUEUE_DEFECT_THRESHOLD",
-                        str(_DEFECT_SCORE_THRESHOLD_DEFAULT),
-                    )
-                ),
-            ),
-        )
-    except ValueError:
-        return _DEFECT_SCORE_THRESHOLD_DEFAULT
-
-
-def judge_has_defect_evidence(scores: Any, threshold: Optional[float] = None) -> bool:
-    """True when a judge result carries reusable defect evidence.
-
-    Either the overall score falls below the requeue threshold (a failing
-    session likely exposing a skill/process gap) or the judge explicitly
-    flagged ``evolution_evidence == "defect"``.
-    """
-    if not isinstance(scores, dict):
-        return False
-    if threshold is None:
-        threshold = _defect_threshold()
-    overall = scores.get("overall_score")
-    if (
-        isinstance(overall, (int, float))
-        and not isinstance(overall, bool)
-        and float(overall) < threshold
-    ):
-        return True
-    return str(scores.get("evolution_evidence") or "").strip().lower() == "defect"

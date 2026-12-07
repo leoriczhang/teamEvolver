@@ -59,7 +59,7 @@ async def schedule_prompt(conn, services, connection, config, now):
 
 
 async def evidence_for(payloads, sources, connection_id, baseline):
-    from team_skills.evolution.experience_evidence import turn_evidence
+    from team_skills.evolution.experience.evidence import turn_evidence
 
     cases, parents = [], set()
     for source in sources:

@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from uuid import uuid4
 
+from team_skills.commands import enqueue_command
 from team_skills.config import load_skills_config
 
-from .candidate_pipeline import enqueue_command
 from .repository import EvolutionRepository, lock_key
 
 _ACTIVE = ("queued", "running", "retry_wait", "waiting_external", "reconciling")

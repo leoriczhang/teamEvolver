@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 
 import pytest
 
 from team_skills.evolution.stages import trace_analyze as ta
+from team_skills.prompt_studio.context import prompt_context
+from team_skills.prompt_studio.runner import run_stage_test
 from teamEvolver.llm import LLMOverloadedError
 
 
@@ -101,6 +104,26 @@ def test_normalize_problem_type_maps_unknown_to_other():
     assert ta.normalize_problem_type("nonsense") == "other"
     assert ta.normalize_problem_type("") == "other"
     assert ta.normalize_problem_type(None) == "other"
+
+
+@pytest.mark.asyncio
+async def test_prompt_studio_sends_same_bounded_trace_requests_as_ingest(monkeypatch):
+    monkeypatch.setattr(ta, "_TRACE_BATCH_SIZE", 1)
+    stage = "analyze_trace_badcase"
+    prompt = "Check every Trace for a usable result."
+    session = _bad_session([_turn("trace-first", "Make a preview"), _turn("trace-second", "Check the export")])
+    preview, live = _AllGoodClient(), _AllGoodClient()
+    with prompt_context({"prompt_overrides": {stage: prompt}}):
+        result = await run_stage_test(stage, copy.deepcopy(session), system_prompt=prompt, llm_factory=lambda: preview)
+        findings = await ta.analyze_session_traces(live, copy.deepcopy(session))
+    assert len(findings) == len(live.calls) == len(preview.calls) == 2
+    assert [call["messages"] for call in preview.calls] == [call["messages"] for call in live.calls]
+    assert result["system_prompt"] == prompt + ta.TRACE_BATCH_RULE
+    assert "批次 2" in result["user_message"]
+    for index, call in enumerate(preview.calls, 1):
+        payload = json.loads(call["messages"][1]["content"])
+        [trace] = payload["traces"]
+        assert payload["expected_trace_identities"] == [{"trace_id": trace["trace_id"], "turn_num": index}]
 
 
 # --------------------------------------------------------------------------- #

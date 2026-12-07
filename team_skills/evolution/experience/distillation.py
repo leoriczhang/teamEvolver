@@ -1,109 +1,85 @@
-"""Distill optional Markdown from verified user evidence, without editing a Skill."""
+"""Select Session evidence and distill it into reference notes."""
 from __future__ import annotations
 
 import json
+import logging
 import re
 from datetime import datetime, timezone
 
-from team_skills.evolution.experience_admission import experience_user_inputs
-from team_skills.evolution.experience_evidence import excerpt, production_receipts, turn_evidence
-from team_skills.evolution.methodology import MethodologyOutputError, _ask, _text
+from openai import APIError
+
+from team_skills.evolution.experience.evidence import excerpt, production_receipts, turn_evidence
+from team_skills.evolution.experience.notes import REQUEST_FRAMING, experience_filename
+from team_skills.evolution.methodology import MethodologyOutputError, _ask, _text, user_turns
 from team_skills.evolution.repository import digest
-from team_skills.library.experience_index import has_scene_index, sync_experience_index
-from team_skills.library.publication_policy import (
-    EXPERIENCE_PREFIX,
-    canonical_experience_path,
-    experience_path,
-    experience_review_errors,
-    has_experience_entry,
-    safe_experience_markdown,
-)
+from team_skills.library.publication_policy import experience_path, safe_experience_markdown
 from teamEvolver.observability.langfuse import private_trace_content
-from teamEvolver.prompts.experience.distillation import AUTO_DISTILL
+from teamEvolver.prompts.experience.distillation import ASSESS_USER_APPROVAL, AUTO_DISTILL, MANUAL_DISTILL
 
-_FILENAME_INVALID = re.compile(r'[\\/:*?"<>|\x00-\x1f\uFF1A\uFF0F\uFF3C\uFF1F\uFF0A\uFF02\uFF1E\uFF1C\uFF5C]')
-_MAX_FILENAME_CHARS = 60
-_LEGACY_FILENAME = re.compile(r"(?:note-)?[0-9a-f]{12,64}\.md", re.IGNORECASE)
-_EXPERIENCE_LINK = re.compile(rb"(?i)references/experience/")
-REQUEST_FRAMING = re.compile(
-    r"用户[^。；！？\n]{0,18}?(?:提出|需求|要求|想要|希望|指定|请求|提到|补充|反馈|明示|强调|指明|"
-    r"指出|报错|报文字|报乱码|给出|提出异议|否定|纠正|点名|催办|未说明|没有说明)"
-    r"|用户(?:若|如|已|曾|先|随后|只)?(?:说|报)"
-    r"|(?:用户|客户)(?:的)?(?:原话|诉求|指示)"
-    r"|(?:本次|这次|该次|这个|该|真实)(?:互动|会话|案例)(?:中|里|里头)"
-    r"|\b(?:when|if|after)\s+(?:the\s+)?(?:user|client)\s+(?:explicitly\s+)?"
-    r"(?:asks?|requests?|requires?|mentions?|specifies?|reports?)\b",
-    re.IGNORECASE,
+logger = logging.getLogger(__name__)
+ADMISSION_VERSION = "three-user-turns-or-model-approval-v3"
+MIN_USER_TURNS = 3
+_APPROVAL_BATCH_SIZE = 8
+_REMINDER = re.compile(r"<system-reminder\b[^>]*>.*?</system-reminder>", re.I | re.S)
+_CONTINUATION = re.compile(
+    r"(?:(?:请)?继续(?:吧|执行|完成|上一个任务|之前的任务)?|接着做|"
+    r"(?:please )?continue(?: (?:the task|from where you left off))?|"
+    r"resume(?: (?:the task|from where you left off))?)[\s.!。！]*", re.I,
 )
+_AUTO_TEMPLATE = re.compile(
+    r"^(?:请继续执行该会话原来的用户需求|继续当前用户原先授权的任务|从当前会话的中断处继续原任务)"
+)
+_SYNTHETIC = {"system", "developer", "assistant", "tool", "scheduler", "automation",
+              "auto_continue", "automatic_continuation"}
 
 
-def normalize_experience_directory(files):
-    """Move legacy notes and resolve links without overwriting files."""
-    return normalize_experience_paths(files)[0]
+def experience_user_inputs(session):
+    if "_experience_user_inputs" in session and not session.get("turns"):
+        return [row for row in session["_experience_user_inputs"] if not _AUTO_TEMPLATE.match(row["text"])]
+    raw = {i: turn for i, turn in enumerate(session.get("turns") or [], 1) if isinstance(turn, dict)}
+    result = []
+    for row in user_turns(session):
+        number = row["turn"]
+        original = raw.get(number, {})
+        origin = str(original.get("prompt_role") or original.get("prompt_origin") or "").strip().lower()
+        if origin in _SYNTHETIC or original.get("is_auto_continuation") is True:
+            continue
+        text = _REMINDER.sub("", row["text"]).strip()
+        if text and not _CONTINUATION.fullmatch(text) and not _AUTO_TEMPLATE.match(text):
+            result.append({"turn": number, "text": excerpt(text, 1000),
+                           "preceding_response": excerpt(raw.get(number - 1, {}).get("response_text"), 380)})
+    return result
 
 
-def normalize_experience_paths(files):
-    bundle, renamed, pending = {}, {}, {}
-    case_changed = any(canonical_experience_path(path) != path for path in files)
-    for path, data in sorted(files.items()):
-        target = canonical_experience_path(path)
-        dest = pending if legacy_experience_path(path) else bundle
-        if target in dest and dest[target] != data:
-            raise ValueError(f"Conflicting experience paths: {target}")
-        dest[target] = data
-        if path != target:
-            renamed[path] = target
-    occupied = set(bundle)
-    names = {}
-    for path, data in pending.items():
-        title = experience_title(data.decode("utf-8", errors="replace"))
-        if not title:
-            raise ValueError(f"Experience needs a Markdown title: {path}")
-        directory = path.rsplit("/", 1)[0] + "/"
-        same = next((p for p, body in bundle.items()
-                     if p.rsplit("/", 1)[0] + "/" == directory and body == data), None)
-        dest = same or experience_filename("-".join(title.split()), occupied, directory=directory)
-        previous = path.rsplit("/", 1)[-1]
-        replacement = dest.rsplit("/", 1)[-1]
-        if previous in names and names[previous] != replacement:
-            raise ValueError(f"Ambiguous experience link: {previous}")
-        names[previous] = replacement
-        renamed.update({p: dest for p, target in renamed.items() if target == path})
-        renamed[path] = dest
-        bundle[dest] = data
-    links = re.compile(rb"(?<![A-Za-z0-9_-])(?:"
-                       + b"|".join(re.escape(p.encode()) for p in names)
-                       + rb")(?![A-Za-z0-9_.-])") if names else None
-    for path, data in bundle.items():
-        if path.lower().endswith(".md"):
-            if case_changed or path == "SKILL.md":
-                data = _EXPERIENCE_LINK.sub(EXPERIENCE_PREFIX.encode(), data)
-            if links:
-                data = links.sub(lambda m: names[m[0].decode()].encode(), data)
-            bundle[path] = data
-    return bundle, renamed
+async def admitted_sessions(llm, sessions):
+    """Admit by turn count or model-identified user approval."""
+    sessions = {session["session_id"]: session for session in sessions}
+    admitted, pending = set(), []
+    for sid, session in sessions.items():
+        turns = experience_user_inputs(session)
+        if len(turns) >= MIN_USER_TURNS:
+            admitted.add(sid)
+        elif any(turn["turn"] > 1 or turn["preceding_response"] for turn in turns):
+            pending.append({"session_id": sid, "turns": turns})
 
-
-def legacy_experience_path(path):
-    return experience_path(path) and bool(_LEGACY_FILENAME.fullmatch(path.rsplit("/", 1)[-1]))
-
-
-def experience_title(markdown):
-    match = re.match(r"^#[ \t]+(\S[^\r\n]*)", markdown.strip())
-    return match[1].strip() if match else ""
-
-
-def experience_filename(title, used, *, directory=EXPERIENCE_PREFIX):
-    """A readable note name, unique inside the bundle and safe as a path segment."""
-    base = " ".join(str(title or "").split())
-    base = _FILENAME_INVALID.sub("", base).strip(" .")
-    base = base[:_MAX_FILENAME_CHARS].rstrip(" .") or "experience"
-    name, number = f"{base}.md", 2
-    occupied = {canonical_experience_path(path) for path in used}
-    while f"{directory}{name}" in occupied:
-        name, number = f"{base}-{number}.md", number + 1
-    used.add(f"{directory}{name}")
-    return f"{directory}{name}"
+    for start in range(0, len(pending), _APPROVAL_BATCH_SIZE):
+        batch = pending[start:start + _APPROVAL_BATCH_SIZE]
+        eligible = {
+            (row["session_id"], turn["turn"]): turn["text"]
+            for row in batch for turn in row["turns"]
+            if turn["turn"] > 1 or turn["preceding_response"]
+        }
+        try:
+            approvals = await _ask(llm, ASSESS_USER_APPROVAL, {"sessions": batch}, "approvals", timeout_seconds=20)
+        except (APIError, MethodologyOutputError, RuntimeError, TimeoutError) as exc:
+            logger.warning("Could not assess user approval for %d short sessions: %s", len(batch), type(exc).__name__)
+            continue
+        for row in approvals:
+            sid, turn, quote = row.get("session_id"), row.get("turn"), row.get("quote")
+            if (isinstance(sid, str) and type(turn) is int and isinstance(quote, str)
+                    and quote.strip() and quote.strip() in eligible.get((sid, turn), "")):
+                admitted.add(sid)
+    return {sid: session for sid, session in sessions.items() if sid in admitted}
 
 
 def _business_order(session):
@@ -166,6 +142,41 @@ async def distill(llm, *, name, sessions, published, current_ma_prompt=None, che
                                  quotes=[row[k] for row in evidence for k in ("user", "assistant") if k in row],
                                  checkpoint=checkpoint, track_recurrence=True, opening_requests=openings,
                                  current_ma_prompt=current_ma_prompt)
+
+
+async def distill_selected(llm, *, name, sessions, published, checkpoint=None, current_ma_prompt=None):
+    sessions = list((await admitted_sessions(llm, sessions)).values())
+    # Keep the opening request and recent turns from each selected Session.
+    indexed = {
+        s["session_id"]: [
+            (i, turn) for i, turn in enumerate(s.get("turns") or [], 1)
+            if isinstance(turn, dict) and any(turn.get(k) for k in ("prompt_text", "response_text", "tool_results"))
+        ] for s in sessions
+    }
+    turns, signals = [], {}
+
+    def add_turn(case, sid, item):
+        number, turn = item
+        ident = f"t{len(turns) + 1}"
+        signals[ident] = {"session_id": sid, "turn": number}
+        turns.append({"id": ident, "case": case, "turn": number, **turn_evidence(turn)})
+
+    for case, (sid, queue) in enumerate(indexed.items(), 1):
+        if queue:
+            add_turn(case, sid, queue.pop(0))
+    while any(indexed.values()):
+        for case, (sid, queue) in enumerate(indexed.items(), 1):
+            if queue:
+                add_turn(case, sid, queue.pop())
+    if not turns:
+        return []
+    turns.sort(key=lambda t: (t["case"], t["turn"]))
+    return await distill_batches(llm, name=name, published=published,
+                                 sources={s["session_id"]: s for s in sessions},
+                                 evidence_key="turns", prompt=MANUAL_DISTILL, signals=signals, evidence=turns,
+                                 quotes=[t[key] for t in turns for key in ("user", "assistant")],
+                                 checkpoint=checkpoint, track_recurrence=True,
+                                 opening_requests=opening_user_requests(sessions), current_ma_prompt=current_ma_prompt)
 
 
 async def distill_batches(llm, *, name, published, sources, evidence_key, prompt, signals, evidence, quotes,
@@ -288,39 +299,3 @@ def render_notes(published, sources, signals, proposed, quotes, *, track_recurre
         by_body[body] = {"path": path, "markdown": markdown, "sources": refs, "signal_ids": keys}
         result.append(by_body[body])
     return result
-
-
-def review_bundle(published, notes, *, max_file_bytes, add_entry=False):
-    """Return a reviewable bundle, optionally adding the first reference entry."""
-    try:
-        bundle = normalize_experience_directory(published)
-    except ValueError as exc:
-        return None, str(exc)
-    if not notes and bundle == published:
-        return None, "no_new_experience"
-    needs_entry = not has_experience_entry(published)
-    if needs_entry and not add_entry:
-        return None, "missing_optional_entry"
-    occupied = set(bundle) | {canonical_experience_path(note["path"])
-                              for note in notes if not legacy_experience_path(note["path"])}
-    for note in notes:
-        path, body = note["path"], note["markdown"].encode()
-        if not experience_path(path) or len(body) > max_file_bytes:
-            return None, "invalid_experience"
-        path = canonical_experience_path(path)
-        if legacy_experience_path(path):
-            title = experience_title(note["markdown"])
-            if not title:
-                return None, "Experience needs a Markdown title to replace its legacy filename"
-            path = experience_filename(title, occupied)
-        if path not in bundle and body not in bundle.values():
-            bundle[path] = body
-    if bundle == published:
-        return None, "already_covered"
-    if notes or needs_entry or has_scene_index(bundle["SKILL.md"]):
-        bundle = sync_experience_index(bundle, published)
-        if len(bundle["SKILL.md"]) > max_file_bytes:
-            return None, "invalid_experience"
-    if experience_review_errors(published, bundle):
-        return None, "invalid_experience"
-    return bundle, "ready_for_review"

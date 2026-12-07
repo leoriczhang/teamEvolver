@@ -17,7 +17,7 @@
 .te-daily-kicker { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; font: 700 12px/1.5 ui-monospace, monospace; letter-spacing: .12em; }
 .te-daily-cover h1 { font: 700 clamp(36px, 7vw, 66px)/1.12 "Songti SC", "Noto Serif CJK SC", Georgia, serif; margin: .42em 0 .22em; }
 .te-daily-cover .te-daily-lead { font-size: clamp(14px, 2.2vw, 18px); margin: 1rem 0; max-width: 620px; }
-.te-daily-cover nav, .te-daily-publications { display: flex; flex-wrap: wrap; gap: 7px 18px; }
+.te-daily-cover nav { display: flex; flex-wrap: wrap; gap: 7px 18px; }
 .te-daily-cover a { color: inherit; }
 .te-daily > section { background: var(--paper); border: 1px solid var(--edge); border-radius: 16px; margin-top: 18px; padding: clamp(14px,3vw,32px); }
 .te-daily h2 { font-size: 21px; margin-bottom: 12px; }
@@ -34,6 +34,15 @@
 .te-daily p + p { margin-top: 5px; }
 .te-daily .te-daily-action { white-space: pre-wrap; margin-top: 5px; }
 .te-daily .te-daily-empty { padding: 12px; border-radius: 8px; background: var(--wash); }
+.te-daily :is(.te-daily-brief-list, .te-daily-experiences) { list-style: none; padding: 0; }
+.te-daily-brief-list li { display: flex; align-items: baseline; gap: 9px; padding: 7px 0; }
+.te-daily-brief-list li + li { border-top: 1px solid var(--edge); }
+.te-daily-brief-list .te-daily-tag { flex: none; }
+.te-daily-tag[data-action="added"] { color: var(--signal); }
+.te-daily-tag[data-action="deleted"] { color: #9a4e39; }
+.te-daily-experiences p { margin-top: 4px; }
+.te-daily .te-daily-evidence { margin-top: 12px; }
+.te-daily [id^="daily-event-"]:target { outline: 2px solid var(--signal); outline-offset: 3px; }
 .te-daily details { margin-top: 7px; }
 .te-daily summary { cursor: pointer; font-weight: 600; color: var(--signal); }
 .te-daily-file { border-left: 2px solid var(--edge); padding: 5px 0 0 9px; margin-top: 6px; }

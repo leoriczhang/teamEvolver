@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -9,9 +10,10 @@ from unittest.mock import AsyncMock
 import pytest
 
 from team_skills.config import SkillsModuleConfig
-from team_skills.evolution import automatic_experience, candidate_pipeline, cycle, experience_staging, rebase
-from team_skills.evolution.prompt_studio import pipeline_graph
+from team_skills.evolution import candidate_pipeline, cycle, rebase
+from team_skills.evolution.experience import staging, workflow
 from team_skills.evolution.stages import execute
+from team_skills.prompt_studio.catalog import pipeline_graph
 
 
 @pytest.fixture
@@ -58,13 +60,13 @@ def branch(monkeypatch):
     monkeypatch.setattr(cycle, "SkillLibraryRepository", lambda tx: library)
     monkeypatch.setattr(cycle, "CandidateRepository", lambda tx: candidates)
     monkeypatch.setattr(candidate_pipeline, "CandidateRepository", lambda tx: candidates)
-    monkeypatch.setattr(experience_staging, "CandidateRepository", lambda tx: candidates)
+    monkeypatch.setattr(staging, "CandidateRepository", lambda tx: candidates)
     monkeypatch.setattr(rebase, "CandidateRepository", lambda tx: candidates)
-    monkeypatch.setattr(automatic_experience, "CandidateRepository", lambda tx: candidates)
-    monkeypatch.setattr(automatic_experience, "EvolutionRepository", lambda tx: repo)
-    monkeypatch.setattr(automatic_experience, "SkillLibraryRepository", lambda tx: library)
-    monkeypatch.setattr(automatic_experience, "groups", lambda sessions: cycle.groups(sessions))
-    monkeypatch.setattr(automatic_experience, "load_sessions", AsyncMock(return_value=sessions))
+    monkeypatch.setattr(workflow, "CandidateRepository", lambda tx: candidates)
+    monkeypatch.setattr(workflow, "EvolutionRepository", lambda tx: repo)
+    monkeypatch.setattr(workflow, "SkillLibraryRepository", lambda tx: library)
+    monkeypatch.setattr(workflow, "groups", lambda sessions: cycle.groups(sessions))
+    monkeypatch.setattr(workflow, "load_sessions", AsyncMock(return_value=sessions))
     monkeypatch.setattr(cycle, "_inputs", AsyncMock(return_value=sessions))
     monkeypatch.setattr(cycle, "load_sessions", AsyncMock(return_value=sessions))
     monkeypatch.setattr(cycle, "groups", lambda value: {cycle.NO_SKILL_KEY: value})
@@ -78,9 +80,12 @@ def branch(monkeypatch):
 
     async def run_experience():
         services.extras.setdefault("session_payloads", None)
-        return await automatic_experience.run_automatic_experience(
+        monkeypatch.setattr(workflow, "load_command", AsyncMock(return_value={
+            "result": None,
+            "payload": {"operation": "automatic", "sources": sessions, "config_revision": 1, "config": {}},
+        }))
+        return await workflow.run_experience(
             SimpleNamespace(tenant_id="default", task_id="experience:auto:test"), services,
-            {"payload": {"sources": sessions, "config_revision": 1, "config": {}}},
         )
 
     async def run(planner, synthesizer, *, parallel_groups=4, config_overrides=None, payload=None):
@@ -101,6 +106,46 @@ def proposal():
         "skill": {"name": "new-skill", "description": "Use for shared tasks", "content": "Reusable steps"},
         "evidence_classification": {"team_skill": [{"claim": "candidate-only claim"}]},
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("allow_delete", [True, False])
+async def test_agent_and_worker_use_same_bundle_edit_policy(branch, monkeypatch, allow_delete):
+    name = "existing"
+    keep = "references/guide.md"
+    retired = "references/retired.md"
+    monkeypatch.setattr(cycle, "groups", lambda sessions: {name: sessions})
+    branch.library.get_skill.return_value = {"version": 1}
+    branch.library.read_version_bundle = AsyncMock(return_value={
+        "SKILL.md": b"---\nname: existing\ndescription: Shared tasks\n---\nPublished procedure\n",
+        keep: b"# Previous guide\n",
+        retired: b"# Retired note\n",
+    })
+    decision = {
+        "action": "improve_skill",
+        "rationale": "Document the verified procedure",
+        "skill": {"file_changes": [
+            {"path": keep, "operation": "upsert", "reason": "Add verification", "content": "# Verified procedure\n"},
+            {"path": retired, "operation": "delete", "reason": "Obsolete instruction"},
+        ]},
+        "evidence_classification": {"team_skill": [{"claim": "Record the verification step"}]},
+    }
+    chat = AsyncMock(side_effect=[
+        json.dumps({"type": "final", "decision": decision}),
+        '{"type":"final","decision":{"action":"skip","rationale":"Deletion is unavailable"}}',
+    ])
+    await branch.run(cycle.LLMSkillPlanner(SimpleNamespace(chat=chat)), AsyncMock(return_value=[]),
+                     config_overrides={"bundle_allow_delete": allow_delete})
+
+    if allow_delete:
+        chat.assert_awaited_once()
+        written = branch.candidates.create.call_args.kwargs["bundle"]
+        assert written[keep] == b"# Verified procedure\n"
+        assert retired not in written
+    else:
+        assert chat.await_count == 2
+        assert "Bundle file deletion is disabled" in chat.call_args.args[0][-1]["content"]
+        branch.candidates.create.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -417,6 +462,8 @@ async def test_topic_merge_keeps_sources_and_defers_invalid_results(branch, monk
         old_path: b"# Subtitle timing\nCheck sentence boundaries against subtitles.\n",
     }
     branch.library.read_version_bundle = AsyncMock(return_value=published)
+    retry = AsyncMock()
+    monkeypatch.setattr(staging, "enqueue_command", retry)
     old, new = {"session_id": "s1", "turn": 1}, {"session_id": "s2", "turn": 2}
     branch.candidates.published_for_head.return_value = {"detail": {"experience_batch": {
         "sources": [{"path": old_path, "sources": [old]}], "incorporated": {"earlier": old_path},
@@ -453,10 +500,12 @@ async def test_topic_merge_keeps_sources_and_defers_invalid_results(branch, monk
     if model_valid == "timeout":
         assert {p for p in bundle if p.startswith("references/")} == {old_path, new_path}
         assert new_path in batch["incorporated"].values()
-        assert new_path in batch["topic_paths"]
+        assert new_path not in batch.get("topic_paths", [])
         assert batch["sources"] == [
             {"path": old_path, "sources": [old]}, {"path": new_path, "sources": [new]},
         ]
+        assert retry.await_args.kwargs["payload"]["candidate_id"] == "candidate"
+        assert retry.await_args.kwargs["payload"]["merge_topics"] is True
         return
     assert {p for p in bundle if p.startswith("references/")} == {topic}
     assert b"Applicable scenarios" in bundle[topic] and b"Narration%20and%20subtitles.md" in bundle["SKILL.md"]
@@ -550,7 +599,7 @@ async def test_topics_only_revises_the_open_candidate_without_new_notes(branch):
                     "## Align timing to frames\n\nCheck offsets and frame boundaries.\n",
     }])}
     config = SkillsModuleConfig(1, {})
-    _, status, bundle, _, _ = await experience_staging.stage_distilled_experience(
+    _, status, bundle, _, _ = await staging.stage_distilled_experience(
         SimpleNamespace(tenant_id="default", task_id="maintenance"), branch.services,
         library=branch.library, head=head, published=published, notes=[], config=config,
         limits=config.bundle_limits, actor="tester", topics_only=True,
@@ -560,6 +609,32 @@ async def test_topics_only_revises_the_open_candidate_without_new_notes(branch):
     assert not set(paths) & bundle.keys()
     assert branch.candidates.rebase.await_args.kwargs["item"]["revision"] == 5
     branch.candidates.create.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_topic_retry_does_not_merge_into_a_replacement_candidate(branch):
+    head = {"name": "existing", "version": 3}
+    published = {"SKILL.md": b"# A skill with no extra notes"}
+    config = SkillsModuleConfig(1, {})
+    branch.library.get_skill.return_value = {"version": 3}
+    branch.library.read_version_bundle = AsyncMock(return_value=published)
+    branch.candidates.live_for_skill.return_value = {
+        "candidate_id": "new", "revision": 1, "base_version": 3, "status": "open",
+        "detail": {}, "decision": {}, "validate_task_id": "",
+    }
+    branch.candidates.read_bundle = AsyncMock(return_value=published)
+    branch.candidates.rebase = AsyncMock()
+    composer = AsyncMock()
+    branch.services.extras = {"skill_experience_topic_merger": composer}
+
+    _, status, _, _, _ = await staging.stage_distilled_experience(
+        SimpleNamespace(tenant_id="default", task_id="retry"), branch.services,
+        library=branch.library, head=head, published=published, notes=[], config=config,
+        limits=config.bundle_limits, actor="tester", topics_only=True, candidate_id="old",
+    )
+    assert status == "candidate_replaced"
+    composer.assert_not_awaited()
+    branch.candidates.rebase.assert_not_awaited()
 
 
 @pytest.mark.asyncio

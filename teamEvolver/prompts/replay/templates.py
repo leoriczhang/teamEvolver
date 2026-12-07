@@ -239,6 +239,11 @@ mode=self_contained 仅当 query 明确声明原附件不可用或禁止使用�
 不确定时使用 source_materials。返回 JSON {mode, evidence_quote, reason}。
 self_contained 的 evidence_quote 必须逐字引用 query 中明确排除附件的句子。"""
 
+RECURRENCE_REPLAY_GUIDANCE = (
+    "Use the cited outcomes to test the shared behavior on new inputs and include a nearby "
+    "out-of-scope task where the rule should not trigger. Do not copy the reference text as requirements."
+)
+
 CASE_SYNTHESIS_RETRY_RULE = (
     'Regenerate the complete set of exactly {case_count} independent cross-Session Cases using the '
     'same evidence. Each needs 6..8 grounded checks and at least two actual source Session IDs. Inline '

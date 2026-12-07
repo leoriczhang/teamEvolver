@@ -1,4 +1,4 @@
-"""Current Prompt catalog, rendered from the pinned PG configuration in prompt_context."""
+"""Stage catalog and prompt resolution shared by the console and Worker."""
 
 from __future__ import annotations
 
@@ -37,7 +37,7 @@ PIPELINE_STAGES: dict[str, Any] = {
             "label": "Trace 级全量分析",
             "kind": "llm",
             "prompt_id": "analyze_trace_badcase",
-            "description": "对每个会话的全部 Trace 输出分析结果，并按结果触发上报钩子。",
+            "description": "逐条分析会话中的 Trace，将结果随 Session 保存。",
         },
         {
             "id": "group",
@@ -290,12 +290,12 @@ def _default_prompt(stage_id: str) -> str:
 # Overrides persistence                                               #
 # ------------------------------------------------------------------ #
 def _load_overrides(config=None):
-    from .prompt_context import settings
+    from .context import settings
     return dict((settings() or {}).get("prompt_overrides", {}))
 
 
 def _load_stage_settings(config=None):
-    from .prompt_context import settings
+    from .context import settings
     return dict((settings() or {}).get("stage_settings", {}))
 
 
@@ -498,18 +498,6 @@ def build_stage_messages(stage_id: str, session: dict[str, Any], *, system_promp
         if not session.get("_trajectory"):
             session["_trajectory"] = build_session_trajectory(session)
         payload = build_analysis_payload(session)
-        return [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
-        ]
-
-    if stage_id == "analyze_trace_badcase":
-        from team_skills.evolution.stages.summarize import _extract_session_metadata
-        from team_skills.evolution.stages.trace_analyze import build_trace_payload
-
-        # Same per-trace payload the live localization call sends.
-        _extract_session_metadata(session)
-        payload = build_trace_payload(session)
         return [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},

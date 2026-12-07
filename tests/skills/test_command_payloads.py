@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from team_skills.evolution.candidate_pipeline import load_command
+from team_skills.commands import load_command
 from team_skills.evolution.repository import EvolutionRepository, digest
 from teamEvolver.storage.postgres import PostgresObjectStore
 from tests.support.postgres import _run

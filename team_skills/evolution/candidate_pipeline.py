@@ -10,6 +10,7 @@ from team_replay.datasets.candidate_selection import freeze_candidate_cases
 from team_replay.repository import ReplayRepository
 from team_skills.candidates.repository import BASELINE_FUSION_ACTOR, CandidateRepository, CandidateStateError
 from team_skills.candidates.static_checks import validate_candidate_bundle
+from team_skills.commands import enqueue_command, load_command
 from team_skills.config import SkillsModuleConfig
 from team_skills.evolution.assessment import METHODS, REPLAY_METHODS, assess, assessment_gate
 from team_skills.evolution.history import skill_payload
@@ -28,21 +29,6 @@ from team_skills.library.repository import SkillLibraryError, SkillLibraryReposi
 from team_skills.library.store import snapshot
 from teamEvolver.config_runtime import ConfigRepository
 from teamEvolver.runtime import HandlerResult
-
-
-async def enqueue_command(conn, services, *, tenant_id, command_id, kind, request, payload, worker_kind=None):
-    repo = EvolutionRepository(services.tx)
-    command, created = await repo.accept(
-        conn, tenant_id=tenant_id, command_id=command_id, kind=kind, request=request, payload=payload,
-    )
-    if created:
-        await services.tasks.enqueue(
-            conn, tenant_id=tenant_id, task_id=command_id, kind=worker_kind or kind, subject_type="skill_command",
-            subject_id=command_id, schema_version="1", dedupe_key=command_id,
-            payload_ref=command_id, payload_hash=command["payload_hash"],
-            config_revision=int(command["payload"]["config_revision"]),
-        )
-    return command, created
 
 
 async def validation_evidence(conn, tx, item):
@@ -239,16 +225,6 @@ async def enqueue_validation(conn, services, tenant_id, command_id, request, pay
     return command
 
 
-async def load_command(task, services, *, command_kind=None) -> dict:
-    async with services.tx.tenant_tx(task.tenant_id) as conn:
-        command = await EvolutionRepository(services.tx).command(conn, task.payload_ref)
-    if not command or command["kind"] != (command_kind or task.kind):
-        raise ValueError("skill command not found or wrong kind")
-    if digest(command["payload"]) != task.payload_hash or command["payload_hash"] != task.payload_hash:
-        raise ValueError("skill command payload hash mismatch")
-    return command
-
-
 async def refresh_validation_head(services, name):
     cloud = snapshot(services.tx)
     if cloud and cloud.managed(name):
@@ -407,9 +383,13 @@ async def run_validation(task, services) -> HandlerResult:
                                               key="historical_cases", session_ids=[], result=converted)
             job["replay_cases"] = [converted["cases"].get(case["case_id"], case) for case in job["replay_cases"]]
             job["ma_errors"].update(converted["errors"])
-    from team_replay.preparation import prepare_cases
+    from team_replay.preparation import prepare_cases, skill_baseline_policy
+    name = p["skill_name"]
+    policy = skill_baseline_policy(job["current_skill"], job["candidate_skill"],
+                                   versions={name: p["base_version"]},
+                                   identities={name: p["detail"].get("baseline_identity") or {}})
     prepared = await prepare_cases(task, services, job.get("replay_cases") or [], p["skill_name"],
-                                   records=job["ma_records"])
+                                   records=job["ma_records"], skill_policy=policy)
     if prepared is not None:
         job.update(replay_cases=prepared["cases"], ma_records=prepared["ma_records"],
                    ma_errors={**job["ma_errors"], **prepared["ma_errors"]}, input_recoveries=prepared["recoveries"])
@@ -495,6 +475,25 @@ async def run_validation(task, services) -> HandlerResult:
         verdict = "reject"
     elif not runtime_ok and verdict == "accept":
         verdict = "inconclusive"
+    live_check = services.extras.get("ma_check_live_replay_skills")
+    if live_check and verdict == "accept" and job["ma_records"]:
+        from teamEvolver.managed_agents import MAError
+
+        records = [record for cid, record in job["ma_records"].items() if cid not in job["ma_errors"]]
+        targets = {record["connection_id"]: {"versions": record.get("live_skill_versions"),
+                                             "bindings": record.get("live_skill_binding_hash")}
+                   for record in records}
+        try:
+            current = bool(targets) and all(pin["versions"] is not None and pin["bindings"]
+                                            for pin in targets.values()) and await live_check(
+                task.tenant_id, targets,
+            )
+        except (MAError, ValueError):
+            current = False
+        if not current:
+            verdict = "inconclusive"
+            evaluation.update(reason="Online MA Skill versions changed or could not be verified; run replay again",
+                              accepted=False)
     evaluation = {
         "status": "evaluated", "candidate_revision": p["revision"],
         "recommended_publish": verdict == "accept",
@@ -582,6 +581,7 @@ async def evaluate_fixed_job(job, task, services):
     from team_replay.contracts import ReplayContractError
     from team_replay.gateway import HostReplayGateway
     from team_replay.integration import host_for
+    from team_replay.slots import acquire_replay_slot
 
     from .validation import TrueReplayValidator
 
@@ -607,14 +607,7 @@ async def evaluate_fixed_job(job, task, services):
         while slot is None:
             async with services.tx.tenant_tx(task.tenant_id) as conn:
                 await services.tasks.require_current(conn, task)
-                for index in range(int(job["replay_config"]["config"].get("concurrency", 2))):
-                    key = f"replay:slot:{index}"
-                    fence = await services.leases.acquire(
-                        conn, tenant_id=task.tenant_id, resource_key=key, owner_id=owner, lease_seconds=60,
-                    )
-                    if fence is not None:
-                        slot = (key, fence)
-                        break
+                slot = await acquire_replay_slot(conn, services, tenant_id=task.tenant_id, owner_id=owner)
             if slot is None:
                 # Capacity waiting must not exhaust the transient-error retry cap.
                 await asyncio.sleep(5)

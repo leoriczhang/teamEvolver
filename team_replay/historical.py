@@ -36,8 +36,15 @@ def waiting_result(case, state):
 
 
 def baseline_result(case):
-    source = case["provenance"]["session_snapshot"]
-    turns = [t for t in source.get("turns") or [] if isinstance(t, dict)]
+    provenance = case["provenance"]
+    source = provenance["session_snapshot"]
+    usage = provenance.get("baseline_metrics")
+    turns = source.get("turns") or []
+    final_turn = provenance.get("final_reply_turn")
+    if usage is not None and type(final_turn) is int and 1 <= final_turn <= len(turns):
+        turns = turns[:final_turn]
+    scope_is_full = len(turns) == len(source.get("turns") or [])
+    turns = [t for t in turns if isinstance(t, dict)]
     interactions = []
     for turn in turns:
         if turn.get("is_auto_continuation"):
@@ -46,15 +53,21 @@ def baseline_result(case):
         elif turn.get("prompt_text") and turn.get("prompt_role") not in {"system", "tool"}:
             interactions.append({"prompt": turn["prompt_text"], "response": turn.get("response_text") or ""})
     timestamps = [t["timestamp"] for t in turns if t.get("timestamp")]
-    native_id = case["provenance"]["native_session_id"]
+    native_id = provenance["native_session_id"]
+    recorded = source.get("metrics") or {}
+    if usage is not None:
+        recorded = {**recorded, **usage["values"]} if scope_is_full else usage["values"]
+        recorded = {key: value for key, value in recorded.items() if key not in usage["missing"]}
     return {
         "branch": "baseline", "source": "original_session", "session_id": native_id,
         "status": "historical", "ok": bool(interactions), "completed": False,
         "interactions": interactions, "interaction_turns": len(interactions),
-        "messages": source.get("messages") or [m for turn in turns for m in turn.get("messages") or []],
+        "messages": (source.get("messages") if scope_is_full else None)
+        or [m for turn in turns for m in turn.get("messages") or []],
         "artifacts": source.get("artifacts") or [],
         "first_user_at": timestamps[0] if timestamps else "",
-        **{k: v for k, v in (source.get("metrics") or {}).items() if k in RUNTIME_METRICS},
+        **{k: v for k, v in recorded.items() if k in RUNTIME_METRICS},
+        **({"metrics_missing": usage["missing"]} if usage and usage["missing"] else {}),
     }
 
 

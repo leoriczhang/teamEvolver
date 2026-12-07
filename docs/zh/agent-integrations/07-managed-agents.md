@@ -20,7 +20,7 @@ Session 标签传 `{"key":"te-user","value":"<user_id>"}`，归属优先于渠�
 
 Session 列表显示“实际使用 N / 可用 M”。可用数量来自运行快照中配置的技能目录；实际使用来自主、子 Agent 的明确调用证据。配置的 15 个 Skill 不意味着每个 Session 都实际使用了 15 个。
 
-MA 的模型、Agent、工具或 Environment 配置变化不阻止 Skill Evolution，也不因执行指纹不同归档历史 Evidence / Case。每次进化和候选保存来源 Session 的实际 Agent 版本、模型及接口地址、Skill 引用版本、Environment 身份与配置哈希；候选详情同时展示业务时间和入库时间。连接暂停或来源快照缺失仍限制自动使用。同一原生 Skill 的版本变化保留候选与 Evidence；待审候选可将改动融合到最新版本再验证。Skill 身份变化、删除和主动重置仍可归档旧候选。True Replay 保持来源执行快照固定，只切换目标 Skill；当前连接提供 MA API 访问凭证。
+MA 的模型、Agent、工具或 Environment 配置变化不阻止 Skill Evolution，也不因执行指纹不同归档历史 Evidence / Case。每次进化和候选保存来源 Session 的实际 Agent 版本、模型及接口地址、Skill 引用版本、Environment 身份与配置哈希；候选详情同时展示业务时间和入库时间。连接暂停或来源快照缺失仍限制自动使用。同一原生 Skill 的版本变化保留候选与 Evidence；待审候选可将改动融合到最新版本再验证。Skill 身份变化、删除和主动重置仍可归档旧候选。原 Session 的执行快照只作为历史证据；Skill 回放单独固定实际执行的 Skill 版本。
 
 Worker 为 MA 发现、采集与同步保留独立执行槽，避免长时间分析或回放占满接入能力；各槽按租户轮转，健康状态合并判断。同一连接仍通过数据库租约串行执行，等锁使用延后调度，不消耗执行重试次数。单个 Session 回读返回 404 时保留已有范围、记录 `unavailable` 并继续其余采集；认证失败和服务错误仍按连接错误处理。
 
@@ -40,6 +40,8 @@ Skills 管理通过 MA Secret Ref 调用云端接口；连接器身份不作为�
 Candidate，明确阶段或完整交付范围；完整 A/B 保留双分支和效率比较。详见 [候选 API](../api/10-validation.md)。
 
 新连接默认开启「启用隔离 MA True Replay」，已有连接保留显式开关。由真实 MA 会话生成的数据集，以该会话的归档作为对照；从用户初始请求、后续有效修改与有证据的产出提取 Checklist，并保留每项的来源引用。只为候选创建一个隔离 Session，首轮发送原请求及附件。原 Session 不接收新消息。
+
+Skill 回放准备时读取当前 MA 成员的 Skill 绑定，固定每个已挂载自定义 Skill 的线上最新版本。只有本轮目标 Skill 会用候选包替换；其他 Skill 在两支受控回放中使用同一固定版本。原 Session 的模型、系统指令、工具和 Environment 作为执行控制项保留。版本或包内容与候选基线不一致时，先融合改动再重跑；无法核对线上版本或当前成员结构与来源不匹配时，回放会阻塞。运行中版本或绑定变化时，这份结果不能直接通过候选发布验证。
 
 从历史会话合成数据集和在 Skill 进化中自动选用历史用例时，只接纳至少有三轮实际交付的真实任务。每轮都需要可核对的用户请求和已交出结果；重复展示、只报告进度、工具验收和自动续跑不单独计数。合成用例记录通过准入的轮次和交付原话。
 
@@ -61,7 +63,7 @@ Agent 仅声明自定义工具不阻止回放，原始工具定义在两分支�
 
 Baseline 与 Candidate 使用同一固定版本入口 Agent、相同 Environment 配置与 Runtime、相同任务材料，创建两份独立 Session/沙箱。入口 Agent 通过 `agent_with_overrides` 固定来源 Session 的 system、model、tools、context_management 等执行字段，两分支之间只切换目标 Skill；同一 Agent 版本上的来源模型覆写也会保留。多 Agent 仅克隆受目标 Skill 影响的子成员及祖先，其余成员保留原固定引用。同分支多轮使用同一 Session，保留创意确认；工具确认要求人工介入时明确失败。创建后回读实际 Session，核验入口执行字段及 Environment 配置，记录 Agent、Environment、覆写字段及配置/运行时哈希，在回放明细查看。真实 usage、工具事件、输入材料和产物保存到 PostgreSQL，媒体通过 ffprobe/ffmpeg 检查并给独立 judge 提供采样图。没有指标或关键产物时返回 unavailable / inconclusive。
 
-替换目标 Skill 时覆盖历史图中的全部原引用，并加入当前显式关联成员，避免主 Agent 与子 Agent 同名 Skill 的版本冲突。Skill 回放的 Runtime 固定为来源连接版本及历史图中的运行时 Skill 字节；Candidate 中的 Runtime 文件不参与安装。Skill 挂载运行时转换为 xz 内嵌相同字节，两分支保持相同树哈希。独立 OpenViking 运行时直接使用来源版本的固定制品，不要求下载历史 Skill。验证期间自动进化不得改写 Candidate，防止长回放结果失效；管理员主动编辑仍递增版本并使旧结果失效。
+替换目标 Skill 时覆盖执行图中的全部对应引用，并加入当前显式关联成员，避免主 Agent 与子 Agent 同名 Skill 的版本冲突。来源连接固定 Runtime 的安装方式；从 Skill 安装时两分支使用线上固定的同一份 Runtime 字节，Candidate 中的 Runtime 文件不参与安装。Skill 挂载运行时转换为 xz 内嵌相同字节，两分支保持相同树哈希。独立 OpenViking 运行时直接使用来源版本的固定制品，不要求下载历史 Skill。验证期间自动进化不得改写 Candidate，防止长回放结果失效；管理员主动编辑仍递增版本并使旧结果失效。
 
 MA 主线程回复也携带 `session_thread_id`。回放按实际主线程身份提取主回复并构造评估消息，子线程仍单独保留；原始协议事件归档不改写线程身份。
 

@@ -10,7 +10,7 @@ CONTEXT_KEY = "recurring_experiences"
 
 def recurring_query_context(leads, sessions):
     """Attach opening requests from distinct real tasks, never from repeated slices."""
-    from team_skills.evolution.experience import opening_user_requests
+    from team_skills.evolution.experience.distillation import opening_user_requests
 
     openings = opening_user_requests(sessions)
     parents = {s["session_id"]: independent_session_id(s) for s in sessions}

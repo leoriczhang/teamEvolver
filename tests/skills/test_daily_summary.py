@@ -3,7 +3,7 @@ import json
 from copy import deepcopy
 
 from team_replay.history import report_replay
-from team_skills.evolution.daily_summary import summarize
+from team_skills.reports.summary import summarize
 
 
 def _run():

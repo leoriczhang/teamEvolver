@@ -83,7 +83,7 @@ def test_checks_require_optional_pointer_and_reject_duplicate_or_secret_notes():
 
 
 def test_case_migration_preserves_native_references_and_requires_replay_for_entrypoint():
-    from team_skills.evolution.experience import review_bundle
+    from team_skills.evolution.experience.notes import review_bundle
 
     legacy = "References/Experience/usage.md"
     baseline = {**BEFORE, "SKILL.md": ENTRY.replace(b"references/experience", b"References/Experience"),
@@ -107,7 +107,7 @@ def test_replay_acceptance_requires_completed_pairs_and_passed_runtime():
 
 
 def test_existing_hash_notes_are_renamed_without_overwriting_and_links_follow():
-    from team_skills.evolution.experience import normalize_experience_paths
+    from team_skills.evolution.experience.notes import normalize_experience_paths
 
     legacy = "References/Experience/note-1234567890abcdef.md"
     existing = "references/experience/Check-timing.md"
@@ -129,7 +129,7 @@ def test_existing_hash_notes_are_renamed_without_overwriting_and_links_follow():
 
 def test_experience_staging_keeps_a_single_scene_footer_with_working_links():
     from team_skills.config import BundleLimits
-    from team_skills.evolution.experience_staging import _apply
+    from team_skills.evolution.experience.staging import _apply
 
     terrain = "references/experience/地形研判.md"
     baseline = {

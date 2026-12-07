@@ -67,7 +67,7 @@ def test_recovery_releases_only_terminal_validation_and_preserves_bytes(pg_env, 
 
 @pytest.mark.parametrize("status,pending", [("failed", False), ("cancelled", False), ("retry_wait", True)])
 def test_force_publication_projection_observes_task_failure(pg_env, status, pending):
-    from team_skills.evolution.candidate_pipeline import enqueue_command
+    from team_skills.commands import enqueue_command
     from team_skills.evolution.history import candidate_payload
 
     cid = seed_candidate(pg_env)

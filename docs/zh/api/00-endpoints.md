@@ -185,6 +185,7 @@
 | POST | `/api/skill-candidates/{candidate_id}/reject` |
 | POST | `/api/skill-candidates/{candidate_id}/validate` |
 | GET | `/api/skill-evolution/daily-report` |
+| POST | `/api/skill-evolution/daily-report/brief-summary` |
 | POST | `/api/skill-evolution/daily-report/summary` |
 | GET | `/api/skill-evolution/experience` |
 | POST | `/api/skill-evolution/experience` |
@@ -355,4 +356,4 @@
 | GET | `/api/mining/settings` |
 | POST | `/api/mining/settings` |
 
-共 259
+共 260

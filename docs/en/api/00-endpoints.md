@@ -185,6 +185,7 @@ Details：[09-skills-admin.md](../api/09-skills-admin.md)
 | POST | `/api/skill-candidates/{candidate_id}/reject` |
 | POST | `/api/skill-candidates/{candidate_id}/validate` |
 | GET | `/api/skill-evolution/daily-report` |
+| POST | `/api/skill-evolution/daily-report/brief-summary` |
 | POST | `/api/skill-evolution/daily-report/summary` |
 | GET | `/api/skill-evolution/experience` |
 | POST | `/api/skill-evolution/experience` |
@@ -355,4 +356,4 @@ Details：[17-skill-mining.md](../api/17-skill-mining.md)
 | GET | `/api/mining/settings` |
 | POST | `/api/mining/settings` |
 
-Total: 259
+Total: 260

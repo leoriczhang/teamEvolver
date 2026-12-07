@@ -372,7 +372,11 @@ class CandidateRepository:
         await self._event(
             conn, tenant_id=tenant_id, candidate_id=candidate_id, kind="created",
             to_status="open", revision=1, actor=actor,
-            detail={"tree_sha256": tree, **revision_evidence(detail, base_version=base_version, tree_sha256=tree)},
+            detail={
+                "tree_sha256": tree, **revision_evidence(detail, base_version=base_version, tree_sha256=tree),
+                **({"experience_batch": detail["experience_batch"]} if detail and detail.get("experience_batch")
+                   else {}),
+            },
         )
         return await self.require(conn, candidate_id)
 

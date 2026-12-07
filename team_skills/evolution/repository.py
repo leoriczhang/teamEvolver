@@ -30,7 +30,7 @@ def unpack(value: Any) -> Any:
 
 
 def evidence_projection(session: dict, *, retain_user_turns: bool = False) -> dict:
-    from team_skills.evolution.experience_admission import experience_user_inputs
+    from team_skills.evolution.experience.distillation import experience_user_inputs
     from team_skills.evolution.methodology import user_turns
     from team_skills.evolution.session_processing import independent_session_id
     from team_skills.evolution.source_context import source_contract
@@ -297,12 +297,6 @@ class EvolutionRepository:
             f"UPDATE {self.schema}.skill_evidence SET archived_at=clock_timestamp(),archive_reason=$3 "
             "WHERE skill_name=$1 AND session_id=$2 AND archived_at IS NULL", name, session_id, reason,
         )
-
-    async def archived_session_ids(self, conn, name):
-        return [r["session_id"] for r in await conn.fetch(
-            f"SELECT session_id FROM {self.schema}.skill_evidence WHERE skill_name=$1 AND archived_at IS NOT NULL",
-            name,
-        )]
 
     async def archive_before_boundary(self, conn, name, boundary):
         await conn.execute(

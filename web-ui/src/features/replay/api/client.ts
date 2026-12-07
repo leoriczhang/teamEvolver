@@ -110,6 +110,7 @@ export interface ReplaySide {
   interaction_turns?: number | "unavailable" | null;
   tool_call_count?: number | "unavailable" | null;
   total_tokens?: number | "unavailable" | null;
+  metrics_missing?: Partial<Record<"total_tokens" | "tool_call_count", string>>;
   input_tokens?: number | "unavailable" | null;
   output_tokens?: number | "unavailable" | null;
   interactions?: Array<Record<string, any>>;

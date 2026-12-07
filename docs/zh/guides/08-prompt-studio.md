@@ -2,7 +2,7 @@
 
 Prompt Studio 是控制台「进化链路 → Skills 自进化」页面，用于查看 Skill 进化流水线、编辑各 LLM 阶段的 System Prompt 与模型参数，并用真实 Session 测试阶段输出。所有设置按租户保存在 `skills` 模块配置中，Worker 执行任务时使用受理时固定的配置 revision。
 
-代码入口：`team_skills/api/prompts.py:create_router`（接口）、`team_skills/evolution/prompt_studio.py`（阶段目录与 Prompt 解析）、`team_skills/evolution/prompt_test.py`（阶段测试）、`web-ui/src/features/skills/PromptStudioView.tsx`（页面）。
+代码入口：`team_skills/api/prompts.py:create_router`（接口）、`team_skills/prompt_studio/catalog.py`（阶段目录与 Prompt 解析）、`team_skills/prompt_studio/runner.py`（阶段测试）、`web-ui/src/features/skills/PromptStudioView.tsx`（页面）。
 
 ## 流水线
 
@@ -98,6 +98,8 @@ analyze_session → analyze_trace_badcase
 2. 从 Session 样本列表选择一条真实 Session。
 3. 点击测试。请求以 `skill.evolve` 任务（操作 `prompt_test`）受理，返回 `job_id`。
 4. Worker 用当前编辑的 Prompt 与阶段模型设置执行，结果包含 System Prompt、User Message 与模型输出；Agent 循环阶段最多运行 6 轮，并返回逐轮记录。
+
+Trace 分析试跑使用正式入库分析的请求构建方法和批次上限；有多个批次时，按批展示实际输入和模型原始输出。
 
 测试使用真实模型，不写入 Candidate，也不修改 Skill。启用链路观测时，测试调用以 `team_skills.evolution.prompt_test.<stage_id>` 上报。
 

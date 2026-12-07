@@ -8,9 +8,7 @@ or used as the fallback when the configured OpenViking deployment is
 unavailable.
 
 It intentionally does NOT define ``native_batch_write`` / ``batch_write``:
-every batch caller already degrades to per-object writes when the attribute is
-absent (see ``team_skills/evolution/runtime/orchestrator.py``,
-``team_skills/candidates/store.py``, and ``team_memory/memory_changes.py``).
+batch callers can fall back to per-object writes when the attribute is absent.
 
 Data written here as an OpenViking fallback stays local; fallback data is not
 automatically synchronized when the remote returns.

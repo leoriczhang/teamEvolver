@@ -10,8 +10,8 @@ vi.mock("@/api/client", () => ({ api: vi.fn() }));
 beforeEach(() => vi.mocked(api).mockReset());
 
 it("opens a completed historical run with its pinned group, observed metrics and Ark links", async () => {
-  const original = "sesn-20000101000000-fixture001";
-  const replay = "sesn-20000101000001-fixture002";
+  const original = "sesn-20261204045921-whjivk28tq";
+  const replay = "sesn-20261205091832-176z2lkfm4";
   const run = {
     run_id: "original-rsi", title: "RSI 播客", status: "evaluated", verdict: "accept",
     created_at: "2026-12-05T09:18:32Z",
