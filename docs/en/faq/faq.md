@@ -76,7 +76,7 @@ Yes. When the Baseline cannot complete the Checklist, the Case or the existing S
 
 ### Automatic publish or human review?
 
-With `auto_evaluate=true` (default), a Candidate is evaluated automatically after generation. `publish_mode=manual` (default) requires an administrator to publish from "Candidate Review". With `automatic`, publishing occurs only when static checks and the runtime gate pass and the verdict is accept. See [Evolution Loop](../concepts/02-evolution-loop.md).
+By default, an administrator starts evaluation from "Candidate Review" (`auto_evaluate=false`). Enable automatic evaluation to submit new Candidates automatically. `publish_mode=manual` (default) requires an administrator to publish from "Candidate Review". With `automatic`, publishing occurs only when static checks and the runtime gate pass and the verdict is accept. See [Evolution Loop](../concepts/02-evolution-loop.md).
 
 ### Does a Skill rollback delete versions?
 

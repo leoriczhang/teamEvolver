@@ -53,7 +53,7 @@
     "min_group_users": 1,
     "evolution_trigger_mode": "automatic",
     "evolution_interval_seconds": 600,
-    "auto_evaluate": true,
+    "auto_evaluate": false,
     "publish_mode": "manual",
     "bundle_text_extensions": [".py", ".sh", ".md", ".mjs", ".js", ".json"]
   },

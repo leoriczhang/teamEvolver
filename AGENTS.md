@@ -12,6 +12,8 @@ teamEvolver 是 Agent 团队能力进化控制面：一个模块化单体，同�
 
 ## 常用命令
 
+首次配置时分别问用户「分析模型用火山方舟还是 BytePlus？」「MA 用火山方舟还是 BytePlus？」。不要从一项推断另一项，也不要从 Key 猜平台。按各自回答填写模型 `base_url` 与连接 `ma_base_url`：火山北京 `https://ark.cn-beijing.volces.com/api/v3`；BytePlus 新加坡 `https://ark.ap-southeast.bytepluses.com/api/v3`。用户指定其他区域地址时以确认值为准。已有配置先展示已保存地址，不自动改写。
+
 用户要求「本地部署并启动 UI，只用 MA，先不管 OV」时，执行 [MA 本地部署手册](./docs/agents/ma/for-agents-ma-local-setup.md)。只启动 UI 不需要模型 Key。用户要求接入 MA 时，先创建或选择目标租户，配置该租户的分析模型并等实际调用测试成功，再创建 MA 连接。测试未通过或仍在排队时，停在模型配置步骤；否则自动采集可能让历史 Session 在模型可用前就开始分析。
 
 ```bash

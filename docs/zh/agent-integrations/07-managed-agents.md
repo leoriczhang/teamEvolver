@@ -4,6 +4,8 @@
 
 ## 配置连接
 
+分析模型和 MA 各选一次平台，可分别使用火山方舟（北京）或 BytePlus（新加坡）。每项选择只填入自己的默认地址。先测试目标租户的分析模型，再创建 MA 连接；模型测试通过不能验证 MA Key 的权限。
+
 填写 MA API 地址、入口 Agent ID、Environment ID、业务 Vault；默认归属用户可留空。表单自动读取并明文填入当前租户 Key，接入时直接复用。MA Key 和租户 Key 加密保存为 Secret Ref；MA 配置接口只显示是否配置，租户管理员可在 MA 页面点击「查看租户 Key」直接查看、复制，也可在「成员与接入」查看。刷新或重新打开页面后仍读取同一个已保存的 Key。旧 Key 若未留存，可填入原 Key 后保存，无需重新签发。生产 MA 地址使用 HTTPS。
 
 连接会递归发现成员和全部自定义 Skill。同一连接遇到同名原生 Skill 时，以创建时间最新的业务 Session 中实际使用的 Agent 图及其 `skill_id` 为准；排除 TE 回放和测试会话。未在该会话中出现的 Skill 仍由当前 Agent 图发现；优先来源内有多个同名 ID 时提示冲突。Skill 最新内容取选中 ID 的云端 `latest_version`。历史会话只决定 ID，发布目标仍须来自当前绑定或明确配置。发现不导入 TE 团队库，不上传旧版本，完成回读后状态为 `ready`。跨连接同名 Skill 需指定 `connection_id`。
@@ -145,4 +147,4 @@ python scripts/connect_managed_agent.py status --config examples/managed-agents/
 `runtime_binding`。`$env` 从环境读取，`$json` 加 `pointer` 可读取现有部署文件，`$text` 读取无凭据
 的初始化脚本，普通字段可直接填写非敏感 ID。省略 `skills`、`replay`、`model` 时保留租户现有策略。
 
-暂停连接停止新采集和同步，已经受理的任务固定 revision；远端当前版本保留。新候选验证仅采样启用连接的 MA Case，保留被排除历史及采样数量，不将暂停连接列为发布必验目标；没有可执行 Case 时明确阻塞，不能视为验证通过。错误、漂移和清理待办可在连接状态与 release 历史中检查，再受理 reconcile。平台范围限定为同一火山方舟 MA API。
+暂停连接停止新采集和同步，已经受理的任务固定 revision；远端当前版本保留。新候选验证仅采样启用连接的 MA Case，保留被排除历史及采样数量，不将暂停连接列为发布必验目标；没有可执行 Case 时明确阻塞，不能视为验证通过。错误、漂移和清理待办可在连接状态与 release 历史中检查，再受理 reconcile。连接器在所选地址调用原生 MA API；回放模型 BYOK 仍限于已支持的北京端点。

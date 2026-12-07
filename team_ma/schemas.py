@@ -10,8 +10,12 @@ from urllib.parse import urlsplit
 from teamEvolver.managed_agents.client import validate_url
 from teamEvolver.security.agent_principal import normalize_user_id
 
+MA_BASE_URLS = {
+    "volcengine-managed-agents": "https://ark.cn-beijing.volces.com/api/v3",
+    "byteplus-managed-agents": "https://ark.ap-southeast.bytepluses.com/api/v3",
+}
 DEFAULTS = {
-    "provider": "volcengine-managed-agents", "ma_base_url": "https://ark.cn-beijing.volces.com/api/v3",
+    "provider": "volcengine-managed-agents", "ma_base_url": MA_BASE_URLS["volcengine-managed-agents"],
     "team_evolver_url": "http://127.0.0.1:52010", "user_tag_prefix": "te-user:",
     "poll_interval_seconds": 60, "sync_interval_seconds": 30, "vault_ids": [],
     "replay_enabled": True, "replay_environment_id": "", "replay_vault_ids": [], "runtime_binding": {},
@@ -48,8 +52,9 @@ def validate_config(raw):
     if set(raw) - FIELDS:
         raise ValueError("Unknown MA connection fields: " + ", ".join(sorted(set(raw) - FIELDS)))
     result = {**DEFAULTS, **raw}
-    if result["provider"] != DEFAULTS["provider"]:
+    if not isinstance(result["provider"], str) or result["provider"] not in MA_BASE_URLS:
         raise ValueError("Unsupported MA provider")
+    result["ma_base_url"] = raw.get("ma_base_url", MA_BASE_URLS[result["provider"]])
     for key in ("display_name", "entry_agent_id",
                 "ma_secret_ref", "tenant_token_ref"):
         if not isinstance(result.get(key), str) or not result[key].strip() or len(result[key]) > 200:

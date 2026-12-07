@@ -36,7 +36,7 @@ DEFAULT_SKILLS_CONFIG: dict[str, Any] = {
     "experience_trigger_mode": "inherit",
     "experience_interval_seconds": 120,
     "experience_max_sessions": 25,
-    "auto_evaluate": True,
+    "auto_evaluate": False,
     "assessment_timeout_seconds": 600,
     "publish_mode": "manual",
     "bundle_text_extensions": [".py", ".sh", ".md"],

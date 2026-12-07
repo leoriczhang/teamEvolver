@@ -1,6 +1,6 @@
 # 给 Agent：从源码启动 MA 场景的本地控制台
 
-> **先把 UI 跑起来，再接 MA。** 启动 UI 不需要火山方舟 Key，也不需要 OpenViking。接入已有 MA 时，用户只需提供有权访问该 Agent 的方舟 Key，并明确要连接的入口 Agent。数据库密码、服务 Root Key 和加密主密钥由部署 Agent 在本机生成。
+> **先选租户，再分别确认分析模型和 MA 在火山方舟还是 BytePlus。模型实测通过后才创建 MA 连接。** 只启动 UI 不需要平台 Key 或 OpenViking。数据库密码、服务 Root Key 和加密主密钥由部署 Agent 在本机生成。
 
 适用于 Linux 本地开发机，下面的命令从仓库根目录用 Bash 执行。需要 Python 3.11（含 venv）、Node.js 22.12+、npm、curl，以及本机可用的 Docker Engine。Docker 只运行 PostgreSQL。此手册不部署生产服务。
 
@@ -97,6 +97,15 @@ curl -fsS "$url/api/auth/status" | python3.11 -c 'import json,sys; print("需要
 
 **先确定租户，再配置模型、创建 MA 连接。** `tenant_token` 是 teamEvolver 签发的租户数据面 Key（`tevt_` 开头）。三个名称指同一个值：租户 API 返回 `agent_token`，通用脚本读取 `MA_TENANT_KEY`，MA 连接请求体写 `tenant_token`。
 
+分别问用户：「分析模型用火山方舟还是 BytePlus？MA 在火山方舟还是 BytePlus？」两项可以不同。未确认的平台先不配置；已有配置先展示地址。按每项回答分别填模型 `base_url` 和 MA `ma_base_url`，凭证也分别取对应账号有权限的 Key。
+
+| 用户选择 | 默认 Base URL | MA 的 `provider` |
+|---|---|---|
+| 火山方舟（北京） | `https://ark.cn-beijing.volces.com/api/v3` | `volcengine-managed-agents` |
+| BytePlus（新加坡） | `https://ark.ap-southeast.bytepluses.com/api/v3` | `byteplus-managed-agents` |
+
+用户有其他区域或网关时使用其确认的地址。脚本接入同样要按答案更新私有模板中的 `connection.provider` 和 `connection.ma_base_url`，不要照抄示例的北京地址。BytePlus 官方参考：[MA Session](https://docs.byteplus.com/zh-CN/docs/ModelArk/2553723)、[模型调用](https://docs.byteplus.com/api/docs/ModelArk/1330626)。
+
 | 从哪里开始 | 部署 Agent 的操作 | 下一步用哪个值 |
 | --- | --- | --- |
 | 没有客户租户 | 平台管理员调用 `POST /api/tenants`，例如 `{"account_id":"acme","display_name":"示例团队"}`。 | 用响应中的 `tenant.tenant_id` 选定租户，用同一响应中的 `agent_token` 作为 `tenant_token`。通用脚本创建新租户时自动传递这个值。 |
@@ -108,14 +117,14 @@ curl -fsS "$url/api/auth/status" | python3.11 -c 'import json,sys; print("需要
 
 由 Agent 代办时，读 `GET /api/tenants/{tenant_id}/runtime-config`，取 `config.analysis_concurrency` 和 `revision`。用户指定新值后，向同一路径 `PUT`，例如从 2 调到 8 只提交 `{"expected_revision": <刚读到的 revision>, "config": {"analysis_concurrency": 8}}`。保存后再 GET 核对；未要求调整时保留原值。
 
-模型测试通过后，以管理员身份调用 `POST /api/ma/connections`：请求体 `tenant_token` 填同一租户的 Key，`ma_api_key` 单独填方舟 Key。
+模型测试通过后，以管理员身份调用 `POST /api/ma/connections`：请求体 `tenant_token` 填同一租户的 Key，`ma_api_key` 填有权访问所选平台入口 Agent 的 Key。
 
-**交付 UI 时，请直接告诉用户：**「启动控制台不用填 Key。要接入方舟，先选目标租户，在『设置与接入 → 模型配置』保存分析模型并测试。看到测试成功后，再到『MA 接入』新建连接。**MA Key** 填方舟 Key；『当前租户 Key』由 teamEvolver 提供。不要把 Key 发到聊天里。」
+**交付 UI 时，请直接告诉用户：**「启动控制台不用填 Key。先选目标租户，在『设置与接入 → 模型配置』选分析模型的平台、保存并测试。看到测试成功后，再到『MA 接入』选 MA 的平台，填入口 Agent ID 和对应平台的 MA Key。『当前租户 Key』由 teamEvolver 提供。不要把 Key 发到聊天里。」
 
-如果用户选择脚本接入，请让用户把 `MA_API_KEY=自己的方舟Key` 写入自己的私有环境文件（例如 `~/.arkagent/config.env`，权限 `600`），调用接入脚本时用 `--env-file "$HOME/.arkagent/config.env"` 指定。脚本不会自动读取这个路径。其余接入参数见下方手册。
+如果用户选择脚本接入，请让用户把所选 MA 平台的 Key 作为 `MA_API_KEY` 写入私有环境文件（例如 `~/.arkagent/config.env`，权限 `600`），调用接入脚本时用 `--env-file "$HOME/.arkagent/config.env"` 指定。脚本不会自动读取这个路径。其余接入参数见下方手册。
 
 1. 只要求启动 UI：到此完成，无需索要 Key。要求同时接入 MA：从用户指定的部署配置读取入口 Agent ID；若无法唯一确定，交付 UI 后请用户选定。不要用 Key 猜目标，也不要把 Key 写进仓库、命令历史或交付消息。
-2. 在已通过模型测试的租户打开「设置与接入 → MA 接入」。填连接名称、入口 Agent ID 和方舟 MA Key；当前租户 Key 由表单读取。Environment ID 可留空，后续从业务 Session 识别。
+2. 在已通过模型测试的租户打开「设置与接入 → MA 接入」。选择 MA 平台、核对地址，填连接名称、入口 Agent ID 和该平台的 MA Key；当前租户 Key 由表单读取。Environment ID 可留空，后续从业务 Session 识别。
 3. 点击「保存并发现资源」，等连接显示「运行正常」（`ready`），核对入口及发现的成员。仅保存成功或拿到任务 ID 不能算接入成功。模型分析另需可用的模型 ID 和调用权限；本次 UI/MA 验收不包含分析、OV 归档或 True Replay。
 
 **由部署 Agent 代办时：**先完成上面的租户创建和模型测试，再使用接入脚本。脚本自身不会等待模型测试成功才创建连接。在私有配置目录复制 `examples/managed-agents/generic.json` 为 `ma-validated.json`，移除 `model` 段以保留已验证的配置。准备同一租户的 `MA_TENANT_ID`、`MA_TENANT_KEY`，以及 `MA_CONNECTION_ID`、`MA_ENTRY_AGENT_ID` 和 `MA_API_KEY`。不指定环境或默认用户时，从副本移除 `environment_id`、`default_user_id`。沿用部署时生成的服务 Root Key。

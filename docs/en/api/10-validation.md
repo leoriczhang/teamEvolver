@@ -174,7 +174,7 @@ Fields of `settings.evolve` and `settings.validation`:
 | `bundle_allow_delete` | true | Allow evolution to delete bundle files |
 | `bundle_edit_max_bytes` | 262144 | Per editable file limit |
 | `bundle_prompt_max_bytes` | 786432 | Bundle limit placed in the Prompt |
-| `auto_evaluate` | true | Submit evaluation automatically after a Candidate is generated |
+| `auto_evaluate` | false | Submit evaluation automatically after a Candidate is generated |
 | `assessment_timeout_seconds` | 600 | Total model assessment budget under `validation`, integer 30–1800 seconds |
 | `publish_mode` | manual | Publish automatically after accepted validation or wait for human review |
 

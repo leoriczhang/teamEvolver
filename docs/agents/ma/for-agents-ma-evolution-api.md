@@ -19,8 +19,8 @@
 | 0 · 部署 Agent 确认服务就绪 | `GET /readyz` | 使用部署返回的控制台地址；`ready: true` 表示服务就绪。 |
 | 1 · 管理员取得管理权限 | `GET /api/auth/status`；`POST /api/auth/bootstrap` 或 `POST /api/auth/login` | `needs_setup: true` 时初始化管理员；已有账号则登录。部署 Agent 也可用安装时生成的服务 Root Key 调管理 API。 |
 | 2 · 管理员创建或选择客户租户 | 新建：`POST /api/tenants`。已有：`GET /api/tenants` → `GET /api/tenants/{tenant_id}/token` | 平台管理员新建时可传 `{"account_id":"acme","display_name":"示例团队"}`，取响应的 `tenant.tenant_id` 和 `agent_token`。已有租户由有权限的管理员读取；`available: false` 时使用原先保存的 Key。后续租户级请求头 `X-Tenant-Id` 填租户 ID，第 4 步的 `tenant_token` 填同一租户的 `agent_token`。 |
-| 3 · 租户管理员配置分析模型 | `GET /api/model-settings` → `PUT /api/model-settings` → `POST /api/model-settings/test` | 先读 `revision`，再提交该版本号、`base_url`、`model` 和 `api_key`。模型 ID 来自客户已开通的方舟模型；Key 有模型权限时可与 MA 共用。等待测试任务成功。 |
-| 4 · 租户管理员创建 MA 连接 | `POST /api/ma/connections` | `display_name` 自定；`entry_agent_id` 来自方舟；`ma_api_key` 是方舟 Key；`tenant_token` 是第 2 步的租户 Key。响应的 `connection.connection_id` 用于后续 MA 请求。创建自动提交发现任务。 |
+| 3 · 租户管理员配置分析模型 | `GET /api/model-settings` → `PUT /api/model-settings` → `POST /api/model-settings/test` | 询问分析模型在火山方舟还是 BytePlus，按[部署手册](./for-agents-ma-local-setup.md)选择 `base_url`。先读 `revision`，再提交该版本号、地址、该平台的模型 ID 和模型 Key。等待测试任务成功。 |
+| 4 · 租户管理员创建 MA 连接 | `POST /api/ma/connections` | 单独确认 MA 在火山方舟还是 BytePlus，填写对应的 `provider`、`ma_base_url`、入口 `entry_agent_id` 和 `ma_api_key`；`display_name` 自定，`tenant_token` 来自第 2 步。响应的 `connection.connection_id` 用于后续 MA 请求。创建自动提交发现任务。 |
 | 5 · 管理员确认连接对象 | `GET /api/ma/connections/{connection_id}`；`GET /api/ma/connections/{connection_id}/resources` | 用第 4 步的连接 ID；分别传 `kind=agent`、`kind=skill` 核对成员和 Skill。连接应为 `ready`。没有业务 Session 且未提供 Environment ID 时，可先在方舟做一次任务，或提供已知的初始环境 ID。 |
 | 6 · 租户管理员确认进化策略 | `GET /api/skill-evolution/settings`；按需 `PUT /api/skill-evolution/settings` | GET 读取当前租户的策略和 `revision`，修改时传回该 revision。初次演示通常保留人工发布。可选值见下表。 |
 
@@ -64,7 +64,7 @@
 | 决定什么 | 字段 | 可选值 | 新租户默认 |
 |---|---|---|---|
 | 什么时候发起进化 | `evolve.evolution_trigger_mode` | `manual` 手动触发；`automatic` 定时触发 | `manual` |
-| 候选生成后是否自动评估 | `validation.auto_evaluate` | `true` 自动提交；`false` 留待人工发起 | `true` |
+| 候选生成后是否自动评估 | `validation.auto_evaluate` | `true` 自动提交；`false` 留待人工发起 | `false` |
 | 验证通过后谁决定发布 | `validation.publish_mode` | `manual` 人工发布；`automatic` 自动流程验证通过后发布 | `manual` |
 
 **对照第 0–14 步：人工和自动直接改变三个动作的发起方式。**

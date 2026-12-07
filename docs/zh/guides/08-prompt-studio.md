@@ -87,7 +87,7 @@ analyze_session → analyze_trace_badcase
 | `bundle_allow_delete` | true | 是否允许进化删除 Bundle 文件 |
 | `bundle_prompt_max_bytes` | 786432 | 进化时注入 Bundle 内容的总预算 |
 | `bundle_edit_max_bytes` | 262144 | 单个文件编辑上限 |
-| `auto_evaluate` | true | Candidate 生成后是否自动提交验证 |
+| `auto_evaluate` | false | Candidate 生成后是否自动提交验证 |
 | `publish_mode` | manual | 验证通过后自动发布或等待人工审核 |
 
 ## 测试阶段

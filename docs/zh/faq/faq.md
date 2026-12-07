@@ -76,7 +76,7 @@ Checklist 是完成性门禁，不是质量评分。Candidate 必须满足全部
 
 ### 自动发布还是人工审核？
 
-`auto_evaluate=true`（默认）时 Candidate 生成后自动评估。`publish_mode=manual`（默认）要求管理员在「候选评审」中发布；改为 `automatic` 后，只有静态检查、运行时门禁通过且 verdict 为 accept 才会自动发布。见 [进化闭环](../concepts/02-evolution-loop.md)。
+默认由管理员在「候选评审」中发起评估（`auto_evaluate=false`）。启用自动评估后，新候选可自动提交评估。`publish_mode=manual`（默认）要求管理员在「候选评审」中发布；改为 `automatic` 后，只有静态检查、运行时门禁通过且 verdict 为 accept 才会自动发布。见 [进化闭环](../concepts/02-evolution-loop.md)。
 
 ### Skill 回滚会删除版本吗？
 

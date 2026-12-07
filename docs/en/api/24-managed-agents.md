@@ -44,11 +44,11 @@ MA Skills use the existing [Skill management endpoints](./09-skills-admin.md) fo
 
 | Field | Meaning |
 | --- | --- |
-| `provider` | `volcengine-managed-agents` |
+| `provider` | `volcengine-managed-agents` (legacy default) or `byteplus-managed-agents` |
 | `display_name`, `entry_agent_id` | Required, 1–200 characters |
 | `environment_id` | Optional or empty, at most 200 characters; the Worker observes and updates it from the entry Agent's latest business Session; an explicit value supplies the initial environment when no Session exists |
 | `default_user_id` | Optional, at most 200 characters; an explicit default attribution. Empty defaults show an unknown submitter when tags/channel identity are absent |
-| `ma_base_url` | Default `https://ark.cn-beijing.volces.com/api/v3`; HTTPS in production |
+| `ma_base_url` | Defaults to `https://ark.cn-beijing.volces.com/api/v3` for Volcengine Beijing or `https://ark.ap-southeast.bytepluses.com/api/v3` for BytePlus Singapore. An explicit HTTPS URL takes precedence. |
 | `ma_api_key`, `tenant_token` | `ma_api_key` is the Ark key. For a new tenant, a platform administrator calls `POST /api/tenants`: use the returned `tenant.tenant_id` as `X-Tenant-Id` and `agent_token` as `tenant_token`. For an existing tenant, an authorized administrator can reuse `agent_token` from `GET /api/tenants/{tenant_id}/token` when `available` is true. The MA connection stores encrypted credentials and reports only their presence. |
 | `ma_secret_ref`, `tenant_token_ref` | Existing refs owned by this tenant; omitted credentials remain unchanged |
 | `team_evolver_url` | Compatibility field; native MA Skill management no longer uses TE pull |

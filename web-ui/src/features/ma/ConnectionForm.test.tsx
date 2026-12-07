@@ -42,6 +42,8 @@ it.each(["discover", "collect", "reconcile"] as const)("starts %s without random
 it("submits the new MA form without the screenshot UUID error", async () => {
   const saved = vi.fn();
   render(<ConnectionForm onClose={vi.fn()} onSaved={saved} />);
+  expect(screen.getByLabelText("MA API 地址")).toHaveValue("");
+  fireEvent.change(screen.getByLabelText("MA 平台"), { target: { value: "byteplus" } });
   for (const [label, value] of [
     ["连接名称", "A2V fixture"], ["入口 Agent ID", "agent-fixture"],
     ["业务 Environment ID", "env-fixture"], ["MA Key", "fixture-ma-key"],
@@ -54,12 +56,16 @@ it("submits the new MA form without the screenshot UUID error", async () => {
   expect(screen.queryByRole("alert")).toBeNull();
   const save = vi.mocked(api).mock.calls.find(([path]) => path === "/api/ma/connections")!;
   expect(new Headers(save[1]?.headers).get("Idempotency-Key")).toMatch(uuidPattern);
+  expect(JSON.parse(save[1]?.body as string)).toMatchObject({
+    provider: "byteplus-managed-agents", ma_base_url: "https://ark.ap-southeast.bytepluses.com/api/v3",
+  });
   expect((screen.getByLabelText("MA Key") as HTMLInputElement).value).toBe("");
 });
 
 it("automatically reuses the saved tenant Key without requesting rotation", async () => {
   const saved = vi.fn();
   render(<ConnectionForm onClose={vi.fn()} onSaved={saved} />);
+  fireEvent.change(screen.getByLabelText("MA 平台"), { target: { value: "volcengine" } });
   await waitFor(() => expect(screen.getByLabelText("当前租户 Key（tevt_）")).toHaveValue("tevt_fixture-retained"));
   expect(screen.getByLabelText("当前租户 Key（tevt_）")).toHaveAttribute("type", "text");
   for (const [label, value] of [
@@ -89,6 +95,7 @@ it("keeps the credential on an existing connection when only editing settings", 
 it("allows connecting by Agent ID without manually supplying an environment", async () => {
   const saved = vi.fn();
   render(<ConnectionForm onClose={vi.fn()} onSaved={saved} />);
+  fireEvent.change(screen.getByLabelText("MA 平台"), { target: { value: "volcengine" } });
   await waitFor(() => expect(screen.getByLabelText("当前租户 Key（tevt_）")).toHaveValue("tevt_fixture-retained"));
   expect(screen.getByLabelText("业务 Environment ID")).not.toBeRequired();
   for (const [label, value] of [

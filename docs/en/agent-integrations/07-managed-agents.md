@@ -4,6 +4,8 @@ Configure Volcengine Managed Agents (MA) under Console Settings and Integration 
 
 ## Configure a Connection
 
+Choose the analysis model platform and the MA platform separately. Each selection fills its own URL: Volcengine Beijing or BytePlus Singapore. Test the tenant model before connecting MA; a successful model test does not verify the MA key.
+
 Provide the MA API URL, entry Agent ID, Environment ID and business Vaults; default attribution is optional. The form automatically retrieves and displays the current tenant key for reuse. MA and tenant keys are encrypted as Secret Refs; MA configuration responses report only presence. Tenant administrators can use View Tenant Key on the MA page to view and copy it directly, or use Members & Access. Reloading or reopening the page retrieves the same saved key. If a legacy key was not retained, enter the original and save without reissuing it. Production MA URLs use HTTPS.
 
 Discovery recursively reads members and custom Skills while retaining preset references. Native `latest_version` supplies current contents; `bound_version` / `bound_versions` separately record actual member references. Discovery imports no team-library versions and uploads no old package. Verified observation sets `ready`. Same-name Skills across connections require `connection_id`. Names, roles and models are independent of CodingVideo.
@@ -142,4 +144,4 @@ default user and credential variable names. Remove `runtime_binding` when no spe
 a nonsecret setup script. Plain fields accept nonsecret IDs. Omitting `skills`, `replay` or `model`
 preserves the tenant's existing policies.
 
-Pausing stops new collection and synchronization while accepted tasks keep their fixed revisions. Current remote versions remain. Inspect connection errors, drift and cleanup records before enqueueing reconcile. Supported providers are limited to the same Volcengine MA API.
+Pausing stops new collection and synchronization while accepted tasks keep their fixed revisions. Current remote versions remain. Inspect connection errors, drift and cleanup records before enqueueing reconcile. The connector uses the native MA API at the configured endpoint; replay model BYOK remains restricted to the supported Beijing endpoint.

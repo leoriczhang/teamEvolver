@@ -4,6 +4,8 @@
 
 ## Hand setup to a coding agent
 
+On first setup, choose a platform twice: where the analysis model runs and where the MA lives. Each choice fills its own default URL for Volcengine Beijing or BytePlus Singapore. The two choices can differ.
+
 If you already have an MA connection and the analysis model has passed its test for that tenant, skip to the walkthrough. Otherwise give a coding agent with access to this checkout the following request:
 
 > Follow `docs/agents/ma/for-agents-ma-local-setup.md` to start teamEvolver locally without OpenViking. Select my tenant, configure its analysis model and wait for a successful model test before connecting my Ark MA. Keep publication manual. Tell me where to enter the key. Return the console URL, tenant, entry Agent, connection status and model test result.
