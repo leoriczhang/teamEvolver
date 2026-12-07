@@ -110,6 +110,8 @@ viking://user/<user>/{memories,resources,skills}
 | `viking://resources/agent_knowledge_workspace/output/processed_knowledge` | Team Miner 默认 Wiki 输出 |
 | `viking://resources/agent_knowledge_workspace/input/proven_experiences` | 成功经验同步默认目录 |
 | `viking://agent/skills/llm-wiki` | Team Miner 默认 Compile Skill |
+| `viking://resources/agent_skill_workspace/runs/<job>/dialogue/recovery-<epoch>/units/<stage>-<number>/attempt-<attempt>-input/` | 对话维度当前提交的完整输入文件目录，仅含本批未接受案例或当前窗口 |
+| `viking://resources/agent_skill_workspace/runs/<job>/dialogue/recovery-<epoch>/units/<stage>-<number>/attempt-<attempt>/` | 对话维度 Compile 回执目录，与输入目录互不嵌套 |
 
 ## 本机目录
 
@@ -145,3 +147,7 @@ viking://user/<user>/{memories,resources,skills}
 - [架构总览](./01-architecture.md)
 - [Memory 体系](./04-memory.md)
 - [配置参考](../guides/01-configuration.md)
+
+S2 对话维度状态存储在 `dialogue_dimension_state`，按 tenant/job/state_key 隔离，revision CAS 与 Worker fence 共同保护回执消费及登记。配置迁移备份也在该领域表中，应用启动不执行迁移。
+
+从 Prompt 或评价维度挖掘分支升级时，可先运行 `teamEvolver schema apply --dry-run` 查看待应用版本，再运行 `teamEvolver schema apply`。合并版保留 Prompt 迁移 `018_session_source_revisions`，评价维度表使用 `027_dialogue_dimensions`。如果旧库已执行挖掘分支的 `018_dialogue_dimensions`，升级命令会核对迁移名称和校验和，保留已有表、数据和迁移时间，再补齐 Prompt 迁移。

@@ -5,9 +5,11 @@ from __future__ import annotations
 import pytest
 
 from team_miner.skill_miner.handlers import register_handlers
+from team_miner.skill_miner.knowledge_compiler import SKILL_BODY
 from team_miner.skill_miner.repository import make_repository
 from teamEvolver.runtime.services import build_services
 from teamEvolver.runtime.worker import process_once
+from tests.miner.skill_miner.support.mining_settings import select_compiler
 from tests.miner.skill_miner.support.platform import SOURCE, PlatformRemote
 from tests.support.app import H, _login, _pod
 from tests.support.postgres import _run
@@ -42,6 +44,7 @@ def test_job_create_compile_preview_edit_candidate_gate_and_delete_survive_api_r
 
     with _pod(pg_env, tmp_path, monkeypatch, pod="lifecycle-a") as client:
         _login(client, bootstrap=True)
+        select_compiler(client, SKILL_BODY)
         created = operation(client, "POST", "/api/mining/jobs", {
             "source_id": source["source_id"], "input_dir": SOURCE, "name": "全链路演练",
             "max_rounds": 1, "human_checkpoints": False, "mining_mode": "auto",

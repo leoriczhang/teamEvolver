@@ -19,6 +19,11 @@ interface MiningPromptSetting {
 interface MiningWhiteboxSettings {
   revision: number;
   engine: "ov_compile";
+  execution_protocol?: string;
+  default_version?: string;
+  default_sha256?: string;
+  effective_sha256?: string;
+  migration_status?: string;
   model: { configuration_source: "openviking_server"; editable_here: false };
   pipeline: { max_rounds: number; runtime_timeout_seconds: number };
   prompts: MiningPromptSetting[];
@@ -90,6 +95,8 @@ export default function MiningWhiteboxPanel({ active, user }: { active: boolean;
     }
   }
 
+  const s3 = settings?.execution_protocol === "te-dialogue-evidence.v1";
+  const s2 = s3 || settings?.execution_protocol === "te-dialogue-dimensions.v2";
   const disabled = !isAdmin || !settings || saving;
   return (
     <div className="mt-5 space-y-5">
@@ -106,12 +113,14 @@ export default function MiningWhiteboxPanel({ active, user }: { active: boolean;
       }>
         <div className="space-y-4 p-4">
           <p className="text-xs leading-relaxed text-muted-foreground">
-            编译使用 OpenViking 服务端的模型配置。以下默认参数用于新任务，可在创建任务时调整；人工补证等待不计入单轮期限。
+            编译使用 OpenViking 服务端的模型配置。以下默认参数用于新任务，可在创建任务时调整；未设置时默认 72 小时，最大可设 72 小时。
           </p>
+          {s3 && <p className="text-xs text-muted-foreground">S3：运行期限约束整个任务，单批 Compile 另有超时保护。每单元一个案例，默认每批最多 4 单元；提取行为 Evidence、场景和条件，导出供后续聚合。容量失败有限拆分，partial 表示来源覆盖不完整。</p>}
+          {s2 && !s3 && <p className="text-xs text-muted-foreground">一次任务自动完成行为提取、共享维度匹配、全量检查和候选评分标准生成。内部最多新增 2 轮、修订 1 轮，不产生 Skill Candidate。</p>}
           <div className="grid gap-3.5 md:grid-cols-2">
-            <NumberField label="默认挖掘轮数上限" value={settings?.pipeline.max_rounds ?? 3} min={1} max={5}
-              disabled={disabled} onChange={(value) => updatePipeline("max_rounds", value)} />
-            <NumberField label="默认单轮运行期限（秒）" value={settings?.pipeline.runtime_timeout_seconds ?? 3600} min={60} max={7200}
+            {!s2 && <NumberField label="默认挖掘轮数上限" value={settings?.pipeline.max_rounds ?? 3} min={1} max={5}
+              disabled={disabled} onChange={(value) => updatePipeline("max_rounds", value)} />}
+            <NumberField label={s3 ? "默认任务总运行期限（秒）" : "默认单轮运行期限（秒）"} value={settings?.pipeline.runtime_timeout_seconds ?? 259200} min={60} max={259200}
               disabled={disabled} onChange={(value) => updatePipeline("runtime_timeout_seconds", value)} />
           </div>
         </div>
@@ -122,8 +131,9 @@ export default function MiningWhiteboxPanel({ active, user }: { active: boolean;
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
                 <div className="font-bold">{prompt.label}</div>
+                {settings?.execution_protocol && <p className="mono text-xs break-all">{settings.execution_protocol} · {settings.default_version}<br />默认摘要：{settings.default_sha256}<br />有效摘要：{settings.effective_sha256}</p>}
                 <p className="mt-1 text-xs text-muted-foreground">{prompt.description}</p>
-                <p className="mt-1 text-xs text-muted-foreground">每轮受理前冻结编译指令；已受理的轮次沿用冻结版本。</p>
+                <p className="mt-1 text-xs text-muted-foreground">在这里编辑并保存编译 Skill，然后按原有方式创建任务；新任务使用保存的内容。</p>
                 <p className="mt-1 text-xs text-muted-foreground">产物语言按首轮原始来源冻结，中文主导用简体中文，后续轮不随旧产物或补证语言改变。自定义业务指令原样保存；语言规则加入新的 Compile 请求，不改写已受理请求或已完成产物。</p>
               </div>
               {prompt.overridden && <Button variant="outline" size="sm" disabled={disabled} onClick={resetPrompt}>恢复默认</Button>}

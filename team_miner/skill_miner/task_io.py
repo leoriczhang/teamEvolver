@@ -47,7 +47,23 @@ async def accept(request, services, operation, raw, settings, *, job_id=""):
         raise HTTPException(400, "Worker revision fields cannot be supplied by the client")
     identifier = "skill-op:" + (digest([tenant, operation, key]) if key else uuid.uuid4().hex)
     state = State(services, tenant)
-    payload = {"operation": operation, "body": raw, "settings": freeze(settings), "job_id": job_id,
+    frozen_settings = freeze(settings)
+    if operation == "job.create":
+        from .dialogue_dimensions.v2 import PROTOCOL
+        from .dialogue_dimensions.v2.compiler import sections
+        from .settings import compiler_prompt
+        compiler = compiler_prompt(settings.config)
+        from .compiler_protocol import detect
+        protocol = detect(compiler)
+        if protocol == "te-dialogue-evidence.v1":
+            from .dialogue_evidence.budget import DEFAULTS as EVIDENCE_DEFAULTS
+            frozen_settings["evidence_options"] = dict(EVIDENCE_DEFAULTS)
+        if PROTOCOL in compiler:
+            sections(compiler)
+            from .dialogue_dimensions.v2.input_view import DEFAULTS
+            frozen_settings["s2_options"] = dict(DEFAULTS)
+        frozen_settings["compiler_body_snapshot"] = compiler
+    payload = {"operation": operation, "body": raw, "settings": frozen_settings, "job_id": job_id,
                "submitted_by": str((getattr(request.state, "console_user", None) or {}).get("id") or "admin")}
     async with services.tx.tenant_tx(tenant) as conn:
         await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", identifier)
@@ -129,7 +145,9 @@ async def request_stop(conn, services, tenant, job_id, settings):
         raise HTTPException(403, "TENANT_ACCOUNT_MISMATCH")
     active = value.get("status") in _ACTIVE
     if active:
-        if value.get("status") == "preparing" and not value.get("ov_task_id") and not value.get("compile_request"):
+        from .dialogue_dimensions import is_dialogue
+        if (value.get("status") == "preparing" and not value.get("ov_task_id") and not value.get("compile_request")
+                and not is_dialogue(value)):
             value.update(status="stopped", finished_at=utc_now(), stop_reason="用户手动停止")
         else:
             value.update(status="stopping", ov_cancel_reason="用户手动停止",

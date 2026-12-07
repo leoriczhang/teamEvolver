@@ -9,7 +9,7 @@ import pytest
 
 from team_miner.skill_miner.cache import job_root, persist_cache
 from team_miner.skill_miner.engine import SkillMiningEngine
-from team_miner.skill_miner.settings import compiler_prompt
+from team_miner.skill_miner.knowledge_compiler_v8 import SKILL_BODY
 from teamEvolver.runtime.repository import ResourceLeaseRepository
 
 pytestmark = pytest.mark.postgres
@@ -60,7 +60,7 @@ async def create(host, *, name="job-one", **changes):
     value = await asyncio.to_thread(host.repository.create_job,
         job_id=name, name="资料挖掘", account="team", source_uri="viking://resources/source",
         source_snapshot_uri="viking://resources/frozen", output_uri="viking://resources/output",
-        document_count=1, max_rounds=3, compiler_body=compiler_prompt({}))
+        document_count=1, max_rounds=3, compiler_body=SKILL_BODY)
     await asyncio.to_thread(persist_cache, host.repository, value["job_id"])
     if changes:
         value = await asyncio.to_thread(host.repository.update_job, value["job_id"], **changes)
@@ -159,7 +159,7 @@ def test_resource_lease_loss_blocks_provisioning_and_pg_mutation(pg_env, tmp_pat
     asyncio.run(run())
 
 
-def test_default_v8_multi_round_worker_restores_frozen_compiler_and_source_bytes(pg_env, tmp_path):
+def test_v8_multi_round_worker_restores_frozen_compiler_and_source_bytes(pg_env, tmp_path):
     from tests.miner.skill_miner.support.platform import SOURCE, PlatformRemote
 
     async def run():
@@ -171,7 +171,7 @@ def test_default_v8_multi_round_worker_restores_frozen_compiler_and_source_bytes
             job = await asyncio.to_thread(first.repository.create_job,
                 job_id="v8-rounds", name="完整课程资料", account="default", source_uri=SOURCE,
                 source_snapshot_uri="viking://resources/frozen", output_uri="viking://resources/output",
-                document_count=1, max_rounds=2, compiler_body=compiler_prompt({}))
+                document_count=1, max_rounds=2, compiler_body=SKILL_BODY)
             await asyncio.to_thread(persist_cache, first.repository, job["job_id"])
             submitted = await first.submit(job)
             assert submitted["status"] == "queued"

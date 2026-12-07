@@ -11,14 +11,15 @@ from team_miner.skill_miner import job_operations
 from team_miner.skill_miner.cache import persist_cache
 from team_miner.skill_miner.config import MiningSettings, freeze, save
 from team_miner.skill_miner.handlers import register_handlers
+from team_miner.skill_miner.knowledge_compiler_v8 import SKILL_BODY
 from team_miner.skill_miner.repository import MiningRevisionConflict, make_repository
-from team_miner.skill_miner.settings import compiler_prompt
 from team_miner.skill_miner.storage import PgMiningFileStore
 from team_miner.skill_miner.task_io import State, accept, advance_compile, digest, enqueue_compile
 from teamEvolver.config_runtime import ConfigRepository
 from teamEvolver.openviking import OpenVikingResult
 from teamEvolver.runtime.services import build_services
 from teamEvolver.runtime.worker import process_once
+from tests.miner.skill_miner.support.mining_settings import select_compiler
 from tests.support.app import H, _login, _pod
 from tests.support.postgres import _run
 
@@ -55,7 +56,7 @@ def create_job(services, name="job-1", tenant="default", **changes):
     repo = make_repository(services, tenant)
     value = repo.create_job(job_id=name, name="课程练习", account="acct-default", source_uri=ROOT,
                             source_snapshot_uri="viking://resources/frozen", output_uri="viking://resources/output",
-                            document_count=1, max_rounds=3, compiler_body=compiler_prompt({}))
+                            document_count=1, max_rounds=3, compiler_body=SKILL_BODY)
     persist_cache(repo, name)
     if changes:
         value = repo.update_job(name, **changes)
@@ -71,6 +72,7 @@ def test_create_recovers_first_insert_before_artifact_checkpoint_with_original_s
     source = make_repository(services, "default").save_source("acct-default", ROOT, tags=["skill"])
     with _pod(pg_env, tmp_path, monkeypatch, pod="accept") as client:
         _login(client, bootstrap=True)
+        accepted_revision = select_compiler(client, SKILL_BODY)["revision"]
         response = client.post("/api/mining/jobs", headers={**H, "Idempotency-Key": "crash-create"},
                                json={"source_id": source["source_id"], "input_dir": ROOT})
         assert response.status_code == 202
@@ -85,11 +87,11 @@ def test_create_recovers_first_insert_before_artifact_checkpoint_with_original_s
     repository = make_repository(services, "default")
     jobs = repository.list_jobs()
     assert len(jobs) == 1
-    assert jobs[0]["config_snapshot"]["settings_revision"] == 0
+    assert jobs[0]["config_snapshot"]["settings_revision"] == accepted_revision
     assert jobs[0]["max_rounds"] == 3
     settings_services = SimpleNamespace(tx=pg_env.tx, extras={"config_repo": ConfigRepository(pg_env.tx)})
     _run(pg_env, "default", lambda conn: save(settings_services, conn,
-         {"mining": {"pipeline": {"max_rounds": 5}}}, expected_revision=0))
+         {"mining": {"pipeline": {"max_rounds": 5}}}, expected_revision=accepted_revision))
     repository.remove_source(source["source_id"])
     monkeypatch.setattr(job_operations, "persist_cache", original)
     _run(pg_env, "default", lambda conn: conn.execute(
@@ -99,7 +101,7 @@ def test_create_recovers_first_insert_before_artifact_checkpoint_with_original_s
     assert row["status"] == "succeeded", row["error_code"]
     assert len(repository.list_jobs()) == 1
     value = repository.get_job(jobs[0]["job_id"])
-    assert value["config_snapshot"]["settings_revision"] == 0 and value["max_rounds"] == 3
+    assert value["config_snapshot"]["settings_revision"] == accepted_revision and value["max_rounds"] == 3
     assert _run(pg_env, "default", lambda conn: conn.fetchval(
         f"SELECT count(*) FROM {pg_env.schema}.worker_tasks WHERE kind='miner.skill_compile'")) == 1
 

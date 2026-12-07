@@ -110,6 +110,8 @@ viking://user/<user>/{memories,resources,skills}
 | `viking://resources/agent_knowledge_workspace/output/processed_knowledge` | Team Miner default Wiki output |
 | `viking://resources/agent_knowledge_workspace/input/proven_experiences` | Default successful experience sync directory |
 | `viking://agent/skills/llm-wiki` | Team Miner default Compile Skill |
+| `viking://resources/agent_skill_workspace/runs/<job>/dialogue/recovery-<epoch>/units/<stage>-<number>/attempt-<attempt>-input/` | Complete input files for the current dialogue-dimension submission, containing only unaccepted cases or the current window |
+| `viking://resources/agent_skill_workspace/runs/<job>/dialogue/recovery-<epoch>/units/<stage>-<number>/attempt-<attempt>/` | Dialogue-dimension Compile receipts, separate from the sibling input directory |
 
 ## Local Directories
 
@@ -145,3 +147,7 @@ viking://user/<user>/{memories,resources,skills}
 - [Architecture](./01-architecture.md)
 - [Memory](./04-memory.md)
 - [Configuration Reference](../guides/01-configuration.md)
+
+S2 dialogue state lives in `dialogue_dimension_state`, scoped by tenant/job/state_key. Revision CAS and the Worker fence protect receipt consumption and registration. The same domain table stores configuration migration backups; startup does not run migrations.
+
+When upgrading from either the Prompt or the dialogue-mining branch, run `teamEvolver schema apply --dry-run` to inspect pending versions, then `teamEvolver schema apply`. The merged schema keeps `018_session_source_revisions` and records the dialogue table as `027_dialogue_dimensions`. If the database already applied `018_dialogue_dimensions` from the mining branch, the runner verifies its name and checksum, preserves its table, data and original application time, and applies the missing Prompt migrations.

@@ -218,7 +218,7 @@ class RepositoryCoreMixin:
         output_uri: str,
         document_count: int,
         max_rounds: int,
-        runtime_timeout_seconds: int = 3600,
+        runtime_timeout_seconds: int = 259200,
         human_checkpoints: bool = True,
         skip_empty_checkpoints: bool = False,
         consolidate_reviewed_candidates: bool = False,
@@ -228,6 +228,7 @@ class RepositoryCoreMixin:
         mining_direction: str = "",
         target_skill_count: int | None = None,
         job_id: str = "",
+        dialogue_config: dict | None = None,
     ) -> dict[str, Any]:
         from .mining_intent import normalize_intent
         intent = normalize_intent(mining_mode, mining_direction, target_skill_count)
@@ -239,8 +240,10 @@ class RepositoryCoreMixin:
             raise ValueError("Skill Candidate 编译契约版本必须为 1 或 2")
         if isinstance(max_rounds, bool) or not isinstance(max_rounds, int) or not 1 <= max_rounds <= 5:
             raise ValueError("挖掘轮数上限必须在 1 到 5 之间")
-        if not 60 <= runtime_timeout_seconds <= 7200:
-            raise ValueError("运行期限必须在 60 到 7200 秒之间")
+        from .settings import PIPELINE_RANGES
+        minimum_timeout, maximum_timeout = PIPELINE_RANGES["runtime_timeout_seconds"]
+        if not minimum_timeout <= runtime_timeout_seconds <= maximum_timeout:
+            raise ValueError(f"运行期限必须在 {minimum_timeout} 到 {maximum_timeout} 秒之间")
         requested_id = str(job_id or "")
         if requested_id and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,199}", requested_id):
             raise ValueError("挖掘任务 ID 无效")
@@ -253,6 +256,7 @@ class RepositoryCoreMixin:
             "consolidate_reviewed_candidates": consolidate_reviewed_candidates,
             "candidate_contract_version": candidate_contract_version, "compiler_body": compiler_body,
             "mining_intent": intent,
+            "dialogue_config": dialogue_config,
         }, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
         with self._lock:
             if requested_id:
@@ -376,12 +380,22 @@ class RepositoryCoreMixin:
                 for key in list(job):
                     if key.startswith("staged_"):
                         job.pop(key)
+            if dialogue_config is not None:
+                from .dialogue_dimensions import PROTOCOL as DIALOGUE_PROTOCOL
+                job.update(dialogue_config, task_mode="dialogue_dimensions",
+                           execution_protocol=dialogue_config.get("execution_protocol", DIALOGUE_PROTOCOL),
+                           benchmark_required=False, candidate_count=0, orchestration_version=1,
+                           human_checkpoints_effective=False, delivery_status="partial")
+                for key in list(job):
+                    if key.startswith("staged_"):
+                        job.pop(key)
             job_dir = self._job_dir(job_id)
             (job_dir / "workspace" / "compiled_skill").mkdir(parents=True, exist_ok=False)
             (job_dir / "workspace" / "semantic_reports").mkdir(parents=True, exist_ok=True)
             job["workspace"] = (job_dir / "workspace").relative_to(self.project_root).as_posix()
             if compiler_body is not None:
                 job["compiler_body_snapshot"] = compiler_body
+                job["skill_hash"] = hashlib.sha256(compiler_body.encode()).hexdigest()
                 (job_dir / "compiler-skill.md").write_text(compiler_body, encoding="utf-8")
                 from .native_compiler import freeze_assets
                 freeze_assets(job_dir, compiler_body)

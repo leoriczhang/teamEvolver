@@ -25,6 +25,16 @@ async def restore(engine, job_id):
 
 async def create(engine, body, identifier):
     repository = engine.repository
+    settings = engine.settings.get("settings", engine.settings.get("config", {}))
+    compiler = engine.settings.get("compiler_body_snapshot") or compiler_prompt(settings)
+    from .compiler_protocol import detect
+    from .dialogue_dimensions.v2 import PROTOCOL as S2_PROTOCOL
+    from .dialogue_evidence import PROTOCOL as EVIDENCE_PROTOCOL
+    protocol = detect(compiler)
+    s2 = protocol == S2_PROTOCOL
+    s3 = protocol == EVIDENCE_PROTOCOL
+    dialogue = bool(protocol)
+    dialogue_config = None
     # The operation identity, rather than a process-local random value, binds
     # recovery after a lost acknowledgement to the same business job.
     job_id = "ovmine-" + hashlib.sha256(identifier.encode()).hexdigest()[:32]
@@ -49,20 +59,66 @@ async def create(engine, body, identifier):
         raise ValueError("TENANT_ACCOUNT_MISMATCH")
     if not source_has_tag(record, SOURCE_TAG_SKILL):
         raise ValueError("所选目录没有“Skill 知识源”标签")
-    source = await engine._ov_source_detail(record)
+    if dialogue:
+        from .dialogue_dimensions.orchestration import frozen_read
+        from .dialogue_dimensions.partition import options
+        if not source_uri.endswith("/model_cases"):
+            if not (s2 or s3):
+                raise ValueError("对话维度 Skill 需要准备后的 model_cases 知识源")
+            from .dialogue_dimensions.preparation import execute as prepare_raw
+            from .mining_contracts import validate_descendant
+            raw_uri = body.get("raw_dialogue_uri")
+            raw_input = body.get("dialogue_input")
+            if not raw_uri and not raw_input:
+                tree = await engine._knowledge_tree(record["account"], source_uri)
+                files = [row for row in tree.get("entries", []) if not row.get("is_dir")]
+                if len(files) == 1 and str(files[0].get("uri", "")).endswith(".jsonl"):
+                    raw_uri = files[0]["uri"]
+            if not raw_uri and not raw_input:
+                raise ValueError("S2 需要白名单对话 model_cases，或同知识源下的 raw_dialogue_uri JSONL 原始文件")
+            if raw_input is not None:
+                allowed = {"format", "filename", "content_base64", "dataset_namespace"}
+                if not isinstance(raw_input, dict) or set(raw_input) - allowed:
+                    raise ValueError("dialogue_input requires format, filename, content_base64 and dataset_namespace")
+                preparation = dict(raw_input)
+            else:
+                validate_descendant(source_uri, raw_uri, allow_root=False)
+                preparation = {"source_uri": raw_uri, "format": "jsonl"}
+            prepared = await prepare_raw(engine, {**preparation,
+                "output_uri": f"{RUNS_ROOT}/{job_id}/prepared"}, identifier)
+            source_uri = prepared["prepared_source_uri"]
+        manifest_uri = source_uri.rsplit("/", 1)[0] + "/dataset_manifest.json"
+        raw = await frozen_read(engine, {"account": record["account"]}, manifest_uri)
+        dialogue_config = {"dataset_manifest_ref": manifest_uri,
+                           "dataset_manifest_sha256": hashlib.sha256(raw.encode()).hexdigest(),
+                           "dialogue_options": options(),
+                           "execution_protocol": protocol}
+        if s2:
+            from .dialogue_dimensions.v2.input_view import DEFAULTS
+            dialogue_config["s2_options"] = dict(engine.settings.get("s2_options", DEFAULTS))
+        if s3:
+            from .dialogue_evidence.budget import DEFAULTS as EVIDENCE_DEFAULTS
+            dialogue_config["evidence_options"] = dict(EVIDENCE_DEFAULTS)
+            dialogue_config["output_contract_version"] = "taikang.evidence-delivery.v1"
+    source = await engine._ov_source_detail({**record, "uri": source_uri})
     if not source.get("ready"):
         raise ValueError("知识源目录中没有可挖掘文件或目录清单不完整")
     name = str(body.get("name") or f"{source.get('name')} 挖掘任务").strip()
     if len(name) > 120:
         raise ValueError("任务名称不能超过 120 个字符")
-    settings = engine.settings.get("settings", engine.settings.get("config", {}))
     defaults = pipeline_settings(settings)
-    max_rounds = body.get("max_rounds", defaults["max_rounds"])
+    max_rounds = 1 if dialogue else body.get("max_rounds", defaults["max_rounds"])
     timeout = body.get("runtime_timeout_seconds", defaults["runtime_timeout_seconds"])
     if isinstance(timeout, bool) or not isinstance(timeout, int):
         raise ValueError("运行期限必须为整数")
-    compiler = compiler_prompt(settings)
     version = compiler_contract_version(compiler)
+    if dialogue_config:
+        output_root = f"{RUNS_ROOT}/{job_id}/output/analysis/dialogue_dimensions"
+        if s2:
+            output_root += "_s2"
+        if s3:
+            output_root = f"{RUNS_ROOT}/{job_id}/output/evidence"
+        dialogue_config["dialogue_output_root"] = validate_resource_uri(output_root)
     # The very first metadata INSERT includes the frozen accepted configuration.
     # A crash before the file checkpoint can reconstruct the compiler and queue
     # a monitor using this same snapshot, even after settings change.
@@ -74,8 +130,10 @@ async def create(engine, body, identifier):
         document_count=int(source.get("document_count") or 0), max_rounds=max_rounds,
         runtime_timeout_seconds=timeout, human_checkpoints=bool(body.get("human_checkpoints", True)),
         skip_empty_checkpoints=True, consolidate_reviewed_candidates=True, candidate_contract_version=version,
-        compiler_body=compiler, mining_mode=body.get("mining_mode", "auto"),
-        mining_direction=body.get("mining_direction", ""), target_skill_count=body.get("target_skill_count"))
+        compiler_body=compiler, mining_mode="auto" if dialogue else body.get("mining_mode", "auto"),
+        mining_direction="" if dialogue else body.get("mining_direction", ""),
+        target_skill_count=None if dialogue else body.get("target_skill_count"),
+        **({"dialogue_config": dialogue_config} if dialogue_config else {}))
     finally:
         repository.backend.transform_save = None
     job = await asyncio.to_thread(repository.get_job, job_id)
@@ -83,16 +141,23 @@ async def create(engine, body, identifier):
     repository.backend.before_save = engine._checkpoint
     engine._loaded_job = job_id
     job = await asyncio.to_thread(repository.update_job, job_id, config_snapshot=engine.settings,
-                                 options_warnings=[LEGACY_COMPILER_WARNING] if version == 1 else [])
+                                 options_warnings=[LEGACY_COMPILER_WARNING] if version == 1 and not dialogue else [])
     await enqueue_compile(engine.services, engine.tenant, job, engine.settings)
     return {"ok": True, "jobs": [await public(repository, job)], "summary": repository.summary([job])}
 
 
 async def execute(operation, body, engine, job_id, *, identifier, submitted_by):
+    if operation == "dialogue.prepare":
+        from .dialogue_dimensions.preparation import execute as prepare_dataset
+        return await prepare_dataset(engine, body, identifier)
     if operation == "job.create":
         return await create(engine, body, identifier)
     repository = engine.repository
     if operation == "candidate.submit":
+        from .dialogue_dimensions import is_dialogue
+        candidate_job = await asyncio.to_thread(engine.repository.backend.load_job, job_id)
+        if candidate_job and is_dialogue(candidate_job):
+            raise ValueError("dialogue_dimensions does not produce Skill Candidates")
         from .candidate_bridge import submit
         return await submit(engine, body, job_id, submitted_by)
     if operation == "job.detail":
@@ -111,6 +176,10 @@ async def execute(operation, body, engine, job_id, *, identifier, submitted_by):
         if prior and prior.get("_deleted") and receipt.get("operation_id") == identifier:
             return dict(receipt["result"])
     job = await restore(engine, job_id)
+    from .dialogue_dimensions import is_dialogue
+    if is_dialogue(job) and operation in {"candidate.submit", "job.supplements", "job.continue", "job.finish",
+                                         "artifact.save"}:
+        raise ValueError("dialogue_dimensions uses immutable analysis receipts and does not publish Skill Candidates")
     if operation == "artifact.save":
         result = await asyncio.to_thread(save_artifact, repository.project_root, body.get("path", ""),
                                         body.get("content"), job=job)
@@ -130,6 +199,11 @@ async def execute(operation, body, engine, job_id, *, identifier, submitted_by):
         if job.get("status") != "stopped":
             job = await engine.stop(job)
     elif operation == "job.resume":
+        if is_dialogue(job):
+            from .dialogue_dimensions.recovery import resume
+            job = await resume(engine, job, body)
+            await enqueue_compile(engine.services, engine.tenant, job, job["config_snapshot"])
+            return {"ok": True, "job": await public(repository, job)}
         authorization = None
         if body:
             if (not is_native(job) or body.get("action") != "retry_with_new_budget"

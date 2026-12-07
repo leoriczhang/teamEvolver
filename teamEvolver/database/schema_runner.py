@@ -76,11 +76,11 @@ class SchemaRunner:
     async def _ensure_ledger(self, conn: Any) -> None:
         await conn.execute(_SCHEMA_VERSIONS_DDL.format(schema=self._schema))
 
-    async def _applied(self, conn: Any) -> dict[int, str]:
+    async def _applied(self, conn: Any) -> dict[int, tuple[str, str]]:
         rows = await conn.fetch(
-            f"SELECT version, checksum FROM {self._schema}.schema_versions ORDER BY version"
+            f"SELECT version, name, checksum FROM {self._schema}.schema_versions ORDER BY version"
         )
-        return {int(r["version"]): str(r["checksum"]) for r in rows}
+        return {r["version"]: (r["name"], r["checksum"]) for r in rows}
 
     async def apply(self, conn: Any, *, dry_run: bool = False) -> dict[str, Any]:
         """Apply all pending migrations on *conn* (a platform/admin connection).
@@ -90,17 +90,33 @@ class SchemaRunner:
         on-disk file — committed migrations are immutable.
         """
         migrations = discover_migrations(self._schema_dir)
+        lock_key = f"teamevolver:schema:{self._schema}"
+        await conn.execute("SELECT pg_advisory_lock(hashtextextended($1, 0))", lock_key)
+        try:
+            return await self._apply_locked(conn, migrations, dry_run)
+        finally:
+            await conn.execute("SELECT pg_advisory_unlock(hashtextextended($1, 0))", lock_key)
+
+    async def _apply_locked(self, conn: Any, migrations: list[SchemaMigration], dry_run: bool) -> dict[str, Any]:
         await self._ensure_ledger(conn)
         applied = await self._applied(conn)
+        # The dialogue-mining release used version 018 before the branches were merged.
+        # Its original SQL is preserved at 027. Accept only that precise ledger entry.
+        dialogue = next((mig for mig in migrations if mig.version == 27 and mig.name == "dialogue_dimensions"), None)
+        relocate_dialogue = bool(dialogue and applied.get(18) == (dialogue.name, dialogue.checksum))
+        if relocate_dialogue:
+            if 27 in applied:
+                raise ValueError("ambiguous dialogue_dimensions migration: both 018 and 027 are recorded")
+            applied[27] = applied.pop(18)
 
         result: dict[str, Any] = {"applied": [], "skipped": [], "pending": []}
         for mig in migrations:
             recorded = applied.get(mig.version)
             if recorded is not None:
-                if recorded != mig.checksum:
+                if recorded[1] != mig.checksum:
                     raise ValueError(
                         f"schema version {mig.version} ({mig.name}) checksum mismatch: "
-                        f"recorded {recorded[:12]}…, file {mig.checksum[:12]}…; "
+                        f"recorded {recorded[1][:12]}…, file {mig.checksum[:12]}…; "
                         "committed migrations must not be edited"
                     )
                 result["skipped"].append(mig.version)
@@ -109,6 +125,10 @@ class SchemaRunner:
                 result["pending"].append(mig.version)
                 continue
             async with conn.transaction():
+                if relocate_dialogue and mig.version == 18:
+                    # Preserve its original apply time. Reassign the number and install
+                    # the other 018 atomically so an interrupted upgrade can be retried.
+                    await conn.execute(f"UPDATE {self._schema}.schema_versions SET version=27 WHERE version=18")
                 await conn.execute(mig.sql.replace("{schema}", self._schema))
                 await conn.execute(
                     f"INSERT INTO {self._schema}.schema_versions (version, name, checksum) "

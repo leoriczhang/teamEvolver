@@ -65,7 +65,7 @@ class FakeConn:
     async def fetch(self, sql: str, *args):
         if "schema_versions" in sql and sql.strip().startswith("SELECT"):
             versions = self.catalog.get("versions", {})
-            return [{"version": v, "checksum": d["checksum"]} for v, d in sorted(versions.items())]
+            return [{"version": v, **d} for v, d in sorted(versions.items())]
         return []
 
     async def fetchval(self, sql: str, *args):
@@ -135,3 +135,20 @@ def test_every_migration_filename_is_versioned_and_unique():
     assert versions == sorted(versions)
     assert len(versions) == len(set(versions))
     assert versions[0] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("invalid", ["name", "checksum", "duplicate"])
+async def test_schema_runner_rejects_unverified_dialogue_migration(invalid):
+    dialogue = next(m for m in discover_migrations() if m.name == "dialogue_dimensions")
+    legacy = {"name": dialogue.name, "checksum": dialogue.checksum}
+    versions = {18: legacy}
+    if invalid == "duplicate":
+        versions[27] = dict(legacy)
+    else:
+        legacy[invalid] = "tampered"
+
+    conn = FakeConn({"versions": versions})
+    with pytest.raises(ValueError, match="checksum mismatch|ambiguous dialogue_dimensions"):
+        await SchemaRunner(schema=DEFAULT_SCHEMA).apply(conn, dry_run=True)
+    assert conn.catalog["versions"][18] is legacy

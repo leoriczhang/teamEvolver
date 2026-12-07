@@ -1,12 +1,72 @@
 # Skill 挖掘 API
 
+## 行为 Evidence 提取
+
+默认编译 Skill 为 `taikang-dialogue-evidence-s3`，协议 `te-dialogue-evidence.v1`。
+`POST /api/mining/jobs` 在同一 Worker 任务内完成原文准备、单元规划、行为提取、校验与导出，不生成维度或评分。
+输入为已登记的白名单 `model_cases`；原文、Skill 正文、配置 revision 和运行选项在受理时冻结。
+
+新任务从每次 Compile 最多 3 个单元起步，上限 4，保持 1 个在途 Compile。
+同一批量连续 3 批完成、token 可用，且 token 与耗时均不超过软预算的 75% 时，增加 1 个单元试运行；不把单条整段耗时乘以新批量。
+单批 pipeline 总 token 超过 300,000、受理至回执消费超过 900 秒、限流、容量错误或超时取消时减半，最低 1 个。
+字段隔离与普通回执错误不降低全局批量；修复批次不能推动正常提取扩批。缺少 token 时不扩批，缓存 token 不重复相加。
+单包 12,000 字符/48,000 字节、批次合计 32,000 字符的输入上限保持不变，不随单元数增加。
+
+新受理 S3 任务的 `runtime_timeout_seconds` 是整个任务的总期限，默认和最大值均为 259,200 秒（72 小时），不再乘以案例数。
+单次 Compile 的保护期限独立计算：起始 3,600 秒，根据实际耗时可提高至 7,200 秒；任务总期限仍优先触发停止。
+省略创建参数时使用租户已保存的默认值；历史任务保留原冻结时限和解释方式。
+回执修复最多 2 次，其中字段修复最多 1 次；字段修复前保存可用回执，修复耗尽仍可按 partial 交付，不伪造完整成功。
+新冻结 Skill 含 repair 契约时，scenario、trigger、response_refs 的隔离支持定点补丁：只提交相关 Evidence 和原文，宿主只允许更新指定字段，合并后重新严格校验。补丁身份绑定原回执摘要；输出无效时保留原先可用回执。普通提取优先，补丁独立组批且遵守相同输入预算。其他隔离仍使用原有有界回执修复。
+导出包含补丁 Schema 与 field_repairs.jsonl 血缘；run_metrics 记录扩批阻断原因、资源压力原因、输入准备、受理、观测到的远端阶段与回执消费时间。未观测到的 OV 内部阶段不推断耗时。
+旧任务保持冻结的策略版本和修复方式，不自动切换到定点补丁。
+限流使用独立的 5 次传输重试和有界退避，成功单元不重复提取。历史冻结选项未启用自适应时继续固定批次，不自动增加字段修复。
+
+trigger 只描述整条方法起始的触发，引用不得晚于首动作；方法内部的中间回应可作为条件或过程依据。
+隔离字段保留具体原因，恢复成功后终态错误清空，历史错误另行保存。
+交付在任务的 `dialogue_output_root` 下，包含原始案例、Evidence、覆盖、问题、Schema、manifest 和 run_metrics。
+`run_metrics.json` 包含实际消耗与自适应决策；PG 保存相同恢复状态，Worker 重启不重置扩批历史。
+一个业务阶段仍可能包含 OV 内部多次模型调用；上述 token 是 pipeline 口径，不代表账户总调用消耗。
+
+
+## S2 优秀对话维度提取
+
+租户管理员在「挖掘总览」的「Skill 挖掘编译指令」中粘贴 [S2 编译 Skill](../../../team_miner/skill_miner/compiler_skills/taikang-dialogue-dimensions-s2/SKILL.md) 的完整内容（包括开头的元数据），点击「保存参数与编译指令」。确认页面显示 `te-dialogue-dimensions.v2` 后创建任务。该设置用于此租户的新任务。
+一次 `POST /api/mining/jobs` 自动执行行为提取、共享维度匹配、集中登记、全量原文检查、有限修订和候选评分标准生成，不产生 Skill Candidate 或 Test Dataset。
+已保存的合法自定义正文原样冻结；旧 v1 任务保留原协议路由。
+
+输入为已登记的白名单 `model_cases` 知识源；Worker 校验父目录清单与每条原文摘要。
+直接 JSONL 原始对话可指定同知识源下的 `raw_dialogue_uri`，在同一次受理中自动准备。
+也可传入 `dialogue_input: {"format":"jsonl", "filename":"cases.jsonl", "content_base64":"…"}`（支持 xlsx），由同一 Worker 任务准备后继续执行。
+历史 findings、dimensions、评分与评价不进入模型。原始案例采用 `taikang.dialogue-case.v1`，紧凑模型视图保留全部原文字符及句子身份。
+
+新任务冻结完整 Skill、配置 revision 和预算。每个模型包只执行 extract、propose、match、register、audit、revise 或 rubric 之一。
+模型包上限 12,000 字符及 48,000 字节；每次 Compile 最多 4 包、合计 32,000 字符，使用一次文件 Map 和 Finalize。
+集中新增最多 2 轮、修订最多 1 轮；成功提取不重跑。完整案例超限保留 capacity_pending，不截断。
+未知提交用原幂等键对账，仅对失败单元最多补偿 2 次。
+
+登记按当前目录逐页比较；没有全量比较结果不能新建维度。语义修订生成版本并重新检查全部案例。
+N/A 表示不适用，NE 表示证据不足，均不等于零分。档位是待独立校准的候选标准，不计算本批案例分数、权重或总分。
+结果在 `analysis/dialogue_dimensions_s2`，包括 dimensions、rubrics、methods、findings、memberships、audit、coverage、issues、lineage、sources，以及 manifest、validation 和 run_metrics。
+PG 是任务、回执、维度版本与统计的权威来源；OV 保存输入和交付制品。
+Evidence 按案例版本和具体句子绑定触发、HWP 行为与客户回应，代表材料按完整轮次和包预算选择；省略记录见 representative_selections。局部审计的 uncovered 经全目录分页核对后，确认的遗漏才进入新增修订；核对记录见 gap_reviews。
+扩大匹配中单条 Evidence 的候选卡超限时分页比较，收齐该范围全部页后汇总；逐页结果见 match_reviews，缺页保持待处理。
+uncertain Evidence 继续有界匹配。局部失败、未解决 Evidence/gap 或 pending rubric 交付为 partial，不把未分析案例计入完成数；rubric_readiness 和独立校准状态分别呈现。
+
+远端 Compile 因模型账户限流失败且未产出回执时，使用独立传输重试预算：默认最多 5 次，退避 60、120、240、480、480 秒。限流不消耗语义修复次数，也不作为业务修复指令；已接受的子任务不重跑。耗尽后保留 deferred 并交付 partial，统计见 transport_retries。
+
+`GET /api/mining/settings` 返回 execution_protocol、default_version、default_sha256、effective_sha256、migration_status；S2 的 candidate_mode 为 none。
+使用脚本为指定租户一次性切换到 S2 时，先应用 schema 027，再运行 `scripts/migrate_dialogue_dimensions_default.py --tenant <tenant> --expected-revision <revision>`。脚本保存 S2 编译正文并备份之前的有效正文。
+
+独立数据准备接口 `POST /api/mining/dialogue-datasets` 仍可用于导入 XLSX 或 JSONL，返回 202。
+请求含 output_uri、format 和 content_base64；JSONL 也可指定 source_uri。原文件上限 20 MiB。
+
 这些控制台内部接口管理 OpenViking Compile 多轮执行与人工 Evidence 补充。需要有效的控制台 Session Cookie，当前租户身份为 `tenant_admin`，或平台身份为 `platform_admin`；普通成员与租户机器凭据不能调用。Agent 数据面协议保持不变。
 
 接口由 `team_miner/api/` 统一装配，Skill 挖掘业务位于 `team_miner/skill_miner/`，知识库挖掘位于 `team_miner/knowledge_miner/`。任务、轮次、补证与制品内容通过 [PostgreSQL Repository](../../../team_miner/skill_miner/repository.py) 持久化；临时工作目录只是可重建缓存。操作流程见 [多轮 Skill 挖掘](../guides/17-multi-round-skill-mining.md)。
 
-## 默认交付与候选资格
+## 历史 Skill 编译器交付与候选资格
 
-当前默认编译器为 `knowledge_compiler_v8.py` 的知识点 Skill 编译器，入口为 `team_miner/skill_miner/knowledge_compiler.py`。它声明 `completion_policy: te-compile-finished.v1`：TE 以远端 Compile 完成并保存返回产物记录挖掘完成，不把内容验收、Test Dataset 或人工批准作为完成条件。该模式不要求生成 `benchmark.json`，产物清单明确 `content_validated=false`、`can_submit=false`。
+历史知识点 Skill 编译器保存在 `knowledge_compiler_v8.py`，入口为 `team_miner/skill_miner/knowledge_compiler.py`。它声明 `completion_policy: te-compile-finished.v1`：TE 以远端 Compile 完成并保存返回产物记录挖掘完成，不把内容验收、Test Dataset 或人工批准作为完成条件。该模式不要求生成 `benchmark.json`，产物清单明确 `content_validated=false`、`can_submit=false`。
 
 因此，“挖掘完成”不等于“可进入 Candidate Review”。本文的能力计划、12–24条案例和人工 Evidence 问题契约，仅适用于显式使用该评审契约的任务；只完成交付的包不能直接提交，也不会由 TE 补造评测或案例。此类任务在轮数上限内可提交明确的修订要求继续下一轮，不能空转。支持评审的完整包通过当前独立候选的重新校验后，才进入下文的提交接口。
 
@@ -44,7 +104,7 @@ Skill 挖掘任务本身的 `/api/mining/jobs` 列表和详情沿用下文业务
 
 ## 创建任务
 
-`POST /api/mining/jobs` 使用以下主要字段：
+`POST /api/mining/jobs` 使用以下主要字段。下表的轮次和 Skill 数量适用于自定义历史编译器；S2 固定一次任务、不等待人工补证，忽略 Skill 数量目标：
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
@@ -56,9 +116,9 @@ Skill 挖掘任务本身的 `/api/mining/jobs` 列表和详情沿用下文业务
 | `mining_mode` | string | `auto` 自由挖掘（默认）、`single` 单 Skill 整合、`target` 指定数量 |
 | `mining_direction` | string | 最多 4000 字符；自由挖掘和指定数量时选填，单 Skill 整合时必填完整方法目标 |
 | `target_skill_count` | integer/null | 指定数量时必填 1–100；单 Skill 固定为 1；自由挖掘为 null 或省略 |
-| `runtime_timeout_seconds` | integer | 每轮执行保护期限，60–7200，默认3600秒；不是预计完成时间 |
+| `runtime_timeout_seconds` | integer | 执行保护期限（S3 为任务总期限，历史流程为每轮期限），60–259200 秒（最高 72 小时），默认259200秒（72小时）；可在网页配置或创建任务时调整，不是预计完成时间 |
 
-整轮任务使用 `execution_protocol: "te-native-mining.v1"`，每轮正常提交一次Compile；首轮完整构建，后续轮次使用本次补证、涉及的冻结原文和变更的产物上下文，增量更新相同的 `stable_output_uri`。`max_rounds` 是上限；问题为0时结束，不强制进入下一轮。
+历史整轮任务使用 `execution_protocol: "te-native-mining.v1"`，每轮正常提交一次Compile；首轮完整构建，后续轮次使用本次补证、涉及的冻结原文和变更的产物上下文，增量更新相同的 `stable_output_uri`。`max_rounds` 是上限；问题为0时结束，不强制进入下一轮。
 
 首轮从冻结的原始来源确定并保存主要语言，中文主导时使用简体中文。后续轮次沿用该语言，不由旧英文产物或补证语言重新决定。任务语言规则由运行时加入新的 Compile 请求，面向人的正文、说明、案例 Query、Checklist 自然语言、共享分析和复核问题按该语言生成；字段名、ID、文件路径、来源 URI、代码、固定枚举、原文直接引用及 `Checklist`、`Evidence`、`Materials` 等结构标签保持原样。当前接口与控制台均无独立的输出语言选择项。
 
@@ -66,7 +126,7 @@ Skill 挖掘任务本身的 `/api/mining/jobs` 列表和详情沿用下文业务
 
 采用多候选评审契约的任务使用 `candidate_contract_version: 2`，在一次原生Compile内部规划完整独立方法并生成配套产物。数量由任务目标与来源决定，不按文件、客户或子步骤机械拆分，不受旧宿主每批8候选限制。证据不足时保留真实处置说明，不凑数。
 
-此前保存的自定义编译 Skill 若仍采用单候选契约，新任务保留 `candidate_contract_version: 1` 并提示兼容性警告。重置为当前默认编译 Skill 后创建的新任务才启用多候选；已有任务仍保留其冻结契约。
+此前保存的自定义编译 Skill 若仍采用单候选契约，新任务保留 `candidate_contract_version: 1` 并提示兼容性警告。点击「恢复默认」后，新任务使用 S3 行为 Evidence 提取。已有任务仍保留其冻结契约。
 
 整轮执行见 [原生整轮编译](../../../team_miner/skill_miner/native_round.py) 与 [编译 Skill](../../../team_miner/skill_miner/native_compiler.py)。每个方法的 METHOD.json 回执汇总为已有能力拆分计划；Test Dataset 的Markdown展示由JSON确定性渲染。受理响应丢失用原幂等键对账；只有明确的产物校验失败或输出截断允许每轮最多两次整轮修订。编译附件、来源、鉴权、网络及未知故障保留结构化诊断，不作为业务指令重新发送，原请求、错误和结果保留。
 

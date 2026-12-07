@@ -1,12 +1,75 @@
 # Skill Mining API
 
+## Behavior Evidence extraction
+
+The default compiler is `taikang-dialogue-evidence-s3`, using `te-dialogue-evidence.v1`.
+`POST /api/mining/jobs` prepares sources, plans units, extracts behaviors, validates receipts and exports delivery in the same Worker task, without dimensions or scores.
+Input is a registered whitelist `model_cases` source. Sources, Skill text, configuration revision and runtime options are frozen at acceptance.
+
+New jobs start with up to three units per Compile, capped at four, with one Compile in flight.
+After three completed full batches at the same size, with observed tokens and duration both at or below 75% of their soft budgets, the limit increases by one as a bounded probe. Whole single-unit latency is not multiplied by the proposed batch size.
+The limit halves, down to one, on pipeline tokens above 300,000, submission-to-receipt duration above 900 seconds, rate limiting, capacity errors or timeout cancellation.
+Field isolation and ordinary receipt defects do not shrink the global batch. Repair batches cannot justify extraction growth. Missing usage blocks growth; cached tokens are not counted twice.
+Packet limits remain 12,000 characters / 48,000 bytes and total batch input remains 32,000 characters, regardless of unit count.
+
+For newly accepted S3 jobs, `runtime_timeout_seconds` is the whole-job deadline, defaulting to and capped at 259,200 seconds (72 hours). It is not multiplied by case count.
+Each Compile has a separate timeout, starting at 3,600 seconds and increasing with observed duration up to 7,200 seconds; the whole-job deadline takes precedence.
+Omitting the creation parameter uses the tenant's saved default. Historical jobs retain their frozen budgets and timeout semantics.
+Receipt repair is limited to two attempts, including at most one field repair. A usable receipt is checkpointed before field repair; exhaustion may deliver partial results without claiming completeness.
+When the frozen Skill includes a repair contract, isolated scenario, trigger and response_refs support targeted field patches. Only affected Evidence and source context are submitted; the host permits assigned field changes only and fully revalidates the merged receipt. Patches bind the original receipt hash; invalid output retains the usable original. Ordinary extraction is prioritized and repairs use separate batches under the same input budgets. Other isolation retains the existing bounded receipt repair.
+Delivery includes the patch Schema and field_repairs.jsonl lineage. run_metrics records growth blockers, resource pressure, input preparation, acceptance, observed remote stages and receipt consumption. Unobserved OV internal stages are not assigned inferred durations.
+Older jobs retain their frozen policy version and repair behavior.
+Rate limiting uses its separate five-attempt transport budget and bounded backoff. Accepted units are not re-extracted. Legacy frozen options keep fixed batches and do not enable field repair.
+
+A trigger describes the start of the whole method; its references cannot follow the first action. Intermediate responses may support conditions or the process description.
+Field isolation retains specific reasons. Recovery clears the current error and preserves the previous attempt error separately.
+Output under the job's `dialogue_output_root` includes original cases, Evidence, coverage, issues, schemas, manifest and run_metrics.
+`run_metrics.json` includes consumption and adaptive decisions. PG checkpoints the same state, so Worker restarts preserve batch history.
+One business stage may still involve multiple internal OV model calls. Token figures use the pipeline scope and are not total account consumption.
+
+
+## S2 dialogue dimensions
+
+On the mining overview page (挖掘总览), a tenant administrator pastes the complete [S2 compiler Skill](../../../team_miner/skill_miner/compiler_skills/taikang-dialogue-dimensions-s2/SKILL.md), including its frontmatter, into the compiler editor (Skill 挖掘编译指令) and clicks 保存参数与编译指令. Once the page displays `te-dialogue-dimensions.v2`, create the job. This setting applies to new jobs in the tenant.
+One `POST /api/mining/jobs` drives extraction, shared-dimension matching, centralized registration, exhaustive source audit, bounded revision and candidate rubrics. It creates no Skill Candidate or Test Dataset.
+Valid custom compiler text is frozen unchanged; existing v1 jobs retain their protocol routing.
+
+Input is a registered whitelist `model_cases` source. The Worker verifies the parent manifest and every source digest.
+For raw JSONL, provide `raw_dialogue_uri` beneath the same registered source; preparation runs within the same accepted operation.
+Inline raw input is also supported through `dialogue_input: {"format":"jsonl", "filename":"cases.jsonl", "content_base64":"…"}` (xlsx is supported). The same Worker task prepares and processes it.
+Historical findings, dimensions, scores and evaluations never enter model input. Original cases use `taikang.dialogue-case.v1`; compact model views preserve every source character and sentence identity.
+
+New jobs freeze the complete Skill, configuration revision and budgets. Each model packet performs only extract, propose, match, register, audit, revise or rubric.
+Packets are capped at 12,000 characters and 48,000 bytes. Each Compile contains at most four packets and 32,000 characters, with one file Map and Finalize.
+Discovery is limited to two rounds and revision to one. Successful extraction is never repeated. Oversized complete cases remain capacity_pending without truncation.
+Unknown submissions reconcile with their original idempotency key; only failed units receive up to two repairs.
+
+Registration compares the current directory page by page; incomplete comparison cannot authorize a new dimension.
+Semantic revisions create versions and recheck every case. N/A means not applicable and NE means insufficient evidence; neither is zero.
+Rubrics are candidate standards pending independent calibration. No case scores, weights or totals are computed.
+Output lives under `analysis/dialogue_dimensions_s2`, with dimensions, rubrics, methods, findings, memberships, audit, coverage, issues, lineage, sources, manifest, validation and run_metrics.
+PG is authoritative for jobs, receipts, versions and statistics. OV stores input and delivery artifacts.
+Local failures produce partial delivery and never count unprocessed cases as complete.
+
+Evidence references bind exact sentences and case versions, retaining triggers, HWP actions and responses. Representative selection keeps whole turns within packet budgets; representative_selections records omissions. Packet-local uncovered findings are checked against the full registry before proposing additions; gap_reviews records these comparisons.
+If one Evidence item and its candidate cards exceed the packet budget, matching uses candidate pages and combines decisions only after every page is received. match_reviews retains page decisions; missing pages remain pending.
+Uncertain Evidence continues through bounded matching. Unresolved Evidence or gaps and pending rubrics make delivery partial. rubric_readiness and independent calibration are reported separately.
+
+When a remote Compile fails because of model-account rate limiting and produces no receipt, a separate transport budget allows up to five retries by default, with delays of 60, 120, 240, 480 and 480 seconds. Rate limiting does not consume semantic repair attempts or become a business repair instruction; accepted children are not repeated. Exhaustion leaves the unit deferred and delivery partial. transport_retries reports the retry count.
+
+`GET /api/mining/settings` exposes execution_protocol, default_version, default_sha256, effective_sha256 and migration_status. S2 has candidate_mode=none.
+For a one-time switch to S2 in a specific tenant, apply schema 027, then run `scripts/migrate_dialogue_dimensions_default.py --tenant <tenant> --expected-revision <revision>`. The script saves the S2 compiler and backs up the previously effective compiler text.
+
+The separate `POST /api/mining/dialogue-datasets` preparation API remains available for XLSX and JSONL and returns 202.
+Supply output_uri, format and content_base64; JSONL also supports source_uri. Raw files are limited to 20 MiB.
+
 These console-internal interfaces manage OpenViking Compile rounds and human Evidence supplements. They require a valid console Session Cookie and either `tenant_admin` in the selected tenant or `platform_admin`. Ordinary members and tenant machine credentials cannot call these management interfaces. The Agent data-plane protocol is unchanged.
 
 `team_miner/api/` composes the interfaces. Skill mining lives in `team_miner/skill_miner/`, separately from knowledge base mining in `team_miner/knowledge_miner/`. Jobs, rounds, supplements and artifact content persist through the [PostgreSQL Repository](../../../team_miner/skill_miner/repository.py); temporary working directories are rebuildable caches. See [Multi-round Skill Mining](../guides/17-multi-round-skill-mining.md) for the workflow.
 
-## Default delivery and candidate eligibility
+## Historical Skill compiler delivery and candidate eligibility
 
-The current default compiler is the knowledge-point Skill compiler in `knowledge_compiler_v8.py`, exposed through `team_miner/skill_miner/knowledge_compiler.py`. Its `completion_policy: te-compile-finished.v1` records mining completion after remote Compile completion and persistence of returned artifacts. Content acceptance, Test Datasets and human approval are not completion gates. This mode does not require `benchmark.json`; its inventory explicitly reports `content_validated=false` and `can_submit=false`.
+The historical knowledge-point Skill compiler remains in `knowledge_compiler_v8.py`, exposed through `team_miner/skill_miner/knowledge_compiler.py`. Its `completion_policy: te-compile-finished.v1` records mining completion after remote Compile completion and persistence of returned artifacts. Content acceptance, Test Datasets and human approval are not completion gates. This mode does not require `benchmark.json`; its inventory explicitly reports `content_validated=false` and `can_submit=false`.
 
 Mining completion therefore does not establish Candidate Review eligibility. The capability plan,12–24 Cases and human Evidence question contracts below apply to jobs explicitly using that review contract. Delivery-only packages cannot be submitted directly, and TE does not invent evaluations or Cases to make them eligible. Within the round limit, explicit revision requirements can start another round without empty automatic continuation. Review-capable packages must pass revalidation of the selected independent candidate before submission.
 
@@ -44,7 +107,7 @@ The tenant's `miner` module configuration is required. Missing configuration ret
 
 ## Create a job
 
-The main fields of `POST /api/mining/jobs` are:
+The main fields of `POST /api/mining/jobs` follow. Round and Skill count controls apply to historical custom compilers; S2 uses one job without human checkpoints or Skill count targets:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
@@ -56,7 +119,7 @@ The main fields of `POST /api/mining/jobs` are:
 | `mining_mode` | string | `auto` discovery (default), `single` one complete Skill, or `target` requested count |
 | `mining_direction` | string | Up to 4000 characters; optional in auto/target, required complete-method goal in single |
 | `target_skill_count` | integer/null | Required integer 1–100 in target, fixed to 1 in single, null or omitted in auto |
-| `runtime_timeout_seconds` | integer | Round execution budget, 60–7200 seconds, default3600; not an ETA |
+| `runtime_timeout_seconds` | integer | Execution budget (whole job for S3, per round for historical workflows), 60–259200 seconds (up to 72 hours), default259200 (72 hours); editable in web settings or at job creation; not an ETA |
 
 Whole-round jobs use `execution_protocol: "te-native-mining.v1"`: one normal Compile per round, full initial construction, then incremental updates of the same `stable_output_uri` using current supplements, implicated originals and changed revision context. `max_rounds` is an upper bound; an empty question list finishes mining without an empty extra round.
 
@@ -66,7 +129,7 @@ Saved custom business instructions remain unchanged and do not require a reset f
 
 Jobs using the multi-candidate review contract use `candidate_contract_version: 2`. One native Compile plans complete independent methods and generates their artifacts. Counts follow goals and sources rather than files, customer profiles or substeps, without the old host eight-candidate batch limit. Insufficient support remains explicit rather than forcing a count.
 
-When a previously saved custom compiler Skill still uses the single-candidate contract, new jobs retain `candidate_contract_version: 1` with a compatibility warning. Reset to the current default compiler Skill to enable multiple candidates in subsequently created jobs. Existing jobs retain their frozen contracts.
+When a previously saved custom compiler Skill still uses the single-candidate contract, new jobs retain `candidate_contract_version: 1` with a compatibility warning. Resetting to the default selects S3 behavior evidence extraction for new jobs. Existing jobs retain their frozen contracts.
 
 Whole-round execution lives in [native rounds](../../../team_miner/skill_miner/native_round.py) and the [compiler Skill](../../../team_miner/skill_miner/native_compiler.py). Per-method METHOD.json receipts aggregate into the existing capability plan. Test Dataset Markdown is deterministically rendered from validated JSON. Lost acceptance is reconciled by the original key; only explicit artifact-validation failures or truncated output permit at most two whole-task repairs per round. Dependency, source, authentication, transport and unknown failures retain structured diagnostics without becoming new business instructions, preserving original requests, errors and results.
 

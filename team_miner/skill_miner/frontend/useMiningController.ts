@@ -34,7 +34,7 @@ export function useMiningController({
   const { config } = mining;
 
   const [rounds, setRounds] = useState(3);
-  const [runtimeTimeout, setRuntimeTimeout] = useState(3600);
+  const [runtimeTimeout, setRuntimeTimeout] = useState(259200);
   const [humanCheckpoints, setHumanCheckpoints] = useState(true);
   const [taskName, setTaskName] = useState("");
   const [miningMode, setMiningMode] = useState<"auto" | "single" | "target">("auto");
@@ -48,6 +48,7 @@ export function useMiningController({
   const [jobActionPending, setJobActionPending] = useState(false);
   const nativeRetryPending = useRef(false);
   const nativeRetryRequest = useRef<{ signature: string; id: string } | null>(null);
+  const dialogueResumeRequest = useRef<{ signature: string; id: string } | null>(null);
   const [deleteJob, setDeleteJob] = useState<MiningJob | null>(null);
   const [jobDeleting, setJobDeleting] = useState(false);
   const [checkpointAnswers, setCheckpointAnswers] = useState<Record<string, string>>({});
@@ -84,7 +85,7 @@ export function useMiningController({
     if (!config) return;
     if ((!defaultsInitialized.current || !createJobOpen) && config.max_rounds_default) {
       setRounds(config.max_rounds_default);
-      setRuntimeTimeout(config.runtime_timeout_seconds_default || 3600);
+      setRuntimeTimeout(config.runtime_timeout_seconds_default || 259200);
       defaultsInitialized.current = true;
     }
     const next = preferredInputDir && config.input_dirs.includes(preferredInputDir)
@@ -208,11 +209,12 @@ export function useMiningController({
           source_id: selectedSource?.source_id || "",
           input_dir: inputDir,
           max_rounds: rounds,
-          human_checkpoints: humanCheckpoints,
+          human_checkpoints: ["te-dialogue-dimensions.v2", "te-dialogue-evidence.v1"].includes(config?.execution_protocol || "") ? false : humanCheckpoints,
           runtime_timeout_seconds: runtimeTimeout,
-          mining_mode: miningMode,
-          mining_direction: miningDirection.trim(),
-          target_skill_count: miningMode === "single" ? 1 : miningMode === "target" ? targetSkillCount : null,
+          mining_mode: ["te-dialogue-dimensions.v2", "te-dialogue-evidence.v1"].includes(config?.execution_protocol || "") ? "auto" : miningMode,
+          mining_direction: ["te-dialogue-dimensions.v2", "te-dialogue-evidence.v1"].includes(config?.execution_protocol || "") ? "" : miningDirection.trim(),
+          target_skill_count: ["te-dialogue-dimensions.v2", "te-dialogue-evidence.v1"].includes(config?.execution_protocol || "") ? null
+            : miningMode === "single" ? 1 : miningMode === "target" ? targetSkillCount : null,
         }),
       });
       const created = response.jobs?.[0];
@@ -230,10 +232,19 @@ export function useMiningController({
   }
 
   async function resumeJob(job: MiningJob) {
+    if (jobActionPending) return;
     setJobActionPending(true);
     try {
+      let body: string | undefined;
+      if (job.execution_protocol === "te-dialogue-dimensions.v1") {
+        const signature = JSON.stringify([job.job_id, job.dialogue_recovery_epoch ?? 0, job.finished_at]);
+        if (dialogueResumeRequest.current?.signature !== signature) {
+          dialogueResumeRequest.current = { signature, id: createRequestId() };
+        }
+        body = JSON.stringify({ request_id: dialogueResumeRequest.current.id });
+      }
       const response = await api<{ job: MiningJob }>(`/api/mining/jobs/${encodeURIComponent(job.job_id)}/resume`,
-        { method: "POST" });
+        body ? { method: "POST", body } : { method: "POST" });
       setSelectedJob(response.job);
       await mining.refreshJobs(false);
       toastOk("已从失败断点恢复", "保留当前轮输入、已完成产物与未解决问题。");

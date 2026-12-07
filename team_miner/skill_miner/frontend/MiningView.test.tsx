@@ -45,12 +45,13 @@ type FixtureJob = Omit<ReturnType<typeof waitingJob>, "pending_checkpoint"> & {
   pending_checkpoint: ReturnType<typeof waitingJob>["pending_checkpoint"] | null;
 };
 
-function installApi(job: FixtureJob | null, onAction?: (path: string, body: Record<string, any>) => unknown) {
+function installApi(job: FixtureJob | null, onAction?: (path: string, body: Record<string, any>) => unknown, protocol = "") {
   let current = job;
   mockedApi.mockImplementation(async (path: string, init?: RequestInit) => {
     if (path === "/api/mining/config") return {
+      execution_protocol: protocol,
       max_rounds_default: 3, max_rounds_range: [1, 5],
-      runtime_timeout_seconds_default: 3600, runtime_timeout_seconds_range: [60, 7200],
+      runtime_timeout_seconds_default: 259200, runtime_timeout_seconds_range: [60, 259200],
     };
     if (path === "/api/mining/input-sources") return { sources: [source] };
     if (path === `/api/mining/input-sources/${source.source_id}`) return { source };
@@ -89,6 +90,38 @@ describe("MiningView real mining rounds", () => {
     vi.mocked(toastErr).mockClear();
   });
   afterEach(cleanup);
+
+  it("uses the saved 72-hour whole-job deadline by default for S3", async () => {
+    const created = vi.fn(() => ({ jobs: [] }));
+    installApi(null, created, "te-dialogue-evidence.v1");
+    render(<MiningView active page="jobs" />);
+    fireEvent.click(await screen.findByRole("button", { name: "新建 Skill 挖掘" }));
+    const dialog = await screen.findByRole("dialog", { name: "新建行为 Evidence 提取任务" });
+    const timeout = within(dialog).getByRole("spinbutton", { name: /任务总运行期限/ });
+    expect(timeout).toHaveValue(259200);
+    expect(timeout).toHaveAttribute("max", "259200");
+    fireEvent.click(within(dialog).getByRole("button", { name: "创建任务" }));
+    await waitFor(() => expect(created).toHaveBeenCalledWith("/api/mining/jobs", expect.objectContaining({
+      runtime_timeout_seconds: 259200, human_checkpoints: false,
+    })));
+  });
+
+  it("creates S2 jobs without legacy Skill count or human checkpoint controls", async () => {
+    const action = vi.fn(() => ({ jobs: [] }));
+    installApi(null, action, "te-dialogue-dimensions.v2");
+    render(<MiningView active page="jobs" />);
+    await screen.findByText(/从原始白名单对话创建任务/);
+    fireEvent.click(screen.getByRole("button", { name: "新建 Skill 挖掘" }));
+    const dialog = await screen.findByRole("dialog", { name: "新建优秀对话维度任务" });
+    expect(within(dialog).queryByRole("combobox", { name: "挖掘模式" })).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole("checkbox")).not.toBeInTheDocument();
+    const create = within(dialog).getByRole("button", { name: "创建任务" });
+    await waitFor(() => expect(create).toBeEnabled());
+    fireEvent.click(create);
+    await waitFor(() => expect(action).toHaveBeenCalledWith("/api/mining/jobs", expect.objectContaining({
+      mining_mode: "auto", mining_direction: "", target_skill_count: null, human_checkpoints: false,
+    })));
+  });
 
   it("shows actual whole-round Compile admissions separately from validated host subtasks", async () => {
     installApi({ ...waitingJob(1, 2, false), status: "running", pending_checkpoint: null, rounds: [],
@@ -216,19 +249,22 @@ describe("MiningView real mining rounds", () => {
     expect(screen.getByRole("button", { name: "保存修改" })).toBeDisabled();
   });
 
-  it("creates an actual round cap and enables human Evidence checkpoints", async () => {
+  it("creates a 72-hour round budget and enables human Evidence checkpoints", async () => {
     const created = vi.fn(() => ({ jobs: [] }));
     installApi(null, created);
     render(<MiningView active page="jobs" />);
     fireEvent.click(await screen.findByRole("button", { name: "新建 Skill 挖掘" }));
     const slider = await screen.findByRole("slider", { name: /挖掘轮数上限/ });
     fireEvent.change(slider, { target: { value: "2" } });
+    const timeout = screen.getByRole("spinbutton", { name: /单轮运行期限/ });
+    expect(timeout).toHaveAttribute("max", "259200");
+    fireEvent.change(timeout, { target: { value: "259200" } });
     expect(screen.getByRole("checkbox", { name: /有补证问题时等待人工补充 Evidence/ })).toBeChecked();
     expect(screen.getByText(/运行期限用于保护预算，不代表预计完成时间/)).toBeInTheDocument();
     expect(screen.queryByText(/内部证据复核次数提示/)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "创建任务" }));
     await waitFor(() => expect(created).toHaveBeenCalled());
-    expect(created.mock.calls[0]).toEqual(["/api/mining/jobs", expect.objectContaining({ max_rounds: 2, human_checkpoints: true, runtime_timeout_seconds: 3600 })]);
+    expect(created.mock.calls[0]).toEqual(["/api/mining/jobs", expect.objectContaining({ max_rounds: 2, human_checkpoints: true, runtime_timeout_seconds: 259200 })]);
   });
 
   it("uses saved native defaults with source choices supplied entirely by the OV registry", async () => {
@@ -236,7 +272,7 @@ describe("MiningView real mining rounds", () => {
     installApi(null, created);
     const baseApi = mockedApi.getMockImplementation()!;
     mockedApi.mockImplementation(async (path: string, init?: RequestInit) => path === "/api/mining/config" ? {
-      max_rounds_default: 2, max_rounds_range: [1, 5], runtime_timeout_seconds_default: 600, runtime_timeout_seconds_range: [60, 7200],
+      max_rounds_default: 2, max_rounds_range: [1, 5], runtime_timeout_seconds_default: 600, runtime_timeout_seconds_range: [60, 259200],
     } : baseApi(path, init));
     render(<MiningView active page="jobs" />);
     fireEvent.click(await screen.findByRole("button", { name: "新建 Skill 挖掘" }));
@@ -663,6 +699,28 @@ describe("MiningView accepted Worker operations", () => {
     vi.mocked(toastOk).mockClear();
   });
   afterEach(cleanup);
+
+  it("reuses a stable request ID when the original dialogue resume button loses its response", async () => {
+    const current = { ...waitingJob(1, 1, false), status: "interrupted", pending_checkpoint: null,
+      can_resume: true, execution_protocol: "te-dialogue-dimensions.v1", dialogue_recovery_epoch: 0,
+      finished_at: "2026-11-10T06:00:00Z" };
+    const action = vi.fn()
+      .mockRejectedValueOnce(new Error("lost response"))
+      .mockResolvedValueOnce({ job: { ...current, status: "preparing", can_resume: false,
+        dialogue_recovery_epoch: 1, finished_at: "" } });
+    installApi(current, action);
+    render(<MiningView active page="jobs" />);
+    fireEvent.click(await screen.findByRole("button", { name: /真实多轮挖掘/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "从断点恢复" }));
+    await waitFor(() => expect(toastErr).toHaveBeenCalledWith("恢复任务失败", "lost response"));
+    fireEvent.click(screen.getByRole("button", { name: "从断点恢复" }));
+    await waitFor(() => expect(toastOk).toHaveBeenCalledWith("已从失败断点恢复", expect.any(String)));
+    expect(action).toHaveBeenCalledTimes(2);
+    const first = action.mock.calls[0][1];
+    expect(first).toEqual({ request_id: expect.any(String) });
+    expect(first.request_id).toMatch(/^[0-9a-f-]{36}$/i);
+    expect(action.mock.calls[1][1]).toEqual(first);
+  });
 
   it("keeps creation pending until its Worker receipt contains a business job", async () => {
     installApi(null);
@@ -1178,7 +1236,9 @@ describe("OpenViking mining settings", () => {
     const rounds = await screen.findByRole("spinbutton", { name: "默认挖掘轮数上限" });
     expect(rounds).toHaveAttribute("max", "5");
     fireEvent.change(rounds, { target: { value: "2" } });
-    fireEvent.change(screen.getByRole("spinbutton", { name: "默认单轮运行期限（秒）" }), { target: { value: "600" } });
+    const timeout = screen.getByRole("spinbutton", { name: "默认单轮运行期限（秒）" });
+    expect(timeout).toHaveAttribute("max", "259200");
+    fireEvent.change(timeout, { target: { value: "259200" } });
     fireEvent.change(screen.getByRole("textbox", { name: "Skill 挖掘编译指令" }), { target: { value: "Review source Evidence." } });
     expect(screen.getAllByRole("spinbutton")).toHaveLength(2);
     expect(screen.queryByText("模型瞬时错误重试次数")).not.toBeInTheDocument();
@@ -1187,7 +1247,7 @@ describe("OpenViking mining settings", () => {
     await waitFor(() => expect(requests[0]).toEqual({
       path: "/api/mining/settings", body: {
         expected_revision: 7,
-        pipeline: { max_rounds: 2, runtime_timeout_seconds: 600 },
+        pipeline: { max_rounds: 2, runtime_timeout_seconds: 259200 },
         prompts: [{ id: "ov_compile", prompt: "Review source Evidence." }],
       },
     }));

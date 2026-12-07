@@ -11,6 +11,7 @@ from team_miner.skill_miner.repository import make_repository
 from teamEvolver.openviking import OpenVikingResult
 from teamEvolver.runtime.services import build_services
 from teamEvolver.runtime.worker import process_once
+from tests.miner.skill_miner.support.mining_settings import select_compiler
 from tests.support.app import H, _login, _pod
 from tests.support.postgres import _run
 
@@ -49,6 +50,8 @@ def test_create_job_receipt_frozen_assets_and_restart_then_stop_before_compile(p
     source = register_source(pg_env)
     with _pod(pg_env, tmp_path, monkeypatch, pod="a") as client:
         _login(client, bootstrap=True)
+        from team_miner.skill_miner.knowledge_compiler import SKILL_BODY
+        select_compiler(client, SKILL_BODY)
         body = {"source_id": source["source_id"], "input_dir": ROOT, "name": "课程练习", "max_rounds": 2}
         first = client.post("/api/mining/jobs", headers={**H, "Idempotency-Key": "create-once"}, json=body)
         assert first.status_code == 202, first.text
@@ -130,3 +133,27 @@ def test_operation_payload_tampering_is_rejected_before_external_io(pg_env, tmp_
     row = _run(pg_env, "default", lambda conn: services.tasks.get(conn, task_id=identifier))
     assert row["status"] == "retry_wait"
     assert "ValueError" in row["error_code"]
+
+
+@pytest.mark.postgres
+def test_s2_acceptance_freezes_body_and_budgets(pg_env, tmp_path, monkeypatch):
+    import json
+
+    from team_miner.skill_miner.dialogue_dimensions.v2.input_view import DEFAULTS
+    from team_miner.skill_miner.dialogue_dimensions.v2.resource import SKILL_BODY
+
+    source = register_source(pg_env)
+    with _pod(pg_env, tmp_path, monkeypatch, pod="s2") as client:
+        _login(client, bootstrap=True)
+        saved = select_compiler(client, SKILL_BODY)
+        assert saved["execution_protocol"] == "te-dialogue-dimensions.v2"
+        response = client.post("/api/mining/jobs", headers=H,
+                               json={"source_id": source["source_id"], "input_dir": ROOT, "name": "S2"})
+        assert response.status_code == 202, response.text
+        identifier = response.json()["job_id"]
+    monkeypatch.setitem(DEFAULTS, "packet_input_chars", 999)
+    raw = _run(pg_env, "default", lambda conn: conn.fetchval(
+        f"SELECT content FROM {pg_env.schema}.storage_objects WHERE key=$1", "skill_miner/payload/" + identifier))
+    payload = json.loads(bytes(raw))
+    assert payload["settings"]["compiler_body_snapshot"] == SKILL_BODY
+    assert payload["settings"]["s2_options"]["packet_input_chars"] == 12000
