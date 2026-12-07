@@ -415,8 +415,7 @@ class ManagedAgentsSession:
         config = self.record["config"]
         historical_graph = self.record["agent_graph"]
         graph = self.record.get("execution_agent_graph", historical_graph)
-        capability = self.cap["replay_capability"](config, graph,
-                                                  self.record["replay_environment"])
+        capability = self.cap["replay_capability"](config, graph, self.record["replay_environment"])
         if not capability["supported"]:
             raise ReplayUnsupported(capability["reason"])
         self.client = await self.cap["client"](self.record)
