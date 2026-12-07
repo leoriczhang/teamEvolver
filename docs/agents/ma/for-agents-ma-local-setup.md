@@ -138,7 +138,21 @@ args=(--config "$spec" --env-file "$HOME/.arkagent/config.env")
 "${ma[@]}" status "${args[@]}"
 ```
 
-`plan` 只预览。通用模板开启自动进化与评估、保留人工发布；需保留现有策略时，执行 `apply` 前也移除相应配置段。任务尚在运行时稍后再查 `status`，不用重复 `apply`。
+`plan` 只预览。**在 `apply` 前核对私有模板的 `skills` 段**：通用示例设置自动进化、最少 2 个会话、最少 1 位用户、手动评估、人工发布，与新租户默认值不同。用户未要求改策略时，从私有副本移除 `skills` 段，保留租户现值；不要等自动进化开启后才问用户。任务尚在运行时稍后再查 `status`，不用重复 `apply`。
+
+### 第一次进化前：报当前值、预览一轮，再按用户决定执行
+
+1. **先读。** 用目标租户的管理身份和 `X-Tenant-Id` 请求 `GET /api/skill-evolution/settings`，读取 `revision`、`evolve`、`validation`。按下表报**该租户实值**；表中的默认值只用于解释。已有策略不要用新租户默认值覆盖。
+
+   | 问用户什么 | 字段与取值 |
+   |---|---|
+   | 哪个连接、哪个 Skill、哪些版本和业务时间可作为证据？ | `evolve.ma_evidence_ranges`。按本节的范围预览给出版本下限、时间起点及其时区。最近 5 版加七天前零点是首次建议，不是已保存规则。 |
+   | 同一条做法至少要几个独立会话、几位可识别用户支持？ | `evolve.min_group_sessions`、`evolve.min_group_users`，新租户均为 2，接口均允许 1–100。单条跨会话做法至少要 `max(2, min_group_sessions)` 个独立来源；标记跨用户至少要 `max(2, min_group_users)` 位已知用户。全部身份未知的独立 MA 来源只能标记为跨会话。达到门槛仍需提案判断是否值得改。 |
+   | 这轮最多取多少？要不要自动跑下一轮？ | `evolve.evolution_max_sessions` 默认 100，Worker 实际限制 1–200。`evolve.evolution_trigger_mode` 默认 `manual`；`automatic` 下 `evolve.evolution_interval_seconds` 默认 600 秒，可设 60–604800 秒。间隔到达仍须满足调度条件。 |
+   | 有候选以后，自动提交评估吗？评估后自动发布吗？ | `validation.auto_evaluate` 默认 `false`；`validation.publish_mode` 默认 `manual`，也可设 `automatic`。分别确认；自动提交评估不代表已经运行 True Replay。 |
+
+2. **再改。** 用户要求调整时，只提交已确认的字段。例如把证据门槛提高到 3 个独立会话，向同一路径 `PUT`：`{"revision": <刚读取的 revision>, "evolve": {"min_group_sessions": 3}}`。写后再 GET 核对；409 时重读。切换自动模式前说明调度器后续可能自行启动。仅要求查看则不写。
+3. **最后报数。** `GET /api/skill-evolution/preview`，报出当前待处理 `eligible`、每轮上限 `limit`、本轮预计 `batch` 和预计剩余 `remaining`。这是本轮任务输入的预览，不是某个 Skill 的范围匹配数，也不是预计候选数。若 `active_job_id` 非空，先看已有任务，完成后重新预览。用户只确认配置或范围时不触发；明确要跑一轮后才 `POST /api/skill-evolution/trigger`。手动模式有剩余，告知用户可再跑一轮。
 
 ## 5. 把可用环境交给客户
 

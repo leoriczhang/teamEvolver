@@ -6,6 +6,8 @@ Prompt Studio 是控制台「进化链路 → Skills 自进化」页面，用于
 
 ## 流水线
 
+「立即进化」旁显示待处理 Session 总数、本轮预计处理数、每轮上限和预计剩余数。按入库时间从早到晚选取，点击一次只发起一轮。完成后页面重新统计；手动模式还有剩余就再点一次，自动模式等条件满足后调度。预览统计的是输入会话，不保证生成候选。
+
 ```text
 ingest → analyze_session → group
                            ├─ evolve_skill / create_skill ─ (按需 merge) ─┐

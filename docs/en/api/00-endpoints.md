@@ -192,6 +192,7 @@ Details：[09-skills-admin.md](../api/09-skills-admin.md)
 | POST | `/api/skill-evolution/experience/drafts/publish` |
 | GET | `/api/skill-evolution/jobs/{job_id}/result` |
 | GET | `/api/skill-evolution/pipeline` |
+| GET | `/api/skill-evolution/preview` |
 | GET | `/api/skill-evolution/prompts` |
 | GET | `/api/skill-evolution/prompts/{stage_id}` |
 | PUT | `/api/skill-evolution/prompts/{stage_id}` |
@@ -354,4 +355,4 @@ Details：[17-skill-mining.md](../api/17-skill-mining.md)
 | GET | `/api/mining/settings` |
 | POST | `/api/mining/settings` |
 
-Total: 258
+Total: 259

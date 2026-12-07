@@ -6,6 +6,8 @@ Code entry points: `team_skills/api/prompts.py:create_router` (API), `team_skill
 
 ## Pipeline
 
+Next to the evolution button, check how many archived Sessions are pending, the expected batch size, the configured limit, and the estimated remainder. Sessions are selected oldest ingestion first. Each click starts one cycle; the console recounts on completion. In manual mode click again for remaining Sessions. Automatic mode schedules another cycle when its conditions are met. Preview counts describe inputs, not guaranteed candidates.
+
 ```text
 ingest → analyze_session → group
                            ├─ evolve_skill / create_skill ─ (optional merge) ─┐

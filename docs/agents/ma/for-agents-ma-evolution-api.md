@@ -38,6 +38,8 @@
 
 `POST /api/skill-evolution/trigger` 提交一轮 `skill.evolve`。HTTP 返回时拿到的是任务 ID；要到 Worker 完成后，才知道哪些 Skill 有候选、哪些分组跳过。
 
+提交前可先 `GET /api/skill-evolution/preview`。`eligible` 是当前待处理的 Session 数，`limit` 为每轮配置上限，`batch` 是本轮预计取数，`remaining` 是预计留给后续轮次的数量。`active_job_id` 非空时先等该任务完成，再重新预览。预览不预留会话和名额，不触发任务。
+
 | 阶段 / 谁执行 | 实际动作 |
 |---|---|
 | ① API 受理 | 校验租户管理员权限；请求体只接受 `session_ids`（最多 200 个正式 ID）和 `reprocess`。在短事务内记录受理时间、操作者和当时的配置 revision，并把任务入队，返回 `202`、`job_id`、`status_url`。客户端重试同一请求可复用 `Idempotency-Key`。 |

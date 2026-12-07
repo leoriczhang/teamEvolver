@@ -138,8 +138,8 @@ function initialView(): ViewKey {
 // Operational views stay together under the evolution overview.
 const DASH_TABS: { key: DashTab; label: string; icon: typeof LayoutDashboard }[] = [
   { key: "overview", label: "总览", icon: LayoutDashboard },
-  { key: "candidates", label: "候选评审", icon: ClipboardCheck },
   { key: "audit", label: "进化审计", icon: History },
+  { key: "candidates", label: "候选评审", icon: ClipboardCheck },
   { key: "filter", label: "过滤审计", icon: Filter },
 ];
 

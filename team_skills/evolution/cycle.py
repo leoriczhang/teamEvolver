@@ -6,7 +6,6 @@ import copy
 import hashlib
 from datetime import datetime, timezone
 
-from session_ingestion.queries import SessionQueries
 from team_replay.fingerprints import execution_provenance
 from team_skills.candidates.repository import CandidateRepository, CandidateStateError
 from team_skills.candidates.static_checks import validate_candidate_bundle
@@ -360,41 +359,9 @@ async def _inputs(task, services, payload, repo):
         saved = await repo.branch(conn, task.task_id, "__inputs__")
     if saved is not None:
         return saved["sessions"]
-    if payload["config"].get("ma_evidence_ranges"):
-        from team_skills.evolution.evidence_range import range_inputs
-        async with services.tx.tenant_tx(task.tenant_id) as conn:
-            selected = await range_inputs(conn, repo, services.tx, payload)
-            await services.tasks.require_current(conn, task)
-            await repo.save_branch(conn, tenant_id=task.tenant_id, command_id=task.task_id, key="__inputs__",
-                                   session_ids=[s["session_id"] for s in selected], result={"sessions": selected})
-        return selected
-    selected, cursor = [], None
-    limit = min(200, max(1, int(payload["config"]["evolution_max_sessions"])))
-    ids = payload.get("session_ids") or None
-    reprocess = payload.get("reprocess") is True and bool(ids)
-    while len(selected) < limit:
-        async with services.tx.tenant_tx(task.tenant_id) as conn:
-            page = await SessionQueries(services.tx).evolution_page(
-                conn, session_ids=ids, after=cursor, limit=200, include_skipped=True,
-            )
-            consumed = await repo.consumed(conn, page)
-        if not page:
-            break
-        for row in page:
-            if not reprocess and (row["session_id"], row["content_hash"]) in consumed:
-                continue
-            # A trigger only includes Sessions that existed at acceptance.
-            if row["ingested_at"].isoformat() > payload["accepted_at"]:
-                continue
-            selected.append({
-                k: v.isoformat() if hasattr(v, "isoformat") else v for k, v in row.items()
-            })
-            if len(selected) == limit:
-                break
-        cursor = page[-1]["ingested_at"], page[-1]["session_id"]
-        if ids or len(page) < 200:
-            break
+    from team_skills.evolution.evidence_range import range_inputs
     async with services.tx.tenant_tx(task.tenant_id) as conn:
+        selected = await range_inputs(conn, repo, services.tx, payload)
         await services.tasks.require_current(conn, task)
         await repo.save_branch(
             conn, tenant_id=task.tenant_id, command_id=task.task_id, key="__inputs__",

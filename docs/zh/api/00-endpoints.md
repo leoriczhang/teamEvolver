@@ -192,6 +192,7 @@
 | POST | `/api/skill-evolution/experience/drafts/publish` |
 | GET | `/api/skill-evolution/jobs/{job_id}/result` |
 | GET | `/api/skill-evolution/pipeline` |
+| GET | `/api/skill-evolution/preview` |
 | GET | `/api/skill-evolution/prompts` |
 | GET | `/api/skill-evolution/prompts/{stage_id}` |
 | PUT | `/api/skill-evolution/prompts/{stage_id}` |
@@ -354,4 +355,4 @@
 | GET | `/api/mining/settings` |
 | POST | `/api/mining/settings` |
 
-共 258
+共 259

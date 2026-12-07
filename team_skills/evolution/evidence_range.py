@@ -58,9 +58,9 @@ def matches(row, rule):
     return False
 
 
-async def range_inputs(conn, repo, tx, payload, *, scheduling=False):
+async def range_inputs(conn, repo, tx, payload, *, scheduling=False, preview=False):
     """Filter before the batch limit. Never admit a different Skill from a recovered Session."""
-    rules = payload["config"]["ma_evidence_ranges"]
+    rules = payload["config"].get("ma_evidence_ranges") or []
     by_connection = {}
     for rule in rules:
         by_connection.setdefault(rule["connection_id"], []).append(rule)
@@ -70,30 +70,32 @@ async def range_inputs(conn, repo, tx, payload, *, scheduling=False):
     ids = payload.get("session_ids") or None
     explicit = bool(ids and payload.get("reprocess"))
     selected, cursor, chosen = [], None, {}
+    eligible = batch = 0
     parents, users, anonymous = set(), set(), set()
     min_sessions = max(1, int(payload["config"].get("min_group_sessions", 2)))
     min_users = int(payload["config"].get("min_group_users", 2))
-    while scheduling or len(selected) < limit:
+    while scheduling or preview or len(selected) < limit:
         page = await SessionQueries(tx).evolution_page(
-            conn, session_ids=ids, after=cursor, limit=200, include_skipped=True, with_scope_meta=True,
+            conn, session_ids=ids, after=cursor, limit=200, include_skipped=True, with_scope_meta=bool(rules),
         )
         if not page:
             break
         consumed = await repo.consumed(conn, page)
-        recoverable = await repo.range_recoverable(conn, page, rules) if consumed else set()
-        processed = await repo.range_receipts(conn, page) if not explicit else set()
+        recoverable = await repo.range_recoverable(conn, page, rules) if rules and consumed else set()
+        processed = await repo.range_receipts(conn, page) if rules and not explicit else set()
         for row in page:
             if row["ingested_at"] > accepted:
-                return False if scheduling else selected
+                break
+            meta = row.get("meta") or {}
             key = row["session_id"], row["content_hash"]
-            connection = row["meta"].get("ma_connection_id")
-            if payload.get("connection_id") and connection != payload["connection_id"]:
+            connection = meta.get("ma_connection_id")
+            if rules and payload.get("connection_id") and connection != payload["connection_id"]:
                 continue
             item = {k: v.isoformat() if isinstance(v, datetime) else v for k, v in row.items()
                     if k not in {"meta", "decision"}}
-            item["ma_parent_session_id"] = row["meta"].get("ma_parent_session_id")
-            item["user_attribution"] = row["meta"].get("user_attribution")
-            item["ma_connection_id"] = connection
+            if rules:
+                item.update(ma_parent_session_id=meta.get("ma_parent_session_id"),
+                            user_attribution=meta.get("user_attribution"), ma_connection_id=connection)
             if connection in by_connection:
                 configured = by_connection[connection]
                 matched = [r for r in configured if matches(row, r)
@@ -116,11 +118,17 @@ async def range_inputs(conn, repo, tx, payload, *, scheduling=False):
             # Branch keys are logical names. Reserve each relevant name for exactly one source
             # connection per cycle, including legacy sources that share a configured name.
             names = ({r["skill_name"] for r in item["ma_evidence_ranges"]} | set(item["other_skills"])
-                     if "ma_evidence_ranges" in item else set(row["meta"].get("used_skills") or ()))
+                     if "ma_evidence_ranges" in item else set(meta.get("used_skills") or ()))
             relevant = names & configured_names
+            eligible += 1
+            if preview and batch >= limit:
+                continue
             if not scheduling and any(chosen.get(name, connection) != connection for name in relevant):
                 continue
             chosen.update(dict.fromkeys(relevant, connection))
+            if preview:
+                batch += 1
+                continue
             if connection and relevant:
                 item["range_connections"] = dict.fromkeys(sorted(relevant), connection)
             if scheduling:
@@ -139,7 +147,10 @@ async def range_inputs(conn, repo, tx, payload, *, scheduling=False):
             selected.append(item)
             if len(selected) == limit:
                 break
-        if len(page) < 200:
+        if len(page) < 200 or page[-1]["ingested_at"] > accepted:
             break
         cursor = page[-1]["ingested_at"], page[-1]["session_id"]
+    if preview:
+        return {"eligible": eligible, "limit": limit, "batch": batch, "remaining": eligible - batch,
+                "mode": payload["config"].get("evolution_trigger_mode", "manual")}
     return False if scheduling else selected

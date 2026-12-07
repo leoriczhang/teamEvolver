@@ -12,6 +12,14 @@ from .repository import EvolutionRepository, lock_key
 _ACTIVE = ("queued", "running", "retry_wait", "waiting_external", "reconciling")
 
 
+async def active_cycle(conn, schema):
+    return await conn.fetchval(
+        f"SELECT t.task_id FROM {schema}.worker_tasks t JOIN {schema}.skill_commands c "
+        "ON c.tenant_id=t.tenant_id AND c.command_id=t.task_id "
+        "WHERE t.kind='skill.evolve' AND t.status=ANY($1::text[]) "
+        "AND c.payload->>'operation' IS NULL ORDER BY t.created_at,t.task_id LIMIT 1", list(_ACTIVE))
+
+
 async def experience_tick(services, *, tenant_id: str) -> dict:
     """Dispatch eligible archives independently of evolution's queue and evidence thresholds."""
     async with services.tx.tenant_tx(tenant_id) as conn:
@@ -59,14 +67,7 @@ async def evolution_tick(services, *, tenant_id: str) -> dict:
             "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
             f"{tenant_id}:skill-evolution-schedule",
         )
-        active = await conn.fetchval(
-            f"SELECT 1 FROM {services.tx.pool.schema}.worker_tasks t "
-            f"JOIN {services.tx.pool.schema}.skill_commands c "
-            "ON c.tenant_id=t.tenant_id AND c.command_id=t.task_id "
-            "WHERE t.kind='skill.evolve' AND t.status=ANY($1::text[]) "
-            "AND c.payload->>'operation' IS NULL LIMIT 1",
-            list(_ACTIVE),
-        )
+        active = await active_cycle(conn, services.tx.pool.schema)
         if active:
             return {"state": "active"}
         now = await conn.fetchval("SELECT clock_timestamp()")

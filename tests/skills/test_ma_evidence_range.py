@@ -43,7 +43,11 @@ def test_confirmed_settings_pin_range_across_pods(pg_env, tmp_path, monkeypatch)
         update = {"revision": initial["revision"], "evolve": {"ma_evidence_ranges": [RULE]}}
         assert a.put(url, headers=H, json=update).status_code == 200
         assert a.put(url, headers=H, json=update).status_code == 409
+        preview = a.get("/api/skill-evolution/preview", headers=H)
+        assert preview.status_code == 200, preview.text
+        assert preview.json()["eligible"] == preview.json()["batch"] == preview.json()["remaining"] == 0
         job = a.post("/api/skill-evolution/trigger", headers=H, json={}).json()["job_id"]
+        assert a.get("/api/skill-evolution/preview", headers=H).json()["active_job_id"] == job
     with _pod(pg_env, tmp_path, monkeypatch, pod="b") as b:
         _login(b, bootstrap=False)
         saved = b.get(url, headers=H).json()
