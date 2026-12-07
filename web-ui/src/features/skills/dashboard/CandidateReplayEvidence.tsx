@@ -9,13 +9,14 @@ export function formatMetric(value: unknown): string {
   return typeof value === "number" && Number.isFinite(value) ? value.toLocaleString() : "不可用";
 }
 
-export function EfficiencyTable({ efficiency }: {
+export function EfficiencyTable({ efficiency, original = false }: {
   efficiency?: NonNullable<EvalResult["replay"]>["efficiency"];
+  original?: boolean;
 }) {
   return (
     <table className="w-full border-collapse text-xs" aria-label="A/B 效率对比">
       <thead className="bg-surface-subtle text-muted-foreground">
-        <tr>{["指标", "基线", "候选", "变化"].map(label => <th key={label} className="px-3 py-2 text-left">{label}</th>)}</tr>
+        <tr>{["指标", original ? "原会话" : "基线", "候选", "变化"].map(label => <th key={label} className="px-3 py-2 text-left">{label}</th>)}</tr>
       </thead>
       <tbody>
         {METRICS.map(([key, label]) => {
@@ -42,7 +43,9 @@ export function BranchEvidence({ title, branch }: { title: string; branch?: Repl
   if (!branch) return <div className="p-3 text-xs text-muted-foreground">{title}：结果不可用</div>;
   return (
     <div className="min-w-0 rounded-lg border border-border bg-surface-subtle p-3">
-      <div className="mb-2 text-xs font-bold">{title}</div>
+      <div className="mb-2 text-xs font-bold">{branch.source === "original_session" ? "对照 · 原始会话" : title}</div>
+      {branch.source === "original_session" && <div className="mb-2 break-all text-xs text-muted-foreground">{branch.session_id}</div>}
+      {branch.status === "historical_waiting" && <p className="mb-2 text-xs text-muted-foreground">等待 MA 完成本轮，约每 10 分钟检查一次。</p>}
       <div className="mb-3 flex flex-wrap gap-3 text-[11px] text-muted-foreground">
         {METRICS.map(([key, label]) => <span key={key}>{label} {formatMetric(branch[key])}</span>)}
       </div>
@@ -59,7 +62,7 @@ export function BranchEvidence({ title, branch }: { title: string; branch?: Repl
       </details>}
       {branch.error && <div className="mb-2 text-xs text-destructive">{branch.error}</div>}
       <details open>
-        <summary className="cursor-pointer text-xs font-semibold">完整回放对话</summary>
+        <summary className="cursor-pointer text-xs font-semibold">{branch.source === "original_session" ? "原始对话" : "完整回放对话"}</summary>
         <div className="mt-2 space-y-2">
           {branch.interactions?.length ? branch.interactions.map((turn, index) => (
             <div key={index} className="rounded border border-border bg-background p-2 text-xs">
@@ -75,7 +78,7 @@ export function BranchEvidence({ title, branch }: { title: string; branch?: Repl
       </details>
       <details open className="mt-3">
         <summary className="cursor-pointer text-xs font-semibold">
-          Checklist · {branch.checklist_report?.satisfied_count ?? 0}/{branch.checklist_report?.total ?? 0}
+          Checklist · {branch.checklist_report?.total ? `${branch.checklist_report.satisfied_count ?? 0}/${branch.checklist_report.total}` : "待判定"}
         </summary>
         <div className="mt-2 space-y-2">
           {(branch.checklist_report?.items || []).map((item, index) => (
@@ -131,10 +134,14 @@ export default function CandidateReplayEvidence({ datasets, sampling, candidateO
                 : dataset.result.verdict === "accept" ? "通过" : dataset.result.verdict === "reject" ? "未通过" : "无法确定"}
             </Pill>
           </summary>
-          {!candidateOnly && <div className="border-t border-border"><EfficiencyTable efficiency={dataset.result.efficiency} /></div>}
+          {!candidateOnly && <div className="border-t border-border"><EfficiencyTable efficiency={dataset.result.efficiency}
+            original={dataset.result.baseline_mode === "original_session"} /></div>}
           <div className="space-y-3 p-3">
             {dataset.inputs.map((input, index) => {
               const pair = dataset.result.cases?.find(caseResult => caseResult.case_id === input.case_id);
+              const sources = input.provenance?.checklist_sources as Record<string, {
+                turn: number; role: "user" | "assistant"; quote: string;
+              }> | undefined;
               return (
                 <div key={input.case_id} className="min-w-0 rounded-lg border border-border p-3">
                   <div className="mb-2 text-[11px] font-semibold text-muted-foreground">
@@ -144,9 +151,23 @@ export default function CandidateReplayEvidence({ datasets, sampling, candidateO
                   {!!input.materials?.length && <div className="mb-2 text-xs text-muted-foreground">
                     材料：{input.materials.map(material => material.path).join("、")}
                   </div>}
+                  {sources && <details className="mb-3 text-xs">
+                    <summary className="cursor-pointer font-semibold">Checklist 原会话依据</summary>
+                    <ul className="mt-2 space-y-2">
+                      {input.checks.filter(check => sources[check.id]).map(check => {
+                        const source = sources[check.id];
+                        return <li key={check.id} className="rounded border border-border p-2">
+                          <div>{check.id} · {check.text}</div>
+                          <blockquote className="mt-1 whitespace-pre-wrap break-words text-muted-foreground">
+                            第 {source.turn} 轮 · {source.role === "user" ? "用户" : "Agent"}：{source.quote}
+                          </blockquote>
+                        </li>;
+                      })}
+                    </ul>
+                  </details>}
                   {!pair && <div className="mb-2 text-xs text-destructive">该 Case 没有完整回放结果。{dataset.result.reason}</div>}
-                  <div className={`grid grid-cols-1 gap-3 ${candidateOnly ? "" : "md:grid-cols-2"}`}>
-                    {!candidateOnly && <BranchEvidence title="A · 基线" branch={pair?.baseline} />}
+                  <div className={`grid grid-cols-1 gap-3 ${candidateOnly && pair?.baseline?.source !== "original_session" ? "" : "md:grid-cols-2"}`}>
+                    {(!candidateOnly || pair?.baseline?.source === "original_session") && <BranchEvidence title="A · 基线" branch={pair?.baseline} />}
                     <BranchEvidence title="B · 候选" branch={pair?.candidate} />
                   </div>
                 </div>

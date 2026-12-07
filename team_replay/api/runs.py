@@ -18,6 +18,7 @@ from ..config import run_options
 from ..contracts import ReplaySpec, ReplayTreatment
 from ..datasets.repository import DatasetRepository
 from ..datasets.schema import DATASET_SCHEMA, normalize_document
+from ..history import skill_history, skill_history_detail
 from ..repository import ReplayRepository
 from .common import ERRORS, accepted, actor, body, error, identity
 from .datasets import present_run
@@ -99,11 +100,19 @@ def create_router(services):
         except ERRORS as exc:
             raise error(exc) from exc
 
+    @router.get("/api/replays/skill")
+    async def history(limit: int = 20, offset: int = 0):
+        async with tx.tenant_tx(current_tenant_id()) as conn:
+            return await skill_history(conn, services, limit=min(100, max(1, limit)), offset=max(0, offset))
+
     @router.get("/api/replays/{domain}/{run_id}")
-    async def detail(domain: str, run_id: str):
+    async def detail(domain: str, run_id: str, view: str = ""):
         try:
             async with tx.tenant_tx(current_tenant_id()) as conn:
-                return await present_run(conn, services, domain, await repo.get(conn, domain, run_id))
+                row = await repo.get(conn, domain, run_id)
+                if domain == "skill" and view == "history":
+                    return await skill_history_detail(conn, services, row)
+                return await present_run(conn, services, domain, row)
         except ERRORS as exc:
             raise error(exc) from exc
 

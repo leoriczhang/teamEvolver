@@ -22,13 +22,26 @@ Changes to MA models, Agents, tools or Environment configurations do not block S
 
 ## Enable Isolated Replay
 
+Ark BYOK model credentials are encrypted in the tenant's TE secret store.
+`replay_model_secret_refs` maps entry model endpoint IDs to secret references.
+Replay preserves the source Session's model settings. Each message carries the
+model credential only after verifying the isolated Session's ownership and
+matching model binding. The MA platform credential and sandbox Vault retain
+their separate roles. Connection readback lists only the configured endpoint IDs.
+
 `default_user_id` is optional. Sessions without a `te-user` tag, channel identity or explicit default attribution receive a stable `unknown.*` identity and display “未知提交人” (unknown submitter). Do not infer a name from conversation text or treat the connection operator as the submitter. Explicit defaults remain supported and are labelled as default attribution in the UI. After changing the default, collect to repair existing Session and ingestion attribution while preserving raw events, analysis stages and timestamps; this metadata correction does not require importing Skills again.
 
 Skill management uses MA Secret Refs to call cloud endpoints. Connector identities are never used as business Session submitters.
 
 Each Worker reserves a separate execution slot for MA discovery, collection and synchronization, so long analysis or Replay work cannot exhaust connection capacity. Slots rotate tenants and aggregate health. A database lease still serializes operations on one connection; waiting for that lease defers work without consuming execution attempts. A Session GET returning 404 preserves accepted history, records `unavailable` and allows the batch to continue. Authentication and service errors retain connection-level failure handling.
 
-New connections enable isolated MA True Replay by default; existing explicit settings remain effective. Baseline and Candidate create two native Sessions using the source Environment and Vault references. An Environment identifies configuration; each Session has its own sandbox. No extra Environment, Vault or copied credentials are required. Legacy `replay_environment_id` / `replay_vault_ids` fields remain readable, but new runs always freeze the source Session references.
+New connections enable isolated MA True Replay by default; existing explicit settings remain effective. Datasets generated from real MA Sessions use the archived conversation as the comparison. Checklist items cite the initial request, later user revisions, or evidenced output. Only the Candidate starts a new isolated Session; its first turn receives the original request and attachments. No messages are sent to the original Session.
+
+The worker releases its slot after submission and checks MA every 10 minutes. The judge waits for the Candidate Session and its child threads to finish the turn. It sends a natural follow-up to the same Candidate Session for unmet requirements and stops when the Checklist passes, the turn limit is reached, or there is a confirmed blocker. The details show observed turn counts. This comparison does not satisfy the controlled two-branch publication gate.
+
+Controlled A/B without an original Session as comparison still executes two branches. Isolated Sessions use the source Environment and Vault references and each has its own sandbox. No extra Environment, Vault or copied credentials are required. Legacy `replay_environment_id` / `replay_vault_ids` fields remain readable.
+
+When an archived Session or its Environment uses TOS, each Replay branch mounts a new writable prefix under `te-replay/` at `/mnt/session/storage`. The original prefix stays unmounted, and attachments remain separate. Replay checks the mount in the Session readback. Sandbox setup verifies that the path is mounted read-write and that a write can be read back before creating `.mount`.
 
 Candidate Validation, Skill / Memory Replay and Dataset execution share Worker input preparation. Missing URL, File, Base64 and text attachments are recovered within the archived source event range and pinned in tenant storage by size and SHA-256. A separate immutable checkpoint preserves recovered inputs across retries. Missing execution snapshots are recovered only from the original native Session. A new Skill without a binding can execute on the source entry Agent; publication keeps its own binding requirements.
 

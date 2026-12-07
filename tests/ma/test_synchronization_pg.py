@@ -151,17 +151,15 @@ def test_reconcile_observes_cloud_without_pushing_old_team_library_versions(pg_e
     asyncio.run(run())
 
 
-def test_cleanup_retires_events_only_after_their_owned_session_is_deleted(pg_env):
+def test_cleanup_retains_viewable_sessions_and_only_deletes_orphaned_resources(pg_env):
     repo = MARepository(pg_env.tx)
     services = build_role_services(role="api", tx=pg_env.tx, config=TeamEvolverConfig())
     deleted = []
 
     def response(request):
-        assert request.url.path.endswith("/sessions/session")
-        if request.method == "DELETE":
-            deleted.append("session")
-            return httpx.Response(200, json={})
-        return httpx.Response(200, json={"id": "session", "status": "idle"})
+        assert request.method == "DELETE" and request.url.path.endswith("/files/orphan")
+        deleted.append("orphan")
+        return httpx.Response(200, json={})
 
     async def run():
         config = validate_config({"display_name": "Notes", "entry_agent_id": "root", "environment_id": "env",
@@ -174,6 +172,10 @@ def test_cleanup_retires_events_only_after_their_owned_session_is_deleted(pg_env
                 ("event", "owned", "replay-event", {"session_id": "session"}, "cleanup_pending", ""),
                 ("active", "active", "replay-event", {"session_id": "other"}, "confirmed", ""),
                 ("foreign", "foreign", "replay-event", {"session_id": "session"}, "confirmed", ""),
+                ("attached", "owned", "replay-file", {}, "cleanup_pending", "attached"),
+                ("unknown", "uncertain", "replay-session", {}, "outcome_unknown", ""),
+                ("uncertain-file", "uncertain", "replay-file", {}, "cleanup_pending", "uncertain"),
+                ("orphan", "orphaned", "replay-file", {}, "cleanup_pending", "orphan"),
             ):
                 await repo.prepare_effect(conn, tenant_id="alpha", connection_id="one", effect_id=ident,
                                           owner_id=owner, kind=kind, intent=intent)
@@ -184,10 +186,13 @@ def test_cleanup_retires_events_only_after_their_owned_session_is_deleted(pg_env
                             transport=httpx.MockTransport(response)) as client:
             await cleanup(services, client, connection)
         async with pg_env.tx.tenant_tx("alpha") as conn:
-            assert (await repo.effect(conn, "session"))["status"] == "cleaned"
-            assert (await repo.effect(conn, "event"))["status"] == "cleaned"
+            assert (await repo.effect(conn, "session"))["status"] == "cleanup_pending"
+            assert (await repo.effect(conn, "event"))["status"] == "cleanup_pending"
+            assert (await repo.effect(conn, "attached"))["status"] == "cleanup_pending"
+            assert (await repo.effect(conn, "uncertain-file"))["status"] == "cleanup_pending"
+            assert (await repo.effect(conn, "orphan"))["status"] == "cleaned"
             assert (await repo.effect(conn, "active"))["status"] == "confirmed"
             assert (await repo.effect(conn, "foreign"))["status"] == "confirmed"
-        assert deleted == ["session"]
+        assert deleted == ["orphan"]
 
     asyncio.run(run())

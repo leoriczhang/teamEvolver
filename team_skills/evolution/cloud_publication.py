@@ -1,7 +1,9 @@
 """Public candidate gate and finalization for a cloud-native Skill command."""
 from team_skills.candidates.repository import CandidateRepository, CandidateStateError
+from team_skills.library.bundle import decode_bundle_payload, diff_skill_bundles, encode_bundle_payload
 from team_skills.library.publication_policy import REPLAY_REQUIRED, full_ab_passed
 
+from .generated_boilerplate import clean_generated_bundle
 from .reset import retire_cloud_baseline
 
 
@@ -36,6 +38,9 @@ async def finalize(conn, tx, task, request, result, binding):
     await guard(conn, tx, task, request)
     if request.get("source") == "experience-review":
         return
+    if request.get("source") == "operator-release" and metadata.get("generated_boilerplate_cleanup"):
+        await _carry_cleanup_forward(conn, tx, task, request, result, binding)
+        return
     boundary = await conn.fetchval("SELECT clock_timestamp()")
     binding["evolution_reset_at"] = boundary.isoformat()
     if metadata.get("candidate_id"):
@@ -52,6 +57,37 @@ async def finalize(conn, tx, task, request, result, binding):
         )
     else:
         await retire_cloud_baseline(conn, tx, tenant_id=task.tenant_id, name=request["name"], item=binding)
+
+
+async def _carry_cleanup_forward(conn, tx, task, request, result, binding):
+    """Keep the pending proposal and its evidence on a boilerplate-only release."""
+    from team_skills.config import load_skills_config
+    from team_skills.evolution.rebase import same_identity
+    from teamEvolver.config_runtime import ConfigRepository
+
+    repo = CandidateRepository(tx)
+    item = await repo.live_for_skill(conn, request["name"])
+    if item is None:
+        return
+    item = await repo.require(conn, item["candidate_id"], for_update=True)
+    identity = {"backend": "managed-agents", "skill_id": binding["id"], "connection_id": task.subject_id}
+    if (item["status"] != "open" or item["base_version"] != request["base_version"]
+            or not same_identity(item, identity)):
+        return  # A concurrent revision can still use the ordinary baseline fusion path.
+    latest = decode_bundle_payload(request["bundle"])
+    draft = clean_generated_bundle(await repo.read_bundle(conn, item["candidate_id"]))
+    config = await load_skills_config(ConfigRepository(tx), conn)
+    await repo.rebase(
+        conn, tenant_id=task.tenant_id, item=item, bundle=draft, limits=config.bundle_limits,
+        base_version=result["version"], detail={
+            "baseline_bundle": encode_bundle_payload(latest),
+            "baseline_identity": {**identity, "version": result["version"]},
+            "baseline_fusion": {"previous_version": item["base_version"], "version": result["version"],
+                                "previous_revision": item["revision"]},
+            "bundle_diff": diff_skill_bundles(latest, draft),
+            "static_validation": {}, "replay_preparation": {},
+        },
+    )
 
 
 async def failed(conn, tx, task, request, code):

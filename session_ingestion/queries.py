@@ -47,6 +47,17 @@ class SessionQueries:
         return {row["session_id"]: (row["connection_id"], row["parent_id"]) for row in rows
                 if row["connection_id"] and row["parent_id"]}
 
+    async def report_sources(self, conn: Any, session_ids: list[str]) -> dict[str, dict]:
+        if not session_ids:
+            return {}
+        rows = await conn.fetch(
+            "SELECT session_id, meta->>'ma_parent_session_id' AS native_session_id,"
+            " meta->>'ma_connection_id' AS connection_id, meta->>'title' AS title, business_time, ingested_at"
+            f" FROM {self._schema}.sessions WHERE session_id=ANY($1::text[])",
+            session_ids,
+        )
+        return {row["session_id"]: dict(row) for row in rows}
+
     async def valuable_activity(self, conn: Any, *, tenant_id: str, start: Any, end: Any) -> dict[str, Any]:
         """Count valuable rows and logical MA sessions in an ingest-time window."""
         row = await conn.fetchrow(
@@ -137,6 +148,20 @@ class SessionQueries:
             until, since, after[0] if after else None, after[1] if after else "", _clamp_limit(limit),
         )
         return [{**dict(r), "judge": _loads(r["judge"])} for r in rows]
+
+    async def dataset_synthesis_sources(self, conn, *, skill_id, since):
+        """Latest archived range per original Session for dataset admission."""
+        return await conn.fetch(
+            "SELECT session_id,content_hash,native_id FROM ("
+            "SELECT DISTINCT ON (native_id) session_id,content_hash,business_time,ingested_at,"
+            "COALESCE(NULLIF(meta->>'ma_parent_session_id',''),session_id) AS native_id "
+            f"FROM {self._schema}.sessions WHERE business_time >= $2 AND content_hash<>'' AND content_ref<>'' "
+            "AND jsonb_typeof(meta->'num_turns')='number' AND meta->'num_turns'>='3'::jsonb "
+            "AND (meta->'available_skills' ? $1 OR meta->'used_skills' ? $1) "
+            "ORDER BY native_id,ingested_at DESC,session_id DESC"
+            ") latest ORDER BY business_time DESC,ingested_at DESC,session_id DESC",
+            skill_id, since,
+        )
 
     async def dataset_page(self, conn, *, filters, after=None, limit=200):
         """Bounded keyset query for Dataset selection, returning immutable refs."""

@@ -2,7 +2,6 @@ import json
 
 import pytest
 
-from team_skills.evolution.experience import distill
 from team_skills.evolution.experience_admission import admitted_sessions
 from team_skills.evolution.manual_experience import distill_selected
 from team_skills.evolution.repository import evidence_projection
@@ -15,8 +14,7 @@ def session(sid, *turns):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("entry", [distill, distill_selected])
-async def test_both_entry_points_use_model_approval_only_for_short_sessions(entry):
+async def test_direct_selection_uses_model_approval_only_for_short_sessions():
     calls = []
 
     class Model:
@@ -34,7 +32,7 @@ async def test_both_entry_points_use_model_approval_only_for_short_sessions(entr
             calls.append(rows)
             return '{"notes":[]}'
 
-    assert await entry(Model(), name="maps", published={"SKILL.md": b"# Maps"}, sessions=[
+    assert await distill_selected(Model(), name="maps", published={"SKILL.md": b"# Maps"}, sessions=[
         session("praised", "做一张路线图", "谢谢，地图可以定稿了"),
         session("three", "制作区域地图", "先看预览", "保留图例"),
         session("too-short", "绘制世界地图", "谢谢"),

@@ -47,17 +47,11 @@ async def recover_owned(client, effect):
 async def delete_owned(client, kind, remote):
     from teamEvolver.managed_agents import MAError
 
-    path = {"replay-session": "sessions", "replay-agent": "agents",
+    path = {"replay-agent": "agents",
             "replay-skill": "skills", "replay-file": "files"}.get(kind)
     if path is None:
         return False
     try:
-        if path == "sessions":
-            current = await client.request("GET", f"sessions/{remote}")
-            if current.get("status") not in {"idle", "terminated"}:
-                await client.request("POST", f"sessions/{remote}/events",
-                                     json={"events": [{"type": "user.interrupt"}]})
-                return False
         if path == "skills":
             versions = await client.listing(f"skills/{remote}/versions")
             for version in sorted(versions, key=lambda v: int(v["version"])):

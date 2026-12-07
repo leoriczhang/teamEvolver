@@ -10,8 +10,10 @@ export interface EvalResult {
   replay_details_omitted?: boolean;
   replay?: {
     validation_method?: "experience_review" | "experience_only" | "candidate_execution" | "full_ab";
+    baseline_mode?: "original_session";
     validation_scope?: string;
     candidate_completed?: number;
+    total?: number;
     ab_completed?: number;
     ab_verdict?: string;
     comparison?: {
@@ -86,6 +88,8 @@ export interface ReplayDecisionPolicy {
 }
 
 export interface ReplaySide {
+  source?: string;
+  status?: string;
   execution_snapshot?: {
     session_id: string;
     agent_id: string;
@@ -135,6 +139,7 @@ export interface ReplayDatasetResult {
   completed: number;
   inputs: WorkbenchDataset["cases"];
   result: {
+    baseline_mode?: "original_session";
     candidate_completed?: number;
     verdict?: "accept" | "reject" | "inconclusive";
     reason?: string;

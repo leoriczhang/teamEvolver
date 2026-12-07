@@ -32,10 +32,22 @@ def prompt_changes(detail: dict, *, tree_sha256: str) -> dict | None:
             "excerpt": excerpt,
         })
     return {
+        "before_tree_sha256": diff.get("before_tree_sha256"),
+        "after_tree_sha256": tree_sha256,
         "rationale": str(detail.get("rationale") or "")[:1000],
         "edit_summary": _summary(detail.get("edit_summary")),
         "files": projected,
         "file_count": len(changes),
+    }
+
+
+def revision_evidence(detail, *, base_version, tree_sha256):
+    detail = detail or {}
+    changes = prompt_changes(detail, tree_sha256=tree_sha256)
+    return {
+        "base_version": base_version,
+        "prompt_changes": changes,
+        "report_source_ids": detail.get("session_ids") or [],
     }
 
 

@@ -123,13 +123,12 @@ it("opens the tenant daily report from the sidebar and shares the selected day",
   render(<App />);
   const nav = await screen.findByRole("navigation", { name: "主导航" });
   fireEvent.click(within(nav).getByRole("button", { name: "进化日报" }));
-  expect(await screen.findByText("这一天没有记录到进化产生的候选修订。")).toBeVisible();
+  expect(await screen.findByText("这个窗口没有记录到候选修订、验证或发布活动。")).toBeVisible();
   expect(new URLSearchParams(window.location.search).get("view")).toBe("daily-evolution-report");
   fireEvent.change(screen.getByLabelText("日报日期"), { target: { value: "2025-08-04" } });
-  fireEvent.click(screen.getByRole("button", { name: "验证与发布" }));
-  expect(await screen.findByText("这一天没有记录到验证或发布活动。")).toBeVisible();
+  expect(await screen.findByRole("button", { name: "导出 HTML" })).toBeEnabled();
   expect(new URLSearchParams(window.location.search).get("report_day")).toBe("2025-08-04");
-  expect(api).toHaveBeenCalledWith(expect.stringContaining("day=2025-08-04&section=outcomes"), expect.any(Object));
+  expect(api).toHaveBeenCalledWith(expect.stringContaining("day=2025-08-04&section=brief"), expect.any(Object));
 });
 
 describe("login restoration", () => {

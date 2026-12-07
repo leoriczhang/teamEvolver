@@ -136,6 +136,7 @@ def _wire_domain_contracts(services):
 
 def _wire_ma_contracts(services):
     from session_ingestion.commands import accept as accept_session
+    from team_ma.prompt_context import current_skill_contract
     from team_ma.queries import freeze, required_targets, session_skill_names
     from team_ma.replay_support import capabilities
     from team_ma.skill_store import CloudSkillProvider
@@ -144,6 +145,8 @@ def _wire_ma_contracts(services):
     from team_skills.transfer.commands import TransferCommands
 
     services.extras.setdefault("cloud_skill_provider", CloudSkillProvider(services))
+    services.extras.setdefault("ma_current_skill_prompt",
+                               lambda tenant, head: current_skill_contract(services, tenant, head))
     services.tx.cloud_skill_provider = services.extras["cloud_skill_provider"]
     from team_skills.evolution.reset import retire_cloud_baseline
     services.extras.setdefault("cloud_skill_changed", lambda conn, tenant, name, item:
@@ -221,6 +224,9 @@ def _wire_ma_contracts(services):
         "ma_prepare_replay", lambda task, cases, name="", **kw: prepare(services, task, cases, name, **kw))
     from team_skills.evolution.model import model_for
     services.extras.setdefault("replay_input_model", lambda tenant: model_for(services, tenant))
+    from team_ma.feishu_inputs import recover_images
+    services.extras.setdefault("dataset_recover_images", lambda tenant, session:
+                               recover_images(services, tenant, session))
     services.extras.setdefault(
         "ma_required_targets", lambda tenant, name, **kw: required_targets(services, tenant, name, **kw))
     services.extras.setdefault("ma_replay_capabilities", lambda tenant, task=None: capabilities(services, tenant, task))
@@ -370,6 +376,7 @@ def _scheduled_tasks(services):
     from session_ingestion.schedule import enqueue_due
     from team_ma.schedule import tick as ma_tick
     from team_memory.schedule import memory_tick
+    from team_replay.datasets.schedule import dataset_synthesis_tick
     from team_skills.evolution.schedule import evolution_tick, experience_tick
 
     logger = logging.getLogger(__name__)
@@ -377,6 +384,7 @@ def _scheduled_tasks(services):
         ("datasource_schedule", lambda tenant: enqueue_due(services, tenant)),
         ("skill_evolution", lambda tenant: evolution_tick(services, tenant_id=tenant)),
         ("skill_experience", lambda tenant: experience_tick(services, tenant_id=tenant)),
+        ("dataset_synthesis", lambda tenant: dataset_synthesis_tick(services, tenant_id=tenant)),
         ("memory_maintenance", lambda tenant: memory_tick(services, tenant_id=tenant)),
         ("managed_agents", lambda tenant: ma_tick(services, tenant_id=tenant)),
     )

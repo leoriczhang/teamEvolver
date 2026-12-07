@@ -119,9 +119,9 @@ async def update_agent(client, effects, ident, expected, skill_versions, child_v
             detaching = name in removed or ident not in expected.get(name, {}).get("agents", [])
             if binding.get("id") and old_ref is None and not detaching:
                 raise ValueError("drift: managed Skill was removed externally: " + name)
-            if old_ref and str(old_ref["version"]) != str(binding["version"]):
+            if old_ref and str(old_ref.get("version")) != str(binding.get("version")):
                 desired = skill_versions.get(name)
-                if not desired or str(old_ref["version"]) != str(desired["version"]):
+                if not desired or str(old_ref.get("version")) != str(desired["version"]):
                     raise ValueError("drift: managed Skill was changed externally: " + name)
         desired = writable_agent(current)
         skills = []
@@ -174,15 +174,14 @@ async def update_agent(client, effects, ident, expected, skill_versions, child_v
 async def cleanup(services, client, connection, *, task=None):
     repo = MARepository(services.tx)
     async with services.tx.tenant_tx(connection["tenant_id"]) as conn:
-        owned = await repo.effects(conn, connection["connection_id"])
+        owned = await repo.orphaned_replay_resources(conn, connection["connection_id"])
         for effect in owned:
-            if (effect["kind"].startswith("replay-") and "/" in effect["owner_id"]
-                    and effect["status"] in {"confirmed", "outcome_unknown"}):
+            if "/" in effect["owner_id"] and effect["status"] in {"confirmed", "outcome_unknown"}:
                 owner_task = await services.tasks.get(conn, task_id=effect["owner_id"].split("/", 1)[0])
                 if owner_task and owner_task["status"] in {"succeeded", "failed", "cancelled"}:
                     await repo.confirm_effect(conn, effect["effect_id"], effect["remote_id"],
                                               effect["receipt"], status="cleanup_pending")
-        pending = await repo.effects(conn, connection["connection_id"], status="cleanup_pending")
+        pending = await repo.orphaned_replay_resources(conn, connection["connection_id"], status="cleanup_pending")
     for effect in reversed(pending):
         remote = effect["remote_id"]
         if not remote:

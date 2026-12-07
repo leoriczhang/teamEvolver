@@ -23,6 +23,8 @@ Entry point: `team_ma/api/__init__.py:create_router`. Console requests require l
 | POST | `/api/ma/connections/{connection_id}/discover` | `{}`, 202 |
 | POST | `/api/ma/connections/{connection_id}/collect` | `{session_ids? , from_timestamp? , to_timestamp?}`, 202; timestamps require timezone |
 | POST | `/api/ma/connections/{connection_id}/reconcile` | `{}`; observes current cloud Skills, Agents and Environment, reconciles effects and cleans owned resources, 202 |
+| POST | `/api/ma/connections/{connection_id}/prompt-evolution` | Administrator requests generation of entry Agent System Prompt edits, `{}`, 202 |
+| GET | `/api/ma/connections/{connection_id}/prompt-evolution` | Administrator reads the last 20 runs, their baseline Agent versions, proposed edits and Session evidence |
 | GET | `/api/ma/connections/{connection_id}/resources` | `kind=skill|agent`, `after`, `limit`; members, managed versions and tree hashes |
 | PUT | `/api/ma/connections/{connection_id}/resources/{skill_name}/bindings` | `{expected_revision, agent_ids}`; existing cloud Skills return 202 + a `ma.skill` Job to bind the latest version and verify readback without a new Skill version; uncreated Skills only save publication targets, using revision zero for new bindings |
 | GET | `/api/ma/connections/{connection_id}/releases` | `limit`; complete / partial releases, readback and error facts |
@@ -51,12 +53,15 @@ MA Skills use the existing [Skill management endpoints](./09-skills-admin.md) fo
 | `vault_ids`, `replay_vault_ids` | Business Vaults; Replay freezes source Session references; legacy Replay IDs no longer control new runs |
 | `user_tag_prefix` | Default `te-user:` |
 | `poll_interval_seconds`, `sync_interval_seconds` | Defaults 60 / 30; range 15–86400 |
+| `prompt_evolution_enabled` | Defaults to false. Enables System Prompt candidate generation under the tenant's automatic Skill evolution policy. Skill evolution receives the current entry and binding Agents' Prompts separately from historical Session Prompts |
 | `replay_enabled`, `replay_environment_id` | Enabled for new connections; runs freeze the source Session environment, ignoring legacy Replay IDs. Explicit disable and pause remain effective |
 | `replay_readonly_mcp` | Exact MCP Server snapshot SHA-256 to verified read-only tool names; applies only with default deny and a matching effective tool allowlist. Changed server configuration or permissions require re-verification |
 | `replay_isolation` | `{mcp?}` external tool isolation; legacy `vaults/custom_tools` fields do not replace native references or an executor |
 | `runtime_binding` | Optional `{skill_name, paths, working_directory, source?, artifact?, packages?, pre_setup?, replace_setup_script?, bootstrap, ready_file, ready_probe_message?}`; `source` defaults to `embedded`; `skill_mount` verifies pinned Skill files; `openviking` downloads an independent tar.xz pinned by `artifact` (`base_url`, `uri`, `sha256`, `bytes`, `files[{path,sha256,bytes}]`), verifies and caches it before bootstrap; optional `packages.apt/pip` lists merge with source packages for MA provisioning before setup; prerequisites up to 32 KiB; replacing source setup defaults to false; optional read-only probe precedes the business task |
 
 One MA origin + entry Agent can be managed by only one tenant. Revision conflicts and target ownership conflicts return 409. Download, isolation and frozen snapshot gaps fail explicitly; publishing gates are not weakened.
+
+Every proposed Prompt edit cites verifiable excerpts from at least two independent archived Sessions. The original passage must exist in the current baseline and in each cited Session's effective Prompt. Candidates are available for review and are never written back to MA by this operation.
 
 `detail.replay_resources` reports source configuration `status` (`ready/unsupported/disabled`), `environment_id` and `vault_ids`, without secrets. Discovery only reads source resources; it creates no Environment, Vault or credential. Acceptance freezes the actual environment configuration and Vault references from the source Session snapshot. Missing historical snapshots require recollection and Case refresh. Two independent Sessions receive the same input and differ only in the target Skill, with shared TOS output configuration removed. Readback checks Vault references and execution fields. Previously created infrastructure remains historical and is outside new Replay cleanup.
 

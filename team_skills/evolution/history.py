@@ -49,7 +49,7 @@ def compact_evaluation(evaluation: dict | None) -> dict | None:
     compact = {key: replay[key] for key in (
         "status", "verdict", "accepted", "reason", "error", "runtime_gate", "sampling",
         "efficiency", "no_regression", "total", "completed", "failed", "succeeded", "case_count",
-        "validation_method", "validation_scope", "validation_scope_kind",
+        "validation_method", "validation_scope", "validation_scope_kind", "baseline_mode",
         "candidate_completed", "ab_completed", "ab_verdict", "comparison",
         "basic_validation", "assessment", "issues", "validation_targets",
     ) if key in replay}
@@ -225,6 +225,7 @@ async def candidate_payload(conn, tx, item: dict, *, compact: bool = False, incl
                 "total": 1 if method == "candidate_execution" and frozen.get("replay_cases")
                 else len(frozen.get("replay_cases") or []),
                 "validation_method": method,
+                **({"waiting_for_ma": True} if task and task["error_code"] == "ma_replay_waiting" else {}),
                 **await ReplayRepository(tx).progress(conn, "skill", item["validate_task_id"]),
             }
             payload["replay_sampling"] = frozen.get("replay_sampling") or {}

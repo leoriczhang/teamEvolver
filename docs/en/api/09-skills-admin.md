@@ -2,7 +2,7 @@
 
 MA Skills use native cloud contents and versions. Select a connection with `connection_id`; it is required for same-name Skills across connections. Queries return `skill_backend: "managed-agents"`, native `skill_id`, latest `version` and actual `bound_version`. Changes to existing Skills go through candidate review. Cloud publication requires version and Agent-reference readback. See [MA API](./24-managed-agents.md).
 
-A cloud version does not by itself mean an Agent has attached it. `bound_versions` records actual member references; an empty mapping means unattached. Job results distinguish deployment using `deployment_status` and `bound_agents`. New Candidates default to the selected connection's entry Agent; manual creation may remain unattached. Identical content reuses the existing version while still checking member references.
+A cloud version does not by itself mean an Agent has attached it. In the Skill list, `agents` lists attached members and `bound_versions` contains their effective current versions. A member with no explicit pin uses the latest native Skill version. Historical Sessions retain only the versions actually recorded. Job results distinguish deployment using `deployment_status` and `bound_agents`. New Candidates default to the selected connection's entry Agent; manual creation may remain unattached. Identical content reuses the existing version while still checking member references.
 
 Non-MA team Skills are stored in PostgreSQL: `skills` holds the current version, `skill_versions` each immutable version, and bundle files are content-addressed. Writes create versions in one transaction and API replicas read the same data. A local runtime-cache failure does not affect committed versions.
 

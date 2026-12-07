@@ -89,6 +89,10 @@ Candidate 验证使用 2 个当次 Case 和最多 3 个历史 Case。当次 Case
 
 数据集保存为不可变 revision（`dataset_revisions`），编辑使用 `expected_revision` 乐观锁。接口见 [ReplayAdapterFactory 与 Replay API](../api/05-replay-branch.md)。
 
+租户可以在 Replay 配置中设置 `dataset_synthesis_automatic: true` 和 `dataset_synthesis_skill: <skill-name>`，开启独立合成。Worker 检查最近 14 天关联该 Skill 的已归档会话，每租户最多同时处理一项，受理间隔至少 5 分钟。通过准入和素材检查的 Case 直接保存到「数据集」，不等候选、评测或发布，也不会自动发起回放。已保存过的来源不会重复合成，删除过的数据集也不会被自动补回。
+
+从历史会话自动合成 Case 时，至少需要三轮有证据的真实交付。有附件的会话当前只支持首轮图片：Worker 优先使用会话已归档的完整图片，缺失的飞书 JPEG 原图可从显式授权的聊天找回。Worker 配置 `TEAMEVOLVER_LARK_CLI` 为 CLI 的绝对路径，配置 `TEAMEVOLVER_FEISHU_IMAGE_SOURCES` 为 `{"tenant-id":{"ma-connection-id":["oc_chat_id"]}}`，并为服务运行身份配置可持续的飞书用户授权。Worker 核对 MA 文件记录及飞书原消息，按 SHA-256 保存实际字节；数据集导出和回放读取保存的副本。图片找不全、校验不一致或出现在后续轮次时，不会生成缺附件的 Case。
+
 ## 相关文档
 
 - [Checklist 门禁](./07-checklist.md)

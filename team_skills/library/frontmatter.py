@@ -67,6 +67,27 @@ def split_skill_md(raw: str, *, strict: bool = False) -> Optional[tuple[str, str
     return split
 
 
+def strip_generated_skill_metadata(text: str) -> str:
+    """Remove legacy default markers from the YAML header without rewriting the file."""
+    match = _FRONTMATTER_RE.match(text)
+    if match is None:
+        return text
+    header = match.group("header")
+    fields = yaml.safe_load(header)
+    if not isinstance(fields, dict):
+        return text
+    markers = set()
+    if fields.get("category") == "general":
+        markers.add("category: general")
+    if fields.get("agent_created") is True:
+        markers.add("agent_created: true")
+    filtered = "".join(line for line in header.splitlines(keepends=True) if line.strip("\r\n") not in markers)
+    if filtered == header:
+        return text
+    ending = "\r\n" if "\r\n" in header else "\n"
+    return text[:match.start("header")] + filtered.removesuffix(ending) + text[match.end("header"):]
+
+
 def _single_line(value: Any) -> str:
     return " ".join(str(value or "").split())
 
@@ -164,8 +185,11 @@ def render_skill_md(
         **dict(extra_frontmatter or {}),
         "name": normalized_name,
         "description": normalized_description,
-        "category": normalized_category,
     }
+    if normalized_category != "general":
+        frontmatter_values["category"] = normalized_category
+    else:
+        frontmatter_values.pop("category", None)
     if isinstance(metadata, dict) and metadata:
         frontmatter_values["metadata"] = metadata
     header = yaml.safe_dump(

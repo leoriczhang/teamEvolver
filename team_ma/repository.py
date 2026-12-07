@@ -303,6 +303,20 @@ class MARepository:
         )
         return {r["remote_id"] for r in rows}
 
+    async def orphaned_replay_resources(self, conn, connection_id, *, owner_id=None, status=None):
+        """Keep any resources that may be linked by a still-viewable Replay Session."""
+        return [_row(r) for r in await conn.fetch(
+            f"SELECT e.* FROM {self.schema}.ma_external_effects e WHERE e.connection_id=$1 "
+            "AND ($2::text IS NULL OR e.owner_id=$2) AND ($3::text IS NULL OR e.status=$3) "
+            "AND e.kind IN ('replay-agent','replay-skill','replay-file') "
+            "AND e.status NOT IN ('cleaned','failed') "
+            f"AND NOT EXISTS (SELECT 1 FROM {self.schema}.ma_external_effects s "
+            "WHERE s.tenant_id=e.tenant_id AND s.connection_id=e.connection_id "
+            "AND s.owner_id=e.owner_id AND s.kind='replay-session' "
+            "AND s.status NOT IN ('failed','cleaned')) "
+            "ORDER BY e.created_at LIMIT 1000", connection_id, owner_id, status,
+        )]
+
     async def retire_session_events(self, conn, connection_id):
         """Deleted Sessions also retire message intents; events have no DELETE API."""
         await conn.execute(
@@ -318,7 +332,7 @@ class MARepository:
     async def discovery_snapshot(self, conn, connection_id, revision):
         # Scheduling/labels do not change a discovered execution target.
         # Auth, endpoint, graph and isolation changes still require discovery.
-        operational = ["display_name", "poll_interval_seconds", "sync_interval_seconds"]
+        operational = ["display_name", "poll_interval_seconds", "sync_interval_seconds", "prompt_evolution_enabled"]
         row = await conn.fetchrow(
             f"SELECT o.checkpoint FROM {self.schema}.ma_operations o "
             f"JOIN {self.schema}.ma_connection_revisions old "

@@ -39,7 +39,7 @@ class TenantCapacity:
             "split": {"session.split"},
             "archive": {"session.archive"},
             "analysis": {"session.analyze"},
-            "evolution": {"skill.evolve", "skill.transfer"},
+            "evolution": {"skill.evolve", "skill.transfer", "ma.prompt"},
             "experience": {"skill.experience"},
             "replay": {"skill.validate", "replay.run", "dataset.run", "memory.replay"},
         }

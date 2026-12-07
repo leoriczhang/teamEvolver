@@ -2,7 +2,7 @@
 
 MA Skill 使用云端原生内容和版本；`connection_id` 查询参数选择连接，跨连接同名时必须指定。查询返回 `skill_backend: "managed-agents"`、原生 `skill_id`、最新 `version` 和成员实际 `bound_version`。发布既有 Skill 的内容变更前先审核候选，云端发布以版本与 Agent 引用回读为准。详见 [MA API](./24-managed-agents.md)。
 
-云端已有版本不等于 Agent 已挂载。`bound_versions` 记录各成员实际引用；空映射表示未挂载。任务结果通过 `deployment_status` 和 `bound_agents` 区分状态。新 Candidate 默认绑定所选连接入口；手工创建未挂载资源仍被允许。内容相同时复用原版本，但不会跳过成员引用核对。
+云端已有版本不等于 Agent 已挂载。Skill 列表的 `agents` 记录已挂载的成员，`bound_versions` 记录当前生效版本。Agent 明确固定了版本时保留该版本；省略版本时按方舟规则回读该 Skill 的最新版本。历史 Session 只保留实际记录的版本。任务结果通过 `deployment_status` 和 `bound_agents` 区分状态。新 Candidate 默认绑定所选连接入口；手工创建未挂载资源仍被允许。内容相同时复用原版本，但不会跳过成员引用核对。
 
 非 MA 团队 Skill 库保存在 PostgreSQL：`skills` 记录当前版本，`skill_versions` 记录每个不可变版本，bundle 文件按内容寻址存储。写入在一个事务内生成新版本，所有 API 副本读取同一份数据；本机运行缓存失败不影响已提交版本。
 

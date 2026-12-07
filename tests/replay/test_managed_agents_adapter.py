@@ -246,7 +246,8 @@ def test_single_agent_pair_pins_recorded_execution_and_only_changes_target_skill
     record = {"connection_id": "one", "config": {"replay_vault_ids": ["source-vault"]}, "agent_graph": graph,
               "environment": {"id": "env", "config": {
                   "type": "cloud", "setup_script": "echo fixed-runtime",
-                  "networking": {"type": "unrestricted"}, "tos": {"bucket": "production", "prefix": "shared"}}},
+                  "networking": {"type": "unrestricted"},
+                  "tos": {"bucket": "production", "prefix": "shared", "region": "cn-beijing"}}},
               "replay_environment": {"id": "env", "config": {
                   "networking": {"type": "limited"}, "tos": {"bucket": "old-replay"}}}, "target_skill_name": "demo",
               "skill_bindings": {"demo": {"id": "original", "agents": ["root"]}}}

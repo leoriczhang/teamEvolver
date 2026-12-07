@@ -17,7 +17,7 @@ from teamEvolver.tenants.registry import current_tenant_id
 from ..bindings import accept_bindings
 from ..commands import enqueue
 from ..repository import MARepository
-from ..schemas import MAConflict, digest, public_config, validate_config
+from ..schemas import BYOK_SECRET_PURPOSE, MAConflict, digest, public_config, unpack, validate_config
 
 
 def _admin(request):
@@ -138,9 +138,15 @@ def create_router(services=None, **kwargs):
                 previous = await require(conn, ident) if ident else None
                 config = await credentials(conn, body, previous["config"] if previous else None)
                 config = validate_config({**(previous["config"] if previous else {}), **config})
+                for model_id, ref in config["replay_model_secret_refs"].items():
+                    secrets = services.extras.get("secret_repo")
+                    metadata = await secrets.describe(conn, secret_ref=ref) if secrets else None
+                    if not metadata or metadata["purpose"] != f"{BYOK_SECRET_PURPOSE}:{model_id}":
+                        raise HTTPException(400, "Invalid tenant replay model credential reference")
                 row = await repo.save(conn, tenant_id=current_tenant_id(), connection_id=connection_id,
                                       config=config, expected_revision=expected, actor=actor)
-                operational = {"display_name", "poll_interval_seconds", "sync_interval_seconds", "enabled"}
+                operational = {"display_name", "poll_interval_seconds", "sync_interval_seconds", "enabled",
+                               "prompt_evolution_enabled", "replay_model_secret_refs"}
                 rediscover = bool(previous and row["enabled"] and config["replay_enabled"] and
                                   (not previous["enabled"] or
                                    {k: v for k, v in config.items() if k not in operational} !=
@@ -212,6 +218,24 @@ def create_router(services=None, **kwargs):
     @router.post("/api/ma/connections/{connection_id}/reconcile")
     async def reconcile(connection_id: str, request: Request):
         return await operation(request, connection_id, "ma.reconcile")
+
+    @router.post("/api/ma/connections/{connection_id}/prompt-evolution")
+    async def evolve_prompt(connection_id: str, request: Request):
+        return await operation(request, connection_id, "ma.prompt")
+
+    @router.get("/api/ma/connections/{connection_id}/prompt-evolution")
+    async def prompt_candidates(connection_id: str, request: Request):
+        _admin(request)
+        async with services.tx.tenant_tx(current_tenant_id()) as conn:
+            await require(conn, connection_id)
+            rows = await conn.fetch(
+                f"SELECT o.operation_id AS job_id,o.created_at,o.result,t.status AS job_status,t.error_code "
+                f"FROM {repo.schema}.ma_operations o JOIN {repo.schema}.worker_tasks t "
+                "ON t.tenant_id=o.tenant_id AND t.task_id=o.operation_id "
+                "WHERE o.connection_id=$1 AND o.kind='ma.prompt' "
+                "ORDER BY o.created_at DESC,o.operation_id DESC LIMIT 20", connection_id,
+            )
+        return {"runs": [{**dict(row), "result": unpack(row["result"])} for row in rows]}
 
     @router.get("/api/ma/connections/{connection_id}/resources")
     async def resources(connection_id: str, after: str = "", limit: int = 100, kind: str = "skill"):

@@ -81,3 +81,11 @@ def contract_card(sessions: list[dict], *, index_only: bool = False) -> str:
     guidance = GUIDANCE + (SOURCE_CONTRACT_INDEX_GUIDANCE if index_only else "")
     return (SOURCE_CONTRACT_HEADER + guidance + "\n\n"
             + json.dumps(list(unique.values()), ensure_ascii=False)) if unique else ""
+
+
+def current_prompt_card(contract):
+    if not contract:
+        return ""
+    from teamEvolver.prompts.ma.evolution import CURRENT_SKILL_PROMPT_GUIDANCE
+
+    return CURRENT_SKILL_PROMPT_GUIDANCE + json.dumps(contract, ensure_ascii=False)

@@ -21,7 +21,7 @@ END = datetime(2025, 8, 4, 16, tzinfo=timezone.utc)
 def test_daily_report_preserves_revision_evidence_and_beijing_tenant_scope(pg_env, tmp_path, monkeypatch):
     async def seed(conn):
         schema = pg_env.schema
-        ma = '{"ma_connection_id":"ma","ma_parent_session_id":"parent"}'
+        ma = '{"ma_connection_id":"ma","ma_parent_session_id":"parent","title":"原始访谈"}'
         await conn.executemany(
             f"INSERT INTO {schema}.sessions (tenant_id, session_id, decision, meta, ingested_at)"
             " VALUES ('default',$1,$2,$3::jsonb,$4)",
@@ -41,12 +41,14 @@ def test_daily_report_preserves_revision_evidence_and_beijing_tenant_scope(pg_en
         latest = {"SKILL.md": _skill_md("demo", "Newest text")}
         item = await repo.create(
             conn, tenant_id="default", skill_name="demo", bundle=after, limits=BundleLimits(),
-            detail={"rationale": "Original reason", "bundle_diff": diff_skill_bundles(before, after)},
+            detail={"rationale": "Original reason", "session_ids": ["one"],
+                    "bundle_diff": diff_skill_bundles(before, after)},
         )
         cid = item["candidate_id"]
         await repo.create(
             conn, tenant_id="default", skill_name="demo", bundle=latest, limits=BundleLimits(),
-            detail={"rationale": "Latest reason", "bundle_diff": diff_skill_bundles(after, latest)},
+            detail={"rationale": "Latest reason", "session_ids": ["two"],
+                    "bundle_diff": diff_skill_bundles(after, latest)},
         )
         await repo.record_verdict(
             conn, tenant_id="default", candidate_id=cid, revision=2, verdict="accept",
@@ -85,6 +87,24 @@ def test_daily_report_preserves_revision_evidence_and_beijing_tenant_scope(pg_en
         assert outcomes[0]["published_version"] == 4
         assert outcomes[1]["validation_method"] == "experience_review"
         assert outcomes[1]["ab_verdict"] == "not_run"
+        brief = client.get(URL, params={"day": DAY, "section": "brief"}, headers=H).json()
+        assert "previous" not in brief and "valuable" not in brief and "consumed_sessions" not in brief
+        historical = next(e for e in brief["events"] if e["revision"] == 1)
+        assert historical["sources"][0]["session_id"] == "one"
+        assert historical["sources"][0]["native_session_id"] == "parent"
+        assert historical["sources"][0]["title"] == "原始访谈"
+        updated = next(e for e in brief["events"] if e["kind"] == "revised")
+        assert updated["previous_revision"] == 1
+        assert updated["sources"][0]["session_id"] == "two"
+        assert client.get(URL, params={"day": DAY, "section": "replays"}, headers=H).json()["replays"] == []
+        job = client.post(f"{URL}/summary", params={"day": DAY}, json=["run-one"], headers=H)
+        assert job.status_code == 202, job.text
+        job_id = job.json()["job_id"]
+        again = client.post(f"{URL}/summary", params={"day": DAY}, json=["run-one", "run-one"], headers=H)
+        assert again.json()["job_id"] == job_id
+        status = client.get(job.json()["status_url"], headers=H).json()
+        assert status["kind"] == "skill.daily_report"
+        assert client.post(f"{URL}/summary", params={"day": DAY}, json=[], headers=H).status_code == 422
         other = client.get(URL, params={"day": DAY}, headers={"X-Tenant-Id": "alpha"}).json()
         assert other["tenant_id"] == "alpha" and other["valuable"]["rows"] == 0 and not other["events"]
         assert client.get(URL, params={"day": DAY}).status_code == 403

@@ -185,6 +185,7 @@ Details：[09-skills-admin.md](../api/09-skills-admin.md)
 | POST | `/api/skill-candidates/{candidate_id}/reject` |
 | POST | `/api/skill-candidates/{candidate_id}/validate` |
 | GET | `/api/skill-evolution/daily-report` |
+| POST | `/api/skill-evolution/daily-report/summary` |
 | GET | `/api/skill-evolution/experience` |
 | POST | `/api/skill-evolution/experience` |
 | GET | `/api/skill-evolution/experience/drafts` |
@@ -248,6 +249,7 @@ Details：[05-replay-branch.md](../api/05-replay-branch.md)
 | GET | `/api/replay-artifacts/{content_hash}` |
 | GET | `/api/replay/settings` |
 | PUT | `/api/replay/settings` |
+| GET | `/api/replays/skill` |
 | POST | `/api/replays/{domain}` |
 | GET | `/api/replays/{domain}/{run_id}` |
 | GET | `/api/replays/{domain}/{run_id}/input` |
@@ -264,6 +266,8 @@ Details：[24-managed-agents.md](../api/24-managed-agents.md)
 | PUT | `/api/ma/connections/{connection_id}` |
 | POST | `/api/ma/connections/{connection_id}/collect` |
 | POST | `/api/ma/connections/{connection_id}/discover` |
+| GET | `/api/ma/connections/{connection_id}/prompt-evolution` |
+| POST | `/api/ma/connections/{connection_id}/prompt-evolution` |
 | POST | `/api/ma/connections/{connection_id}/reconcile` |
 | GET | `/api/ma/connections/{connection_id}/releases` |
 | GET | `/api/ma/connections/{connection_id}/resources` |
@@ -350,4 +354,4 @@ Details：[17-skill-mining.md](../api/17-skill-mining.md)
 | GET | `/api/mining/settings` |
 | POST | `/api/mining/settings` |
 
-Total: 254
+Total: 258

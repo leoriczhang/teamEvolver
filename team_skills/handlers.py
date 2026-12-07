@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from team_skills.evolution.candidate_pipeline import load_command, run_validation
 from team_skills.evolution.cycle import run_cycle
+from team_skills.evolution.daily_summary import run_daily_summary
 from team_skills.evolution.manual_experience import run_manual_experience
 from team_skills.evolution.model import model_for
 from team_skills.evolution.prompt_context import prompt_context
@@ -75,11 +76,21 @@ async def evolve(task, services):
         return await run_cycle(task, services)
 
 
+async def daily_report(task, services):
+    command = await load_command(task, services, command_kind="skill.evolve")
+    if command["payload"].get("operation") != "daily_replay_summary":
+        return HandlerResult.fail("invalid_daily_report_command")
+    if command["result"] is not None:
+        return HandlerResult.succeed(task.task_id)
+    return await run_daily_summary(task, services, command["payload"])
+
+
 def register_handlers():
     """Fixed code registry; the composition root injects live collaborators."""
     from team_skills.library.store import scoped_handler
     return {
         "skill.evolve": scoped_handler(evolve), "skill.validate": scoped_handler(run_validation),
         "skill.experience": scoped_handler(run_manual_experience),
+        "skill.daily_report": daily_report,
         "skill.transfer": scoped_handler(transfer),
     }

@@ -132,22 +132,38 @@ async def _topic_preview(task, services, *, head, published, notes, limits, conf
         repo, live, target, _, status = await _target(conn, tx, head, published)
         if status or (topics_only and not live):
             return None
-        _, _, _, pending = await _experience_inputs(
+        _, prior, _, pending = await _experience_inputs(
             conn, repo, head, live, published, target, notes,
         )
+        current = ((live or {}).get("detail") or {}).get("experience_batch") or {}
+        topic_paths = set(prior.get("topic_paths", ())) | set(current.get("topic_paths", ()))
     try:
-        bundle, _, _ = add_notes(target, pending, limits, published=published)
+        bundle, additions, _ = add_notes(target, pending, limits, published=published)
         if bundle is None:
             return None
-        async with asyncio.timeout(230):
-            groups = await composer(name=head["name"], bundle=bundle, config=config)
+        if not topics_only and not additions:
+            return None
+        async with asyncio.timeout(340):
+            groups = await composer(
+                name=head["name"], bundle=bundle, config=config, topic_paths=topic_paths,
+                required_paths={note["path"] for note in additions},
+            )
         if groups:
             merged, aliases = apply_experience_topics(bundle, groups, limits)
             validate_bundle(head["name"], merged, limits)
             return bundle, merged, aliases
+        if not topics_only:
+            return bundle, bundle, {}
     except (APIError, SkillLibraryError, RuntimeError, TimeoutError, ValueError) as exc:
-        logger.warning("Topic merge skipped for %s (%s)", head["name"], type(exc).__name__)
-        if topics_only:
+        cause = exc.__cause__
+        reason = next((str(err) for err in (cause, exc) if isinstance(err, MethodologyOutputError)),
+                      type(exc).__name__)
+        logger.warning("Topic merge skipped for %s: %s", head["name"], reason)
+        if not topics_only and isinstance(cause or exc, TimeoutError):
+            # The validated notes can enter the candidate while topic composition
+            # remains available as a separate maintenance action.
+            return bundle, bundle, {note["path"]: note["path"] for note in additions}
+        if topics_only or notes:
             raise MethodologyOutputError("Topic merge could not be completed") from exc
     return None
 
@@ -191,7 +207,10 @@ async def stage_distilled_experience(
             return live, status, None, {}, {}
         if topics_only and preview is None:
             return live, "no_topics_to_merge", bundle, {}, {}
-        if topics_only and preview[0] != bundle:
+        if (additions and preview is None and config is not None
+                and services.extras.get("skill_experience_topic_merger")):
+            return live, "candidate_changed", None, {}, {}
+        if preview is not None and preview[0] != bundle:
             return live, "candidate_changed", None, {}, {}
         by_content = {body.strip(): path for path, body in bundle.items() if experience_path(path)}
         for note in pending:

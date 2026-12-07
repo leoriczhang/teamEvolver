@@ -24,6 +24,12 @@ Worker 为 MA 发现、采集与同步保留独立执行槽，避免长时间分
 
 ## 开启隔离回放
 
+方舟 BYOK 模型的凭证单独加密存入当前租户的 TE 密钥库。连接配置
+`replay_model_secret_refs` 只保存入口模型接入点到密钥引用的映射。回放继续沿用来源
+Session 的模型配置；每轮发送前核验隔离 Session 的归属及模型绑定，只有匹配的接入点
+才随消息携带模型凭证。MA 平台凭证和沙箱 Vault 继续各自使用原有配置。
+连接回读只展示已配置的接入点 ID。
+
 `default_user_id` 可留空：原 Session 没有 `te-user` 标签、渠道身份或明确默认归属时，保存稳定的 `unknown.*` 身份并显示“未知提交人”。不能从对话正文猜测姓名，也不能把接入操作人当成提交人。明确填写默认归属的连接保持该配置，界面标注“默认归属”。修改默认归属后补采，已有 Session 和采集记录会修正归属，原始事件、分析阶段与时间保持不变；这项元数据修正不需要重新导入 Skill。
 
 Skills 管理通过 MA Secret Ref 调用云端接口；连接器身份不作为任何业务会话的提交人。
@@ -31,7 +37,15 @@ Skills 管理通过 MA Secret Ref 调用云端接口；连接器身份不作为�
 候选验证必须真实回放，并遵循以下隔离要求。候选执行只运行
 Candidate，明确阶段或完整交付范围；完整 A/B 保留双分支和效率比较。详见 [候选 API](../api/10-validation.md)。
 
-新连接默认开启「启用隔离 MA True Replay」，已有连接保留显式开关。Baseline 与 Candidate 创建两个原生 Session，复用来源 Environment 和 Vault 引用；Environment 是配置身份，每个 Session 仍有独立沙箱。无需另建 Environment / Vault 或复制凭证。旧 API 字段 `replay_environment_id` / `replay_vault_ids` 保留读取兼容，但新任务始终固定来源 Session 的引用。
+新连接默认开启「启用隔离 MA True Replay」，已有连接保留显式开关。由真实 MA 会话生成的数据集，以该会话的归档作为对照；从用户初始请求、后续有效修改与有证据的产出提取 Checklist，并保留每项的来源引用。只为候选创建一个隔离 Session，首轮发送原请求及附件。原 Session 不接收新消息。
+
+从历史会话合成数据集和在 Skill 进化中自动选用历史用例时，只接纳至少有三轮实际交付的真实任务。每轮都需要可核对的用户请求和已交出结果；重复展示、只报告进度、工具验收和自动续跑不单独计数。合成用例记录通过准入的轮次和交付原话。
+
+提交后释放 Worker 执行槽，每 10 分钟检查 MA 状态；候选 Session 和子线程结束本轮后再核验。缺项时向同一个候选 Session 发送自然追问，满足 Checklist、达到轮次上限或出现明确阻塞时结束。候选交付和原会话轮次差异可在明细中核对；此结果不计作受控双分支 A/B 的发布门禁。
+
+没有原会话对照的受控 A/B 才执行两个分支。隔离 Session 复用来源 Environment 和 Vault 引用，各自使用独立沙箱，无需复制凭证。旧字段 `replay_environment_id` / `replay_vault_ids` 保留读取兼容。
+
+原会话或其 Environment 使用 TOS 时，每个回放分支把 `te-replay/` 下独立的可写前缀挂载到 `/mnt/session/storage`，原前缀不挂载，附件另行挂载。回放会核对会话返回的挂载资源，沙箱初始化则检查这个路径确实已读写挂载，并在验证写入能读回之后创建 `.mount`。
 
 Candidate Validation、Skill / Memory Replay 与 Dataset 执行共用 Worker 输入准备。缺失的 URL、File、Base64 或文本附件从原 Session 归档范围补采，按大小与 SHA-256 固定到租户存储；补采结果单独保存，重试不重新选择输入。缺失 Agent / Environment / Vault 快照只从原生 Session 恢复，不用当前配置冒充历史事实。新 Skill 尚无目标绑定时，在来源入口 Agent 上隔离验证；发布目标仍走发布门禁。
 
@@ -59,9 +73,9 @@ MA 文件登记可能晚于工具完成。回放从原生 Write/Edit 路径和�
 
 视频源包和源帧包按原始字节完整归档，单文件上限 768 MiB，每次产物归档总量上限 2 GiB、最多 100 个文件。超限明确失败，不跳过大文件后宣称完整交付。多媒体采用独立对象引用与内容去重，源包不会内嵌进评估 JSON。
 
-临时资源先记外部效果意图，远端结果不明时先对账，完成后按账本精确清理。原业务 Session 与资源保留。
+回放会话以 `TE-Replay：候选｜案例名` 或 `TE-Replay：对照｜案例名` 命名。回放完成后，TE 保存记录与产物，并保留方舟 Session 和它引用的资源，方便在线查看。自动清理仅处理没有关联可查看会话的回放资源，远端创建结果未确定时也会保留相关资源；原业务 Session 不受影响。
 
-只修改显示名称或采集/同步周期时可复用原发现记录；凭证、运行环境及隔离配置变化仍需重新发现。人工确认按主、子线程事件识别，`session.error` 无需等待 idle 才上报。最终历史归档失败仍执行资源清理，并保留归档失败；已清理的历史账目不占用待清理查询窗口。
+只修改显示名称或采集/同步周期时可复用原发现记录；凭证、运行环境及隔离配置变化仍需重新发现。人工确认按主、子线程事件识别，`session.error` 无需等待 idle 才上报。最终历史归档失败时记录错误，方舟会话仍保留；保留记录与已清理的历史账目不占用孤立资源的清理查询窗口。
 
 业务 `environment_id` 可省略。Worker 在发现、采集和同步任务开始时，按连接的入口 Agent ID 查询创建时间倒序的 Session，再读取最新业务 Session 的实际 `environment.id`；排除 TE 回放账本中的 Session 及 `te-replay:` / `te-test:` 标签会话。环境 ID 或已观测配置哈希变化时，自动保存新连接 revision 并受理重新发现，刷新回放资源，无需手动维护环境 ID。`detail.environment_observation` 保留来源 Session、创建时间、环境 ID 和配置哈希；旧 Session 恢复活动或重新拉取不会覆盖更晚的观测。尚无可用 Session 时保留显式填写的初始环境；未填写则等待并定期重试。已受理任务及历史 Session 保留其固定配置，不改写历史快照。
 
@@ -111,7 +125,7 @@ python scripts/connect_managed_agent.py status --config examples/managed-agents/
 
 `apply` 幂等创建 `codingvideo-ma` 租户，保留已有 Key；新 Key 只写显式 `credential_output` 指定的 0600 文件。凭证由 `secret_env` 指定的环境变量读取，禁止放 CLI 参数或示例 JSON。已有连接使用 revision 更新并受理 discover。任务、模型测试与导入都在控制台 Jobs 中查看。
 
-示例仅修改自身租户：两个真实 Session、一个用户即可形成团队 Evidence；自动 Evolution / Evaluate，Publish 仍手动；回放不设总时长截止（`timeout_seconds: 0`）、20 次交互保护上限、并发 1。双方持续执行至全部 Checklist 满足后才比较效率；达到轮数或自定义时限仍未完成时结论未定。运行期间持续检查取消和任务所有权。已有租户须应用示例配置更新时限与轮数，已受理任务保持原冻结配置。CodingVideo 媒体预批准和代码正式画面政策继续适用。
+示例仅修改自身租户：两个真实 Session、一个用户即可形成团队 Evidence；自动 Evolution / Evaluate，Publish 仍手动。回放不设总时长截止（`timeout_seconds: 0`），交互上限为 20 轮，并发为 1。使用原会话对照时，只运行候选；候选满足 Checklist 即结束，达到轮次上限仍有缺项则保留逐项结果。每次恢复执行都核对取消状态和任务所有权。已有租户须应用示例配置更新时限与轮数，已受理任务保持原冻结配置。CodingVideo 媒体预批准和代码正式画面政策继续适用。
 
 CodingVideo 配置 `CODINGVIDEO_TEAMEVOLVER_URL`、`CODINGVIDEO_TEAMEVOLVER_CONNECTION_ID`、`CODINGVIDEO_TEAMEVOLVER_USER_ID` 和私有 `CODINGVIDEO_TEAMEVOLVER_TENANT_KEY` 后，部署采用完整 release 的资源映射，新 Session 固定入口与 Environment。详情见 CodingVideo 的 `docs/team-evolver-integration.md`。
 

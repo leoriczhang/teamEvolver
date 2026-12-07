@@ -18,6 +18,7 @@ export default function ConnectionForm({ connection, onClose, onSaved }: {
     team_evolver_url: connection?.config.team_evolver_url || "http://127.0.0.1:52010",
     ma_api_key: "", tenant_token: "", vault_ids: (connection?.config.vault_ids || []).join(","),
     replay_enabled: connection?.config.replay_enabled ?? true,
+    prompt_evolution_enabled: connection?.config.prompt_evolution_enabled ?? false,
     replay_environment_id: connection?.config.replay_environment_id || "",
     replay_vault_ids: (connection?.config.replay_vault_ids || []).join(","),
     poll_interval_seconds: connection?.config.poll_interval_seconds || 60,
@@ -91,6 +92,11 @@ export default function ConnectionForm({ connection, onClose, onSaved }: {
             onChange={e => setDraft(v => ({ ...v, replay_enabled: e.target.checked }))} />启用隔离 MA True Replay
         </label>
         {draft.replay_enabled && <ReplayResources connection={connection} />}
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={draft.prompt_evolution_enabled}
+            onChange={e => setDraft(v => ({ ...v, prompt_evolution_enabled: e.target.checked }))} />
+          为此连接启用 Prompt 进化和 Skill 的 Prompt 上下文
+        </label>
         <details className="rounded-lg border p-3">
           <summary className="cursor-pointer text-sm font-semibold">连接、归属与运行时配置</summary>
           <div className="mt-3 grid gap-3 sm:grid-cols-2">

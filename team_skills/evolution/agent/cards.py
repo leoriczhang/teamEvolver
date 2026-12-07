@@ -255,9 +255,11 @@ def build_round1_user_msg(
                 RECURRING_SCENARIO_CARD
                 + json.dumps(queries, ensure_ascii=False)
             )
-    from team_skills.evolution.source_context import contract_card
+    from team_skills.evolution.source_context import contract_card, current_prompt_card
     if contract := contract_card(sessions, index_only=compact_source_contracts):
         parts.append(contract)
+    if current_prompt := current_prompt_card((evolution_context or {}).get("_ma_current_skill_prompt")):
+        parts.append(current_prompt)
     pending = (evolution_context or {}).get("pending_candidates") or []
     if pending:
         parts.append(PENDING_CANDIDATE_GUIDANCE

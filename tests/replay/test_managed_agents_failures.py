@@ -10,12 +10,83 @@ from team_ma.discovery import replay_capability
 from team_replay import execution
 from team_replay.adapters import managed_agents
 from team_replay.adapters.guard import GuardedSession
+from team_replay.adapters.ma_scratch import scratch_environment
 from team_replay.adapters.managed_agents import ManagedAgentsFactory
 from team_replay.config import DEFAULT_REPLAY_CONFIG
+from team_replay.historical import historical_step
 from team_replay.hooks import ReplayContext, ReplayTreatment, ReplayUnsupported
 from team_replay.runtime_matrix import evaluate_runtime_compatibility
 from tests.support.managed_agents import FakeEffects, FakeMA, save_artifact
 from tests.support.replay import judge
+
+
+@pytest.mark.asyncio
+async def test_historical_replay_resumes_same_ma_session_and_judges_only_after_idle():
+    class Server(FakeMA):
+        child_status = "running"
+
+        def respond(self, request):
+            if request.url.path.endswith("/threads"):
+                return httpx.Response(200, json={"data": [{"id": "child", "status": self.child_status}]})
+            if request.url.path.endswith("/threads/child/events"):
+                return httpx.Response(200, json={"data": []})
+            return super().respond(request)
+
+    server, cleaned, assessments = Server(), [], []
+    original = "  Make the video.\n"
+    followup = "Please animate the indicator."
+    source = {"turns": [{"prompt_text": original, "response_text": "draft"},
+                        {"prompt_text": followup, "response_text": "original final"}]}
+    case = {"case_id": "original-one", "query": original, "checks": [
+        {"id": "H01", "kind": "output", "text": "Uses animation"},
+    ], "provenance": {"native_session_id": "archive-one", "session_snapshot": source,
+                      "source_runtime": {"type": "managed-agents"}}}
+    spec = SimpleNamespace(candidate=SimpleNamespace(payload={}), limits={"max_interactions": 4}, run_id="run")
+    contexts, state = [], None
+
+    def open_session(context):
+        contexts.append(context)
+        session = session_for(server, cleaned, timeout_seconds=context.timeout_seconds)
+        session.owner = context.request_id
+        session.context = context
+        return session
+
+    async def save(value):
+        nonlocal state
+        # Reload the actual JSON checkpoint on each worker slice.
+        state = json.loads(json.dumps(value))
+
+    def assess(**payload):
+        interactions = payload["interactions"]
+        assessments.append([turn["prompt"] for turn in interactions])
+        completed = len(interactions) == 2
+        return {"judge": "unavailable" if len(assessments) == 1 else "llm",
+                "items": [{"id": "H01", "satisfied": completed, "evidence": "final output" if completed else ""}]}
+
+    async def step():
+        return await historical_step(
+            spec, case, factory=SimpleNamespace(open=open_session), harness={}, run_id="task-one",
+            state=state, save=save, judge=assess, feedback=lambda **_: followup,
+        )
+
+    assert await step() is None
+    sid = state["remote"]["session_id"]
+    server.sessions[sid]["status"] = "running"
+    assert await step() is None and assessments == []
+    server.sessions[sid]["status"] = "idle"
+    assert await step() is None and assessments == []
+    server.child_status = "idle"
+    assert await step() is None and state["phase"] == "judge"
+    assert await step() is None and state["turn"] == 2
+    result = await step()
+    assert result["accepted"] and result["baseline_mode"] == "original_session"
+    assert result["cases"][0]["baseline"]["session_id"] == "archive-one"
+    assert result["cases"][0]["candidate"]["session_id"] == sid
+    assert all(context.treatment.branch == "candidate" and context.timeout_seconds == 0 for context in contexts)
+    assert len(server.sessions) == len(cleaned) == 1
+    assert server.sessions[sid]["title"] == "TE-Replay：候选｜Make the video."
+    messages = [event["content"][0]["text"] for event in server.events[sid] if event["type"] == "user.message"]
+    assert messages == [original, followup]
 
 
 def session_for(server, cleaned, *, timeout_seconds=10):
@@ -36,6 +107,95 @@ def session_for(server, cleaned, *, timeout_seconds=10):
                             timeout_seconds=timeout_seconds, source_session={"runtime": {"connection_id": "one",
                                                                            "agent_graph": graph}})
     return ManagedAgentsFactory({"case": record}, cap).open(context)
+
+
+@pytest.mark.parametrize("prefix,allowed", [("te-replay/run/", True), ("production/project/", False)])
+def test_replay_scratch_cannot_mount_original_working_prefix(prefix, allowed):
+    server = FakeMA()
+    session = session_for(server, [])
+    scratch = {"type": "tos", "access": "read_write", "tos_bucket": "working-storage",
+               "tos_region": "cn-beijing", "tos_key": prefix}
+    session.record["isolated_scratch_resource"] = scratch
+    session.record["environment"]["config"]["setup_script"] = "echo original-setup"
+    if allowed:
+        remote = session.prepare_detached()
+        assert server.sessions[remote["session_id"]]["resources"] == [scratch]
+        config = server.sessions[remote["session_id"]]["environment"]["config"]
+        assert config["tos"] is None
+        assert "TE_REPLAY_SCRATCH" in config["setup_script"]
+        assert config["setup_script"].endswith("echo original-setup")
+    else:
+        with pytest.raises(ReplayUnsupported, match="isolated, run-owned prefix"):
+            session.prepare_detached()
+        assert not server.sessions
+
+
+@pytest.mark.parametrize("source_mount", [False, True])
+def test_standard_replay_allocates_scratch_from_recorded_storage(source_mount):
+    server = FakeMA()
+    session = session_for(server, [])
+    session.record["config"]["ma_base_url"] = "https://ark.cn-beijing.volces.com/api/v3"
+    session.record["environment"]["config"]["tos"] = {"bucket": "working-storage", "prefix": "production/tasks/"}
+    if source_mount:
+        session.record["source_tos_resources"] = [{
+            "type": "tos", "access": "read_write", "tos_bucket": "session-storage",
+            "tos_region": "cn-shanghai", "tos_key": "production/other/",
+        }]
+    remote = session.prepare_detached()
+    actual = server.sessions[remote["session_id"]]
+    assert actual["resources"] == [{
+        "type": "tos", "access": "read_write",
+        "tos_bucket": "session-storage" if source_mount else "working-storage",
+        "tos_region": "cn-shanghai" if source_mount else "cn-beijing",
+        "tos_key": "te-replay/run/",
+    }]
+    assert actual["environment"]["config"]["tos"] is None
+    assert "TE_REPLAY_SCRATCH" in actual["environment"]["config"]["setup_script"]
+    assert remote["execution_snapshot"]["scratch_mount"]["path"] == "/mnt/session/storage"
+
+
+@pytest.mark.parametrize("prefix", ["", "te-replay/", "te-replay/run/tasks/"])
+def test_standard_replay_rejects_a_scratch_prefix_that_overlaps_production(prefix):
+    server = FakeMA()
+    session = session_for(server, [])
+    session.record["config"]["ma_base_url"] = "https://ark.cn-beijing.volces.com/api/v3"
+    session.record["environment"]["config"]["tos"] = {"bucket": "working-storage", "prefix": prefix}
+    with pytest.raises(ReplayUnsupported, match="overlaps source"):
+        session.prepare_detached()
+    assert not server.sessions
+
+
+@pytest.mark.parametrize("mount,ready", [("ancestor", False), ("readonly", False), ("writable", True)])
+def test_scratch_bootstrap_requires_an_exact_writable_mount(tmp_path, mount, ready):
+    root = tmp_path / "storage"
+    root.mkdir()
+    mountinfo = tmp_path / "mountinfo"
+    target = tmp_path if mount == "ancestor" else root
+    options = "ro" if mount == "readonly" else "rw"
+    mountinfo.write_text(f"9 8 0:32 / {target} {options} - hpvs_fs test {options}\n")
+    script = scratch_environment({})["setup_script"]
+    python_source = script.split("\n", 2)[2].split("\nprepare(Path(", 1)[0]
+    namespace = {}
+    exec(python_source, namespace)
+    if ready:
+        namespace["prepare"](root, mountinfo)
+        namespace["prepare"](root, mountinfo)
+        assert (root / ".mount").read_bytes() == b"te-replay\n"
+        assert set(root.iterdir()) == {root / ".mount"}
+    else:
+        with pytest.raises(SystemExit, match="not mounted read-write"):
+            namespace["prepare"](root, mountinfo)
+        assert not list(root.iterdir())
+
+
+def test_replay_pins_resolved_versions_of_unchanged_custom_skills():
+    server = FakeMA()
+    session = session_for(server, [])
+    recorded = {"type": "custom", "skill_id": "original", "version": "4", "use_latest": True}
+    session.record["agent_graph"]["agents"]["root"]["skills"] = [recorded]
+    snapshot = session.prepare_detached()["execution_snapshot"]
+    assert snapshot["skills"] == [{"type": "custom", "skill_id": "original", "version": "4"}]
+    assert recorded["use_latest"] is True
 
 
 def test_real_video_source_package_is_archived_before_judging():

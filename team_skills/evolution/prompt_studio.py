@@ -381,7 +381,6 @@ def effective_prompt(
 def _shared_blocks() -> dict[str, str]:
     return {
         "__GENERALIZATION_RULES__": skill_evolution.GENERALIZATION_RULES,
-        "__USER_OVERRIDE_RULE__": skill_evolution.USER_OVERRIDE_RULE,
         "__EVIDENCE_ROUTING_RULES__": skill_evolution.EVIDENCE_ROUTING_RULES,
         "__OUTPUT_LANGUAGE_RULE__": skill_evolution.OUTPUT_LANGUAGE_RULE,
     }

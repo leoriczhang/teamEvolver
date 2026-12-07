@@ -25,10 +25,17 @@ def test_replay_freezes_session_references_despite_connection_drift(monkeypatch,
         yield None
     monkeypatch.setattr("team_ma.queries.MARepository", lambda tx: Repo())
     services = SimpleNamespace(tx=SimpleNamespace(tenant_tx=tenant_tx))
-    cases = [{"case_id": "case", "provenance": {"source_runtime": {
-        "type": "managed-agents", "connection_id": "one", "connection_revision": 1,
-        "agent_graph": graph, "environment": environment, "vault_ids": vault_ids,
-    }}}]
+    cases = [{"case_id": "case", "provenance": {
+        "source_runtime": {
+            "type": "managed-agents", "connection_id": "one", "connection_revision": 1,
+            "agent_graph": graph, "environment": environment, "vault_ids": vault_ids,
+        },
+        "source_runtime_context": {"resources": [
+            {"type": "file", "file_id": "attachment"},
+            {"type": "tos", "tos_bucket": "workspace", "tos_region": "cn-beijing",
+             "tos_key": "original/work/", "access": "read_write"},
+        ]},
+    }}]
     if vault_ids is None:
         with pytest.raises(ValueError, match="recollect the source Session"):
             asyncio.run(freeze(services, "tenant", cases, "note"))
@@ -40,3 +47,6 @@ def test_replay_freezes_session_references_despite_connection_drift(monkeypatch,
     assert value["replay_environment"] == environment
     assert value["config"]["replay_environment_id"] == "historical"
     assert value["config"]["replay_vault_ids"] == vault_ids
+    assert value["source_tos_resources"] == [{
+        "tos_bucket": "workspace", "tos_region": "cn-beijing", "tos_key": "original/work/",
+    }]

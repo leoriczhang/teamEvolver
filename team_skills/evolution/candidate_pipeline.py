@@ -30,14 +30,14 @@ from teamEvolver.config_runtime import ConfigRepository
 from teamEvolver.runtime import HandlerResult
 
 
-async def enqueue_command(conn, services, *, tenant_id, command_id, kind, request, payload):
+async def enqueue_command(conn, services, *, tenant_id, command_id, kind, request, payload, worker_kind=None):
     repo = EvolutionRepository(services.tx)
     command, created = await repo.accept(
         conn, tenant_id=tenant_id, command_id=command_id, kind=kind, request=request, payload=payload,
     )
     if created:
         await services.tasks.enqueue(
-            conn, tenant_id=tenant_id, task_id=command_id, kind=kind, subject_type="skill_command",
+            conn, tenant_id=tenant_id, task_id=command_id, kind=worker_kind or kind, subject_type="skill_command",
             subject_id=command_id, schema_version="1", dedupe_key=command_id,
             payload_ref=command_id, payload_hash=command["payload_hash"],
             config_revision=int(command["payload"]["config_revision"]),
@@ -239,10 +239,10 @@ async def enqueue_validation(conn, services, tenant_id, command_id, request, pay
     return command
 
 
-async def load_command(task, services) -> dict:
+async def load_command(task, services, *, command_kind=None) -> dict:
     async with services.tx.tenant_tx(task.tenant_id) as conn:
         command = await EvolutionRepository(services.tx).command(conn, task.payload_ref)
-    if not command or command["kind"] != task.kind:
+    if not command or command["kind"] != (command_kind or task.kind):
         raise ValueError("skill command not found or wrong kind")
     if digest(command["payload"]) != task.payload_hash or command["payload_hash"] != task.payload_hash:
         raise ValueError("skill command payload hash mismatch")
@@ -375,12 +375,44 @@ async def run_validation(task, services) -> HandlerResult:
         "ma_records": p.get("ma_records") or {}, "required_targets": p.get("required_targets") or [],
         "ma_errors": p.get("ma_errors") or {},
     }
+    if replay is None:
+        from team_replay.datasets.historical import historical_case, is_historical
+
+        legacy = [case for case in job.get("replay_cases") or []
+                  if not is_historical(case)
+                  and (case.get("provenance", {}).get("source_runtime") or {}).get("type") == "managed-agents"
+                  and (case.get("provenance", {}).get("session_snapshot") or {}).get("turns")]
+        if legacy:
+            async with services.tx.tenant_tx(task.tenant_id) as conn:
+                converted = await history.branch(conn, task.task_id, "historical_cases")
+            if converted is None:
+                from .model import model_for
+
+                llm = await model_for(services, task.tenant_id, p["config"].get("model", {}))
+                converted = {"cases": {}, "errors": {}}
+                for case in legacy:
+                    provenance = case["provenance"]
+                    source = {**provenance["session_snapshot"], "runtime": provenance["source_runtime"]}
+                    try:
+                        fixed = await historical_case(llm, source, p["skill_name"], case_id=case["case_id"],
+                                                      methodology_id=provenance.get("methodology_id", ""))
+                    except ValueError as exc:
+                        converted["errors"][case["case_id"]] = str(exc)
+                    else:
+                        fixed["provenance"] = {**provenance, **fixed["provenance"]}
+                        converted["cases"][case["case_id"]] = fixed
+                async with services.tx.tenant_tx(task.tenant_id) as conn:
+                    await services.tasks.require_current(conn, task)
+                    await history.save_branch(conn, tenant_id=task.tenant_id, command_id=task.task_id,
+                                              key="historical_cases", session_ids=[], result=converted)
+            job["replay_cases"] = [converted["cases"].get(case["case_id"], case) for case in job["replay_cases"]]
+            job["ma_errors"].update(converted["errors"])
     from team_replay.preparation import prepare_cases
     prepared = await prepare_cases(task, services, job.get("replay_cases") or [], p["skill_name"],
                                    records=job["ma_records"])
     if prepared is not None:
         job.update(replay_cases=prepared["cases"], ma_records=prepared["ma_records"],
-                   ma_errors=prepared["ma_errors"], input_recoveries=prepared["recoveries"])
+                   ma_errors={**job["ma_errors"], **prepared["ma_errors"]}, input_recoveries=prepared["recoveries"])
     # The injected validator is retained for embedders. Production strategy work
     # goes through the shared LLM client and is checkpointed before any execution.
     assessment = None
@@ -441,8 +473,13 @@ async def run_validation(task, services) -> HandlerResult:
     if replay is not None:
         evaluation = await replay(job, SkillsModuleConfig(p["config_revision"], p["config"]))
     else:
-        evaluation = {"assessment": assessment, "validation_scope": job["validation_scope"],
-                      **await evaluate_fixed_job(job, task, services)}
+        from team_replay.historical import POLL_SECONDS, HistoricalReplayPending
+
+        try:
+            evaluation = {"assessment": assessment, "validation_scope": job["validation_scope"],
+                          **await evaluate_fixed_job(job, task, services)}
+        except HistoricalReplayPending:
+            return HandlerResult.defer("ma_replay_waiting", backoff_seconds=POLL_SECONDS)
     verdict = str(evaluation.get("verdict") or "inconclusive")
     if verdict not in {"accept", "reject", "inconclusive"}:
         raise ValueError("central validator returned an invalid verdict")
@@ -604,7 +641,7 @@ async def evaluate_fixed_job(job, task, services):
                 )
 
         work = asyncio.create_task(validator(
-            job, job["replay_config"]["config"], cached=cached, on_case=checkpoint,
+            job, job["replay_config"]["config"], cached=cached, on_case=checkpoint, execution_id=task.task_id,
         ))
         try:
             while not work.done():

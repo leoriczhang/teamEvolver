@@ -223,6 +223,7 @@ def _register_library_reads(router: APIRouter, ctx: _SkillsContext) -> None:
                 "skill_id": head["skill_id"],
                 "backend": head.get("backend", "postgres"),
                 "connection_id": head.get("connection_id"),
+                "agents": head.get("agents", []),
                 "bound_version": head.get("bound_version"),
                 "bound_versions": head.get("bound_versions", {}),
                 "version": head["version"],

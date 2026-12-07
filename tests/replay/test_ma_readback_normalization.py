@@ -63,7 +63,8 @@ def test_native_readback_normalization_preserves_execution_guards(drift):
     server = NativeReadbackMA()
     record = {"connection_id": "one", "config": {"replay_vault_ids": ["first", "second"]},
               "agent_graph": graph, "skill_bindings": {},
-              "environment": {"config": {"type": "cloud", "tos": {"bucket": "production", "prefix": "shared"}}},
+              "environment": {"config": {"type": "cloud", "tos": {
+                  "bucket": "production", "prefix": "shared", "region": "cn-beijing"}}},
               "replay_environment": {"id": "env", "config": {}}}
 
     async def client(record):

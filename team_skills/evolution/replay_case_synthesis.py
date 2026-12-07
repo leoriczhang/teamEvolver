@@ -5,6 +5,10 @@ import copy
 from collections.abc import Mapping
 from itertools import product
 
+from openai import APIError
+
+from team_replay.datasets.delivery_admission import admit_delivery_session
+from team_replay.datasets.historical import HistoricalSourceExcluded, has_input_materials, historical_case
 from team_replay.datasets.synthesis import synthesize_evolution_datasets
 from teamEvolver.prompts.replay.templates import (
     CASE_SYNTHESIS_RETRY_RULE,
@@ -31,6 +35,10 @@ class LLMCrossSessionCaseSynthesizer:
         from .source_context import contract_card
         context = copy.deepcopy(dict(evidence_context or {}))
         methods = context.get("corroborated_methodologies") or []
+        native = [s for s in sessions if (s.get("runtime") or {}).get("type") == "managed-agents"
+                  and (s.get("runtime_context") or {}).get("source_session_id") and s.get("turns")]
+        if native:
+            return await self._historical(skill_name, native, methods, context)
         if context.get("require_methodology_coverage") and len(methods) > 6:
             cases = []
             for start in range(0, len(methods), 6):
@@ -76,6 +84,67 @@ class LLMCrossSessionCaseSynthesizer:
                         CASE_SYNTHESIS_RETRY_RULE.format(case_count=case_count)
                     ),
                 }
+
+    async def _historical(self, skill_name, sessions, methods, context):
+        ranked = sorted(sessions, key=_runtime_rank)
+        admission = {}
+        excluded = set()
+
+        async def eligible(source):
+            sid = source["session_id"]
+            if sid not in admission:
+                try:
+                    admission[sid] = None if has_input_materials(source) else await admit_delivery_session(
+                        self.llm, source,
+                    )
+                except (ValueError, TimeoutError, RuntimeError, APIError):
+                    admission[sid] = None
+            return admission[sid]
+
+        async def build(source, method):
+            sid = source["session_id"]
+            if sid in excluded or not await eligible(source):
+                return None
+            try:
+                case = await historical_case(self.llm, source, skill_name, methodology_id=method)
+            except HistoricalSourceExcluded:
+                excluded.add(sid)
+                return None
+            except (ValueError, TimeoutError, RuntimeError, APIError) as exc:
+                raise CrossSessionCaseSynthesisError("Could not verify the final delivery Checklist") from exc
+            case["provenance"]["delivery_admission"] = admission[sid]
+            return case
+
+        cases = []
+        seen = set()
+        for method in methods:
+            supported = {item["session_id"] for item in method.get("evidence") or []}
+            matching = [s for s in ranked if s["session_id"] in supported]
+            matching.sort(key=lambda s: independent_session_id(s) in seen)
+            for source in matching:
+                case = await build(source, method["methodology_id"])
+                if case:
+                    cases.append(case)
+                    seen.add(independent_session_id(source))
+                    break
+            else:
+                if context.get("require_methodology_coverage"):
+                    raise CrossSessionCaseSynthesisError(
+                        "Selected method has no self-contained text Session with three deliveries",
+                    )
+        for source in ranked:
+            if len(cases) >= CURRENT_CASE_COUNT:
+                break
+            independent = independent_session_id(source)
+            if independent in seen:
+                continue
+            case = await build(source, "")
+            if case:
+                cases.append(case)
+                seen.add(independent)
+        if not cases:
+            raise CrossSessionCaseSynthesisError("No self-contained text Session with three deliveries")
+        return cases
 
 
 def _runtime_rank(source):

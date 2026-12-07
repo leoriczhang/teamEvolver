@@ -72,7 +72,7 @@ def repeated_owned_failures(name, sessions, editable):
     ][:4]
 
 
-async def plan_owned_failure(llm, name, current, findings, *, call_options, trace_kwargs):
+async def plan_owned_failure(llm, name, current, findings, *, call_options, trace_kwargs, source_prompt_context=""):
     """Ask the model to attribute user impact and propose a bounded source edit."""
     files = current.get("_editable_bundle_files") or {}
     selected = sorted({f[k] for f in findings for k in ("entry_file", "failure_file")})
@@ -82,7 +82,8 @@ async def plan_owned_failure(llm, name, current, findings, *, call_options, trac
     raw = await llm.chat([
         {"role": "system", "content": OWNED_FAILURE_SYSTEM},
         {"role": "user", "content": json.dumps(
-            {"skill": name, "repeated_failures": findings, "current_files": selected}, ensure_ascii=False)},
+            {"skill": name, "repeated_failures": findings, "current_files": selected,
+             **({"ma_prompt_context": source_prompt_context} if source_prompt_context else {})}, ensure_ascii=False)},
     ], **call_options, **trace_kwargs)
     try:
         text = (raw or "").strip()

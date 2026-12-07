@@ -124,4 +124,7 @@ async def _error(repo, services, task, code, *, retryable=True):
 
 
 def register_handlers():
-    return {kind: handle for kind in ("ma.discover", "ma.collect", "ma.reconcile", "ma.skill")}
+    from .prompt_evolution import KIND, handle_prompt
+
+    return {**{kind: handle for kind in ("ma.discover", "ma.collect", "ma.reconcile", "ma.skill")},
+            KIND: handle_prompt}

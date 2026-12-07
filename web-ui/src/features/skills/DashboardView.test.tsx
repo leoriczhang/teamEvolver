@@ -125,11 +125,15 @@ it("distinguishes cloud publication from actual Agent bindings", async () => {
   mockApi.mockImplementation(async (path, options) => path === "/api/skills" ? { skills: [
     { name: "unmounted", version: 2, connection_id: "video", bound_versions: {} },
     { name: "mounted", version: 2, connection_id: "video", bound_versions: { root: "2" } },
+    { name: "id-only", version: 2, connection_id: "video", agents: ["root"], bound_versions: {} },
+    { name: "mixed", version: 2, connection_id: "video", agents: ["root", "member"], bound_versions: { root: "2" } },
     { name: "outdated", version: 2, connection_id: "video", bound_versions: { root: "1" } },
   ] } : original(path, options));
   render(<DashboardView active onNavigate={vi.fn()} />);
   expect(await screen.findByText("已发布，未挂载")).toBeVisible();
   expect(screen.getByText("已挂载")).toBeVisible();
+  expect(screen.getByText("已挂载，版本未确认")).toBeVisible();
+  expect(screen.getByText("已挂载，部分版本未确认")).toBeVisible();
   expect(screen.getByText("已挂载旧版本")).toBeVisible();
 });
 

@@ -27,6 +27,12 @@ class ReplayContext:
     timeout_seconds: int  # 0 disables the total execution deadline.
     source_session: Mapping[str, Any] = field(default_factory=dict)
     source_turn_num: int = 1
+    case_title: str = ""
+
+    def session_title(self, fallback: str) -> str:
+        branch = "候选" if self.treatment.branch == "candidate" else "对照"
+        name = " ".join(self.case_title.split()) or fallback
+        return f"TE-Replay：{branch}｜{name}"[:100]
 
 
 @dataclass(frozen=True)

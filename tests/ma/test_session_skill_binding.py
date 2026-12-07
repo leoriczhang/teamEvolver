@@ -2,7 +2,13 @@ import asyncio
 
 import pytest
 
-from team_ma.discovery import discover_cloud_skills, latest_skill_observation
+from team_ma.discovery import (
+    agent_graph,
+    cloud_references,
+    discover_cloud_skills,
+    latest_skill_observation,
+    resolve_live_skill_versions,
+)
 
 
 def custom(ident, version):
@@ -51,6 +57,39 @@ class Native:
     async def fetch_version(self, tenant, conn, client, ident, name, version):
         self.requests.append(("bundle:" + ident, version))
         return {"tree_sha256": ident + "-tree"}, {}
+
+
+def test_current_id_only_binding_reads_native_head_without_inventing_a_pin():
+    class IDOnlyNative(Native):
+        async def request(self, method, path, *, params=None):
+            if path == "agents/root" and params == {}:
+                return {"id": "root", "version": 5,
+                        "skills": [{"type": "custom", "skill_id": "session"}],
+                        "multiagent": {"agents": [{"id": "member", "type": "agent", "version": 1}]}}
+            if path == "agents/member":
+                assert params == {"version": 1}
+                return {"id": "member", "version": 1, "skills": [custom("session", 3)]}
+            return await super().request(method, path, params=params)
+
+    async def run():
+        native = IDOnlyNative()
+        graph = await agent_graph(native, "root")
+        session_refs, _ = await latest_skill_observation(native, "root", {"replay"})
+        skills = await discover_cloud_skills(native, "tenant", {}, native, cloud_references(graph), session_refs, {})
+        skill = skills["shared"]
+        assert set(skill["agents"]) == {"root", "member"}
+        assert skill["latest_version"] == "9"
+        assert skill["bound_versions"] == {"root": "9", "member": "3"}
+        assert skill["latest_agents"] == ["root"]
+        assert skill["bound_version"] is None
+        assert skill["session_bound_versions"] == {"root": "2", "member": "3"}
+        assert resolve_live_skill_versions(
+            skill["bound_versions"], skill["latest_agents"], 10,
+        ) == ({"root": "10", "member": "3"}, None)
+        assert ("bundle:session", 9) in native.requests
+        assert "version" not in graph["agents"]["root"]["skills"][0]
+
+    asyncio.run(run())
 
 
 def test_latest_session_id_wins_over_current_and_cached_id_without_rebinding_agent():

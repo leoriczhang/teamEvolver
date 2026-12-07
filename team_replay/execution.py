@@ -64,10 +64,11 @@ def run_branch(
     disclosed_texts: list[str] = []
     service_recovery_used = False
     batch_size = progressive_config(case)["batch_size"]
-    turn_limit = max(1, min(20, max_interactions))
+    final_only = (case.get("provenance") or {}).get("evaluation_scope") == "final_delivery"
+    turn_limit = 1 if final_only else max(1, min(20, max_interactions))
     result["interaction_limit"] = turn_limit
     lightweight = case.get("validation_method") == "candidate_execution"
-    if lightweight:
+    if lightweight and not final_only:
         current_message += KNOWN_REQUIREMENTS_HEADER + "\n".join(item["text"] for item in checklist)
         turn_limit = min(2, turn_limit)
     try:
@@ -117,7 +118,8 @@ def run_branch(
                 harness={**harness, "timeout_seconds": min(120, int(harness.get("timeout_seconds") or 120)),
                          "previous_checklist_report": previous_report},
                 checklist=copy.deepcopy(checklist),
-                interactions=copy.deepcopy([interaction]), messages=copy.deepcopy(list(observation.messages)),
+                interactions=copy.deepcopy([interaction]),
+                messages=[] if final_only else copy.deepcopy(list(observation.messages)),
                 artifacts=copy.deepcopy(list(observation.artifacts)),
             )
             report = normalize_checklist_report({"checklist_report": report}, expected_checklist=checklist)

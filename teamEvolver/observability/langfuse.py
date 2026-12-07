@@ -7,12 +7,24 @@ import logging
 import os
 import threading
 from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Iterator
 
 logger = logging.getLogger(__name__)
 
 _REDACTED = {"redacted": True}
+_PRIVATE_CONTENT = ContextVar("private_trace_content", default=False)
+
+
+@contextmanager
+def private_trace_content(enabled=True):
+    """Keep timings and counts, suppress request and response bodies in this scope."""
+    token = _PRIVATE_CONTENT.set(_PRIVATE_CONTENT.get() or enabled)
+    try:
+        yield
+    finally:
+        _PRIVATE_CONTENT.reset(token)
 
 
 def _env_bool(name: str, default: bool) -> bool:
@@ -356,10 +368,14 @@ def configure_langfuse(config: Any | None = None) -> dict[str, Any]:
 
 
 def langfuse_observation(**kwargs: Any):
+    if _PRIVATE_CONTENT.get() and "input" in kwargs:
+        kwargs["input"] = _REDACTED
     return _RUNTIME.observation(**kwargs)
 
 
 def update_langfuse_observation(observation: Any | None, **kwargs: Any) -> None:
+    if _PRIVATE_CONTENT.get() and "output" in kwargs:
+        kwargs["output"] = _REDACTED
     _RUNTIME.update(observation, **kwargs)
 
 

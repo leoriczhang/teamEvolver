@@ -157,7 +157,8 @@ Baseline 与 Candidate 必须解析出相同的 Skill 集合；实验可以替�
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/replays/{domain}/{run_id}` | 运行状态与结果 |
+| GET | `/api/replays/skill` | 当前租户的 Skill 回放记录；`limit`、`offset` 分页，按发起时间倒序 |
+| GET | `/api/replays/{domain}/{run_id}` | 运行状态与结果。Skill 回放可用 `?view=history` 查看固定的候选版本、会话标识和双方实际用量 |
 | GET | `/api/replays/{domain}/{run_id}/input` | 受理时固定的 `spec`、`job` 与 `input_hash` |
 
 Case 中的材料在受理时读取并固定。带 `Idempotency-Key` 的重复请求返回同一个 `run_id`。

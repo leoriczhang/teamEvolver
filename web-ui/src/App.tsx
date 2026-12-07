@@ -19,6 +19,7 @@ import DataSourcesView from "@/features/sessions/DataSourcesView";
 import SessionFilterView from "@/features/sessions/SessionFilterView";
 import AuditView from "@/features/skills/AuditView";
 import CandidateReviewView from "@/features/skills/CandidateReviewView";
+import CandidateReplayHistory from "@/features/replay/CandidateReplayHistory";
 import DashboardView from "@/features/skills/DashboardView";
 import DailyEvolutionReportView from "@/features/skills/DailyEvolutionReportView";
 import EvolutionWorkspaceView from "@/features/skills/EvolutionWorkspaceView";
@@ -365,6 +366,7 @@ export default function App() {
   // Tenant switches reload the app (see switchTenant), so plain state read at
   // mount is enough; there is no in-place mutation to track.
   const [activeTenantId, setCurrentTenant] = useState(() => getActiveTenantId());
+  const [candidatePage, setCandidatePage] = useState<"review" | "history">("review");
 
   useEffect(() => {
     const url = new URL(window.location.href);
@@ -705,12 +707,26 @@ export default function App() {
             />
           </div>
           <div className={cn(dashTab !== "candidates" && "hidden")}>
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border px-4 py-3">
-              <span className="text-sm text-muted-foreground">经验笔记有独立待审列表，无需等待正式候选。</span>
-              <button type="button" className="text-sm font-medium text-primary hover:underline"
-                onClick={() => setView("experience-library")}>查看独立待审经验</button>
+            <nav className="mx-auto flex max-w-[1200px] gap-2 px-[22px] pt-4" aria-label="候选评审子页面">
+              {([["review", "评审队列"], ["history", "回放记录"]] as const).map(([key, label]) => (
+                <button key={key} type="button" aria-current={candidatePage === key ? "page" : undefined}
+                  className={cn("rounded-md px-3 py-1.5 text-sm font-semibold", candidatePage === key
+                    ? "bg-foreground text-background" : "text-muted-foreground hover:bg-surface-subtle")}
+                  onClick={() => setCandidatePage(key)}>{label}</button>
+              ))}
+            </nav>
+            <div hidden={candidatePage !== "review"}>
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border px-4 py-3">
+                <span className="text-sm text-muted-foreground">经验笔记有独立待审列表，无需等待正式候选。</span>
+                <button type="button" className="text-sm font-medium text-primary hover:underline"
+                  onClick={() => setView("experience-library")}>查看独立待审经验</button>
+              </div>
+              <CandidateReviewView active={view === "dashboard" && dashTab === "candidates" && candidatePage === "review"} canManage={isAdmin} />
             </div>
-            <CandidateReviewView active={view === "dashboard" && dashTab === "candidates"} canManage={isAdmin} />
+            <div hidden={candidatePage !== "history"}>
+              <CandidateReplayHistory key={activeTenantId}
+                active={view === "dashboard" && dashTab === "candidates" && candidatePage === "history"} />
+            </div>
           </div>
           <div className={cn(dashTab !== "audit" && "hidden")}>
             <AuditView active={view === "dashboard" && dashTab === "audit"} />

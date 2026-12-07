@@ -5,15 +5,14 @@ import logging
 
 from openai import APIError
 
-from team_replay.fingerprints import ineligibility_reason
 from team_skills.candidates.repository import CandidateRepository, CandidateStateError
 from team_skills.config import SkillsModuleConfig
 from team_skills.evolution.experience_staging import stage_distilled_experience
 from team_skills.evolution.kernel.enums import NO_SKILL_KEY
 from team_skills.evolution.methodology import MethodologyOutputError
 from team_skills.evolution.rebase import current_baseline
-from team_skills.evolution.repository import EvolutionRepository
-from team_skills.evolution.session_processing import after_reset, groups, load_sessions
+from team_skills.evolution.repository import EvolutionRepository, digest
+from team_skills.evolution.session_processing import groups, load_sessions
 from team_skills.library.publication_policy import experience_path
 from team_skills.library.repository import (
     SkillLibraryError,
@@ -38,14 +37,16 @@ async def run_automatic_experience(task, services, command):
     async with tx.tenant_tx(tenant) as conn:
         await services.tasks.require_current(conn, task)
     sessions = await load_sessions(payload["sources"], services.extras["session_payloads"])
-    fingerprints = services.extras.get("ma_automatic_fingerprints")
-    current = await fingerprints(tenant) if fingerprints else None
-    eligible = [s for s in sessions if current is None or not ineligibility_reason(s, current)]
-    grouped = groups(eligible)
+    retry_skills = {source["session_id"]: set(source["experience_retry_skills"])
+                    for source in payload["sources"] if source.get("experience_retry_skills")}
+    grouped = {
+        name: [s for s in group if s["session_id"] not in retry_skills or name in retry_skills[s["session_id"]]]
+        for name, group in groups(sessions).items()
+    }
     outcomes = {}
 
     for name, group in grouped.items():
-        if name == NO_SKILL_KEY:
+        if name == NO_SKILL_KEY or not group:
             continue
         async with tx.tenant_tx(tenant) as conn:
             await services.tasks.require_current(conn, task)
@@ -105,16 +106,38 @@ async def _stage_group(task, services, repo, library, config, name, group):
     if saved and saved.get("identity") != identity:
         # Never restage notes grounded in another Skill or before a reset.
         return {"status": "draft_retained"}
-    group = [s for s in group if after_reset(s, head.get("evolution_reset_at"))
-             and (not connection or (s.get("runtime") or {}).get("connection_id") == connection
-                  or (s.get("runtime_context") or {}).get("connection_id") == connection)]
+    # Historical evidence can teach a method across Skill versions. Check it against
+    # today's bundle without treating it as a measurement of today's baseline.
+    group = [s for s in group if not connection or (s.get("runtime") or {}).get("connection_id") == connection
+             or (s.get("runtime_context") or {}).get("connection_id") == connection]
     if not group:
-        return {"status": "no_eligible_sessions"}
+        return {"status": "source_connection_mismatch"}
     if saved is None:
         context = {**published, **{p: body for p, body in working.items() if experience_path(p)}}
+        reader = services.extras.get("ma_current_skill_prompt")
+        current_prompt = await reader(tenant, head) if reader else {}
+
+        async def checkpoint(window, extract):
+            window_key = "experience-auto-window:" + digest([name, identity, window])
+            async with tx.tenant_tx(tenant) as conn:
+                await services.tasks.require_current(conn, task)
+                cached = await repo.branch(conn, task.task_id, window_key)
+            if cached is not None:
+                return cached["notes"]
+            rows = await extract()
+            async with tx.tenant_tx(tenant) as conn:
+                await services.tasks.require_current(conn, task)
+                await repo.save_branch(
+                    conn, tenant_id=tenant, command_id=task.task_id, key=window_key,
+                    session_ids=sorted({ref["session_id"] for row in rows for ref in row["sources"]}),
+                    result={"notes": rows},
+                )
+            return rows
+
         async with asyncio.timeout(1800):
             notes = await services.extras["skill_experience_distiller"](
-                name=name, sessions=group, published=context, config=config,
+                name=name, sessions=group, published=context, config=config, checkpoint=checkpoint,
+                **({"current_ma_prompt": current_prompt} if current_prompt else {}),
             )
         async with tx.tenant_tx(tenant) as conn:
             await services.tasks.require_current(conn, task)
@@ -141,5 +164,7 @@ async def _stage_group(task, services, repo, library, config, name, group):
         )
     except CandidateStateError:
         return {"status": "merge_conflict"}
+    except MethodologyOutputError:
+        return {"status": "consolidation_deferred"}
     return {"status": status, **({"candidate_id": candidate["candidate_id"]} if candidate else {}),
             **({"incorporated": incorporated} if incorporated else {})}

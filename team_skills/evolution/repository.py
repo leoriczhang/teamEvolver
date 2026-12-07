@@ -144,22 +144,31 @@ class EvolutionRepository:
     async def pending_experience_sessions(self, conn, *, limit):
         rows = await conn.fetch(
             "SELECT s.session_id,s.user_id,s.content_ref,s.content_hash,s.business_time,s.ingested_at,"
-            "coalesce(s.meta->>'ma_connection_id','') AS connection_id "
-            f"FROM {self.schema}.sessions s WHERE s.content_ref<>'' AND s.content_hash<>'' "
-            f"AND s.ingested_at >= (SELECT applied_at FROM {self.schema}.schema_versions WHERE version=28) "
+            "coalesce(s.meta->>'ma_connection_id','') AS connection_id, "
+            "e.command_id AS previous_experience_command, missed.skills AS experience_retry_skills "
+            f"FROM {self.schema}.sessions s LEFT JOIN {self.schema}.skill_experience_sessions e "
+            "ON e.tenant_id=s.tenant_id AND e.session_id=s.session_id AND e.content_hash=s.content_hash "
+            "LEFT JOIN LATERAL (SELECT array_agg(b.branch_key ORDER BY b.branch_key) AS skills "
+            f"FROM {self.schema}.skill_evolution_branches b WHERE b.tenant_id=e.tenant_id "
+            "AND b.command_id=e.command_id AND b.session_ids @> ARRAY[s.session_id] "
+            "AND b.result #>> '{experience,status}'='no_eligible_sessions') missed ON e.command_id IS NOT NULL "
+            "WHERE s.content_ref<>'' AND s.content_hash<>'' "
             "AND (s.decision='valuable' OR (s.decision='skipped' AND s.judge->>'source'='llm' "
             "AND s.filter_audit->>'mode'='merged')) "
-            f"AND NOT EXISTS (SELECT 1 FROM {self.schema}.skill_experience_sessions e "
-            "WHERE e.tenant_id=s.tenant_id AND e.session_id=s.session_id AND e.content_hash=s.content_hash) "
-            "ORDER BY s.ingested_at,s.session_id LIMIT $1", limit,
+            "AND (e.command_id IS NULL OR missed.skills IS NOT NULL) "
+            "ORDER BY (missed.skills IS NULL),s.ingested_at,s.session_id LIMIT $1", limit,
         )
-        return [{k: v.isoformat() if hasattr(v, "isoformat") else v for k, v in row.items()} for row in rows]
+        return [{k: v.isoformat() if hasattr(v, "isoformat") else v for k, v in row.items() if v is not None}
+                for row in rows]
 
     async def consume_experience_sessions(self, conn, *, tenant_id, command_id, sessions):
         await conn.executemany(
             f"INSERT INTO {self.schema}.skill_experience_sessions "
-            "(tenant_id,session_id,content_hash,command_id) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING",
-            [(tenant_id, s["session_id"], s["content_hash"], command_id) for s in sessions],
+            "(tenant_id,session_id,content_hash,command_id) VALUES ($1,$2,$3,$4) "
+            f"ON CONFLICT (tenant_id,session_id,content_hash) DO UPDATE SET command_id=EXCLUDED.command_id "
+            f"WHERE {self.schema}.skill_experience_sessions.command_id=$5",
+            [(tenant_id, s["session_id"], s["content_hash"], command_id, s.get("previous_experience_command"))
+             for s in sessions],
         )
 
     async def branch(self, conn, command_id: str, key: str) -> dict | None:

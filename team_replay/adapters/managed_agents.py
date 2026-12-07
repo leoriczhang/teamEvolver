@@ -21,6 +21,7 @@ from teamEvolver.managed_agents.events import child_threads, complete, metrics, 
 from ..artifacts import skill_treatment_files, skill_treatment_members
 from ..hooks import AgentObservation, ReplayUnsupported
 from .ma_materials import SANDBOX_MATERIAL_ROOT, bootstrap_environment
+from .ma_scratch import scratch_environment, scratch_resource
 
 ARTIFACT_REGISTRATION_SECONDS = 60
 ARTIFACT_OPTIONAL_SECONDS = 5
@@ -255,6 +256,127 @@ class ManagedAgentsSession:
         remaining = self.remaining()
         return self.cap["run"](bounded(), timeout=remaining + 5 if remaining is not None else None)
 
+    def prepare_detached(self):
+        async def prepare():
+            await self._start()
+            events, _ = await self._history()
+            return {
+                "session_id": self.session_id, "seen": [event["id"] for event in events],
+                "root_thread_id": self.root_thread_id, "material_blocks": self.material_blocks,
+                "execution_snapshot": self.execution_snapshot, "bootstrap_metrics": self.bootstrap_metrics,
+            }
+        try:
+            return self.cap["run"](prepare(), timeout=180)
+        finally:
+            self.disconnect()
+
+    def restore_detached(self, state, turn):
+        self.session_id = state["session_id"]
+        self.seen = set(state["seen"])
+        self.turn_num = turn
+        self.root_thread_id = state["root_thread_id"]
+        self.material_blocks = state["material_blocks"]
+        self.execution_snapshot = state["execution_snapshot"]
+        self.bootstrap_metrics = state["bootstrap_metrics"] if turn == 1 else {}
+
+    async def _connect_detached(self):
+        self.client = await self.cap["client"](self.record)
+        self.effects = self.cap["effects"](self.record["connection_id"], self.owner)
+
+    def disconnect(self):
+        if self.client is not None:
+            client, self.client = self.client, None
+            self.cap["run"](client.close(), timeout=15)
+
+    async def _post_message(self, content):
+        send = self.cap.get("send_message")
+        if send:
+            return await send(self.client, self.record, self.owner, self.session_id, content)
+        return await self.client.request("POST", f"sessions/{self.session_id}/events",
+                                         json={"events": [{"type": "user.message", "content": content}]})
+
+    def submit_detached(self, message):
+        async def submit():
+            await self._connect_detached()
+            content = [{"type": "text", "text": message}]
+            if self.turn_num == 1:
+                content.extend(self.material_blocks)
+            async def recover(_):
+                events = await self.client.history(self.session_id)
+                matches = [event for event in events if event["id"] not in self.seen
+                           and event.get("type") == "user.message" and event.get("content") == content]
+                return {"data": matches} if len(matches) == 1 else None
+
+            receipt = await self.effects.apply(
+                f"{self.owner}:message:{self.turn_num}", "replay-event",
+                {"session_id": self.session_id, "content": content},
+                lambda: self._post_message(content),
+                recover,
+            )
+            ids = [event["id"] for event in receipt.get("data", [])]
+            if not ids:
+                raise RuntimeError("MA message acceptance lacks event IDs")
+            return ids
+        try:
+            return self.cap["run"](submit(), timeout=60)
+        finally:
+            self.disconnect()
+
+    def poll_detached(self, accepted_ids):
+        async def poll():
+            await self._connect_detached()
+            actual = await self.client.request("GET", f"sessions/{self.session_id}")
+            status = actual.get("status")
+            if status in {"running", "rescheduling", "pending", "queued", "created"}:
+                return None
+            events, children_done = await self._history()
+            events = [event for event in events if event["id"] not in self.seen]
+            _raise_replay_error(events)
+            if status in {"failed", "terminated", "cancelled", "requires_action"}:
+                raise RuntimeError(f"MA Session ended with status {status}")
+            processed = {event["id"] for event in events if event.get("processed_at")}
+            if (status not in {"idle", "completed"} or not set(accepted_ids) <= processed
+                    or not children_done or not stable_end(events)):
+                return None
+            observation = await self._observe(events)
+            return observation, [event["id"] for event in events]
+        try:
+            return self.cap["run"](poll(), timeout=150)
+        finally:
+            self.disconnect()
+
+    def close_detached(self):
+        self.cap["run"](self._connect_detached(), timeout=30)
+        self.close()
+
+    def original_artifacts(self, baseline):
+        """Read only final files pinned by the archived delivery receipt."""
+        expected = {}
+        for interaction in reversed(baseline["interactions"]):
+            for raw in re.findall(r"<gateway-result>(.*?)</gateway-result>", interaction["response"], re.S):
+                try:
+                    receipt = json.loads(raw)
+                    files = receipt.get("files") or []
+                    expected.update({item["name"]: item["sha256"] for item in files
+                                     if re.fullmatch(r"[0-9a-f]{64}", item.get("sha256", ""))})
+                except (TypeError, ValueError, AttributeError, KeyError):
+                    continue
+            if expected:
+                break
+        if not expected:
+            return []
+
+        async def read():
+            await self._connect_detached()
+            return await self._download_artifacts(scope_id=baseline["session_id"], expected=expected)
+
+        try:
+            return self.cap["run"](read(), timeout=120)
+        except (MAError, httpx.HTTPError, TimeoutError, ReplayUnsupported):
+            return []
+        finally:
+            self.disconnect()
+
     async def _original_material(self, material, raw):
         """Verify existing native Files without acquiring cleanup ownership."""
         from teamEvolver.managed_agents.client import _bounded, validate_url
@@ -347,6 +469,11 @@ class ManagedAgentsSession:
             agent = graph["agents"][ident]
             desired = _agent_config(agent)
             skills = copy.deepcopy(agent.get("skills") or [])
+            for skill in skills:
+                if skill.get("type") == "custom" and skill.get("version") is not None:
+                    # MA's Session snapshot includes the resolved version even
+                    # for originally dynamic references. Execution must use it.
+                    skill.pop("use_latest", None)
             for name, binding in bindings.items():
                 remote = binding.get("id")
                 recorded = any(s.get("skill_id") == remote for s in skills)
@@ -418,7 +545,12 @@ class ManagedAgentsSession:
             environment_config, self.runtime_tree = self.cap["runtime_binding"](
                 environment_config, binding, runtime_files,
             )
-        resources, mounted_paths, material_proofs = [], set(), []
+        # Allocate storage for both standard and custom callers, even when
+        # there are no attachments. The original TOS prefix is never mounted.
+        scratch = scratch_resource(self.record, self.owner)
+        if scratch:
+            environment_config = scratch_environment(environment_config)
+        resources, mounted_paths, material_proofs = ([scratch] if scratch else []), set(), []
         for index, material in enumerate(self.context.materials):
             raw = base64.b64decode(material["content_b64"], validate=True)
             if hashlib.sha256(raw).hexdigest() != material["sha256"] or len(raw) > 20 * 1024 * 1024:
@@ -470,7 +602,7 @@ class ManagedAgentsSession:
                             "config": environment_config},
             "vault_ids": config.get("replay_vault_ids") or [],
             "tags": [{"key": "te-replay", "value": self.owner}], "resources": resources,
-            "title": "teamEvolver isolated Replay",
+            "title": self.context.session_title(str(entry)),
         }
         async def find_owned_session(row):
             matches = [s for s in await self.client.listing("sessions", agent_id=entry)
@@ -493,7 +625,7 @@ class ManagedAgentsSession:
                 raise
             environment_config = bootstrap_environment(environment_config, self.client.base_url, material_proofs)
             payload["environment"]["config"] = environment_config
-            payload["resources"] = []
+            payload["resources"] = [scratch] if scratch else []
             for index, material in enumerate(material_proofs):
                 material["transport"] = "sandbox_download"
                 material["sandbox_path"] = SANDBOX_MATERIAL_ROOT + "/" + material["mount_path"]
@@ -507,14 +639,34 @@ class ManagedAgentsSession:
                                               find_owned_session)
         self.session_id = receipt["id"]
         actual = await self.client.request("GET", f"sessions/{self.session_id}")
+        if scratch and not any(
+            all(resource.get(key) == value for key, value in scratch.items())
+            for resource in actual.get("resources") or []
+        ):
+            raise ReplayUnsupported("MA Session scratch mount differs from the frozen isolated prefix")
         actual_agent, actual_env = actual.get("agent") or {}, actual.get("environment") or {}
+        mismatches = []
         if (actual_agent.get("id") != entry
-                or str(actual_agent.get("version")) != str(graph["agents"][entry]["version"])
-                or not _same_agent_fields(actual_agent, root_config, member_configs)
-                or actual_env.get("id") != replay_environment["id"]
-                or not _same_environment(actual_env.get("config"), environment_config)
-                or (actual.get("vault_ids") or []) != (config.get("replay_vault_ids") or [])):
-            raise ReplayUnsupported("MA Session readback differs from the frozen execution target")
+                or str(actual_agent.get("version")) != str(graph["agents"][entry]["version"])):
+            mismatches.append("agent_ref")
+        mismatches.extend(
+            f"agent.{key}" for key, value in root_config.items()
+            if not _same_agent_fields(actual_agent, {key: value}, member_configs)
+        )
+        if actual_env.get("id") != replay_environment["id"]:
+            mismatches.append("environment_ref")
+        if not _same_environment(actual_env.get("config"), environment_config):
+            actual_config = actual_env.get("config") or {}
+            env_fields = [
+                f"environment.{key}" for key in sorted(actual_config.keys() | environment_config.keys())
+                if actual_config.get(key) != environment_config.get(key)
+            ] if isinstance(actual_config, dict) else []
+            mismatches.extend(env_fields or ["environment_config"])
+        if (actual.get("vault_ids") or []) != (config.get("replay_vault_ids") or []):
+            mismatches.append("vault_ids")
+        if mismatches:
+            raise ReplayUnsupported("MA Session readback differs from the frozen execution target: "
+                                    + ", ".join(mismatches))
         self.execution_snapshot = {
             "session_id": self.session_id, "agent_id": entry,
             "agent_version": str(actual_agent["version"]), "environment_id": actual_env["id"],
@@ -531,6 +683,8 @@ class ManagedAgentsSession:
             "skills": copy.deepcopy(actual_agent.get("skills") or []),
             "materials": material_proofs,
         }
+        if scratch:
+            self.execution_snapshot["scratch_mount"] = {"path": "/mnt/session/storage", **scratch}
         await self.cap["save_artifact"](
             "ma-session-snapshot.json", json.dumps(self.execution_snapshot, sort_keys=True).encode(), self.owner,
         )
@@ -619,9 +773,7 @@ class ManagedAgentsSession:
                             receipt = await self.effects.apply(
                                 f"{self.owner}:message:{'runtime-probe' if probe else self.turn_num}", "replay-event",
                                 {"session_id": self.session_id, "content": content},
-                                lambda: self.client.request("POST", f"sessions/{self.session_id}/events",
-                                                            json={"events": [{"type": "user.message",
-                                                                              "content": content}]}),
+                                lambda: self._post_message(content),
                                 find_message,
                             )
                             accepted_ids = {e["id"] for e in receipt.get("data", [])}
@@ -698,6 +850,9 @@ class ManagedAgentsSession:
                 code = ("task_service_unavailable" if "task service unavailable" in text(results[-1]).lower()
                         else "tool_error")
                 raise ReplayUnsupported("MA runtime readiness probe failed: " + code)
+        return await self._observe(events, probe=probe)
+
+    async def _observe(self, events, *, probe=False):
         response = "\n".join(text(e) for e in events if e.get("type") == "agent.message"
                              and e.get("session_thread_id") in {None, "", self.root_thread_id})
         if not response:
@@ -765,14 +920,18 @@ class ManagedAgentsSession:
             wait_until = deadline if missing_required else optional_deadline
             await asyncio.sleep(max(0, min(1, wait_until - time.monotonic())))
 
-    async def _download_artifacts(self):
+    async def _download_artifacts(self, *, scope_id=None, expected=None):
         result, after, total = [], None, 0
         for _ in range(20):
             page = await self.client.request("GET", "files", params={
-                "scope_id": self.session_id, "purpose": "agent", "limit": 100,
+                "scope_id": scope_id or self.session_id, "purpose": "agent", "limit": 100,
                 **({"after": after} if after else {}),
             })
             for item in page.get("data", []):
+                name = item.get("filename") or item.get("name") or item["id"]
+                short_name = name.removeprefix("/mnt/session/outputs/")
+                if expected is not None and short_name not in expected:
+                    continue
                 url = item.get("download_url")
                 if not url:
                     item = await self.client.request("GET", f"files/{item['id']}")
@@ -785,10 +944,11 @@ class ManagedAgentsSession:
                     if response.status_code != 200:
                         continue
                     data = await _bounded(response, ARTIFACT_MAX_FILE_BYTES)
+                if expected is not None and hashlib.sha256(data).hexdigest() != expected[short_name]:
+                    continue
                 total += len(data)
                 if total > ARTIFACT_MAX_TOTAL_BYTES or len(result) >= 100:
                     raise ReplayUnsupported("Replay artifacts exceed archival limits")
-                name = item.get("filename") or item.get("name") or item["id"]
                 saved = await self.cap["save_artifact"](name, data, self.owner)
                 from ..evidence import archive_evidence
                 cache_key = (hashlib.sha256(data).hexdigest(), name.rsplit(".", 1)[-1].lower())
@@ -797,7 +957,7 @@ class ManagedAgentsSession:
                         name, data, saved, lambda path, raw: self.cap["save_artifact"](path, raw, self.owner),
                     )
                 evidence = copy.deepcopy(self.evidence_cache[cache_key])
-                result.append({**saved, "evidence": evidence, "source_session_id": self.session_id,
+                result.append({**saved, "evidence": evidence, "source_session_id": scope_id or self.session_id,
                                "source_file_id": item["id"], "round": self.turn_num})
             if not page.get("has_more"):
                 return result

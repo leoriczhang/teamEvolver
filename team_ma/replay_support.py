@@ -2,9 +2,11 @@
 
 import copy
 import json
+import re
 
 from session_ingestion.queries import SessionQueries
 from teamEvolver.managed_agents import MAClient
+from teamEvolver.managed_agents.events import tag_values
 from teamEvolver.storage.artifacts import ArtifactStore
 from teamEvolver.storage.postgres import PostgresObjectStore
 
@@ -13,6 +15,37 @@ from .effects import Effects
 from .recovery import delete_owned, recover_owned
 from .repository import MARepository
 from .runtime_binding import bind_runtime
+from .schemas import BYOK_MA_ORIGIN, BYOK_MODEL_URL, BYOK_SECRET_PURPOSE
+
+
+async def send_replay_message(services, tenant_id, client, record, owner, session_id, content):
+    refs = record["config"].get("replay_model_secret_refs") or {}
+    graph = record["agent_graph"] if refs else {}
+    model = (graph["agents"][graph["entry_agent_id"]].get("model") or {}) if graph else {}
+    ref = refs.get(model.get("id"))
+    kwargs = {}
+    if ref:
+        expected = {"id": model["id"], "provider": "ark_net",
+                    "protocol": "openai_responses", "base_url": BYOK_MODEL_URL}
+        if (client.base_url != BYOK_MA_ORIGIN or not re.fullmatch(r"sesn-[a-z0-9-]+", session_id)
+                or any(model.get(key) != value for key, value in expected.items())):
+            raise ValueError("Replay model BYOK target differs from the allowed MA binding")
+        session = await client.request("GET", f"sessions/{session_id}")
+        actual = (session.get("agent") or {}).get("model") or {}
+        if (session.get("id") != session_id or f"te-replay:{owner}" not in tag_values(session.get("tags"))
+                or any(actual.get(key) != value for key, value in expected.items())):
+            raise ValueError("Replay model BYOK requires the owned Session and matching model binding")
+        async with services.tx.tenant_tx(tenant_id) as conn:
+            secrets = services.extras["secret_repo"]
+            metadata = await secrets.describe(conn, secret_ref=ref)
+            if not metadata or metadata["purpose"] != f'{BYOK_SECRET_PURPOSE}:{model["id"]}':
+                raise ValueError("Replay model credential is unavailable in this tenant")
+            token = await secrets.resolve(conn, secret_ref=ref)
+        if not re.fullmatch(r"[!-~]{1,8192}", token):
+            raise ValueError("Invalid replay model credential format")
+        kwargs["headers"] = {"X-User-Model-Header-Authorization": "Bearer " + token}
+    return await client.request("POST", f"sessions/{session_id}/events",
+                                json={"events": [{"type": "user.message", "content": content}]}, **kwargs)
 
 
 def capabilities(services, tenant_id, task=None):
@@ -49,6 +82,9 @@ def capabilities(services, tenant_id, task=None):
         factory = services.extras.get("ma_client_factory") or MAClient
         return factory(record["config"]["ma_base_url"], secret)
 
+    async def send_message(client, record, owner, session_id, content):
+        return await send_replay_message(services, tenant_id, client, record, owner, session_id, content)
+
     def effects(connection_id, owner_id):
         owner = task.task_id + "/" + owner_id if task else owner_id
         return Effects(services, tenant_id, connection_id, owner, task=task)
@@ -62,13 +98,9 @@ def capabilities(services, tenant_id, task=None):
         repo = MARepository(services.tx)
         async with services.tx.tenant_tx(tenant_id) as conn:
             owner = task.task_id + "/" + owner_id if task else owner_id
-            owned = await repo.effects(conn, connection_id, owner_id=owner)
+            owned = await repo.orphaned_replay_resources(conn, connection_id, owner_id=owner)
         for effect in reversed(owned):
-            if effect["kind"] not in {"replay-session", "replay-agent", "replay-skill", "replay-file"}:
-                continue
             remote_id = effect["remote_id"]
-            if effect["status"] in {"cleaned", "failed"}:
-                continue
             if not remote_id:
                 try:
                     receipt = await recover_owned(remote_client, effect)
@@ -89,6 +121,7 @@ def capabilities(services, tenant_id, task=None):
         async with services.tx.tenant_tx(tenant_id) as conn:
             await repo.retire_session_events(conn, connection_id)
 
-    return {"run": services.tx.pool.run, "client": client, "effects": effects, "save_artifact": save_artifact,
+    return {"run": services.tx.pool.run, "client": client, "send_message": send_message,
+            "effects": effects, "save_artifact": save_artifact,
             "cleanup": cleanup, "runtime_binding": bind_runtime, "replay_capability": replay_capability,
             "original_file_id": original_file_id, "copy": copy.deepcopy}

@@ -13,6 +13,8 @@
 | POST | `/api/ma/connections/{connection_id}/discover` | `{}`，202 |
 | POST | `/api/ma/connections/{connection_id}/collect` | `{session_ids? , from_timestamp? , to_timestamp?}`，202；时间需带时区 |
 | POST | `/api/ma/connections/{connection_id}/reconcile` | `{}`，观察云端最新 Skill / Agent / Environment，外部效果对账与拥有资源清理，202 |
+| POST | `/api/ma/connections/{connection_id}/prompt-evolution` | 管理员手动发起入口 Agent 的 System Prompt 候选生成，`{}`，202 |
+| GET | `/api/ma/connections/{connection_id}/prompt-evolution` | 管理员读取最近 20 次候选生成的状态、基线 Agent 版本、建议改动和会话证据 |
 | GET | `/api/ma/connections/{connection_id}/resources` | `kind=skill|agent`、`after`、`limit`，成员 / 托管版本与树哈希 |
 | PUT | `/api/ma/connections/{connection_id}/resources/{skill_name}/bindings` | `{expected_revision, agent_ids}`；已有云端 Skill 返回 202 + `ma.skill` Job，挂载最新版本并回读，不新增 Skill 版本；未创建 Skill 只保存发布目标，新增关联 revision=0 |
 | GET | `/api/ma/connections/{connection_id}/releases` | `limit`，完整 / 部分 release 及回读与错误事实 |
@@ -43,12 +45,15 @@ MA Skill 沿用 [Skill 管理 API](./09-skills-admin.md) 的查看、历史版�
 | `vault_ids`、`replay_vault_ids` | 业务 Vault 列表；回放固定来源 Session 的引用；旧 `replay_vault_ids` 不再控制新任务 |
 | `user_tag_prefix` | 默认 `te-user:` |
 | `poll_interval_seconds`、`sync_interval_seconds` | 默认 60 / 30；范围 15–86400 |
+| `prompt_evolution_enabled` | 默认为 false；开启后，租户的 Skill 自动进化策略同时调度入口 Agent 的 System Prompt 候选。Skill 进化对照当前的入口与挂载 Agent Prompt，以及来源会话的历史 Prompt |
 | `replay_enabled`、`replay_environment_id` | 新连接默认开启；固定来源 Session 环境，旧回放环境 ID 不再控制新任务；显式关闭和暂停仍生效 |
 | `replay_readonly_mcp` | 精确 MCP Server 快照 SHA-256 → 已核验只读工具名数组；仅默认拒绝且实际启用工具全部在名单内时适用，服务配置或工具权限变化后重新核验 |
 | `replay_isolation` | `{mcp?}` 外部工具隔离声明；旧 `vaults/custom_tools` 字段兼容读取，不代替原生引用或工具执行器 |
 | `runtime_binding` | `{skill_name, paths, working_directory, source?, artifact?, packages?, pre_setup?, replace_setup_script?, bootstrap, ready_file, ready_probe_message?}`；`source` 默认 `embedded`，`skill_mount` 核验固定 Skill 文件；`openviking` 下载 `artifact`（`base_url/uri/sha256/bytes/files[{path,sha256,bytes}]`）固定的独立 tar.xz，校验并缓存后 bootstrap；`packages` 可声明 `apt/pip` 数组，与来源环境去重合并，交由 MA 在初始化脚本前准备；前置脚本最多 32 KiB，替换原脚本默认 false；可选只读探测先于业务任务 |
 
 同 MA origin + entry Agent 只能被一个租户托管。配置 CAS 冲突或目标占用返回 409。下载、隔离或固定快照缺失记录为失败，不能自动放宽发布门禁。
+
+Prompt 进化基于归档的真实会话，每条建议需有至少两个独立会话的可核对引文。引用历史版本时，建议修改的原文必须同时存在于历史 Prompt 和当前基线。候选供审阅，不会写回 MA。
 
 `detail.replay_resources` 展示来源配置的 `status`（`ready/unsupported/disabled`）、`environment_id`、`vault_ids`，不包含秘密。发现流程只读取来源，不创建环境、Vault 或凭证。受理回放时从来源 Session 快照固定实际环境配置与 Vault 引用；缺失项由 Worker 补采原 Session，并单独冻结恢复结果供重试复用，不改写受理请求。两分支在独立 Session 中执行相同输入，仅替换目标 Skill，共享 TOS 输出配置被移除。创建后回读核对 Vault 引用和执行配置。旧自动资源保留历史，不属于新回放清理范围。
 

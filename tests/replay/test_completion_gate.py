@@ -58,6 +58,37 @@ def test_branch_continues_for_every_unmet_item_despite_claimed_completion():
     assert len(sent) == 9 and len(closed) == 1
 
 
+def test_final_delivery_case_sends_only_query_and_judges_final_reply():
+    sent = []
+
+    class Session:
+        def send(self, message):
+            sent.append(message)
+            return AgentObservation("The video is incomplete.", messages=[{"role": "assistant", "content": "Draft"}])
+
+        def close(self):
+            pass
+
+    def judge(**kwargs):
+        assert kwargs["messages"] == []
+        assert kwargs["interactions"][0]["response"] == "The video is incomplete."
+        return {"judge": "model", "items": [{"id": "R1", "satisfied": False}]}
+
+    context = ReplayContext(
+        request_id="final", runtime_type="fake", treatment=ReplayTreatment("candidate", None),
+        materials=(), context_snapshot={}, timeout_seconds=30, source_session={},
+    )
+    case = {
+        "query": "Make a two-minute video with captions.",
+        "checks": [{"id": "R1", "kind": "output", "text": "The delivered video includes captions."}],
+        "provenance": {"evaluation_scope": "final_delivery"},
+        "validation_method": "candidate_execution",
+    }
+    result = run_branch(None, context, case, harness={}, max_interactions=9, judge=judge, session=Session())
+    assert not result["completed"]
+    assert sent == [case["query"]]
+
+
 @pytest.mark.parametrize("incomplete", ["baseline", "candidate", "both"])
 def test_partial_runs_keep_actual_metrics_without_computing_deltas(incomplete):
     reports = {

@@ -96,6 +96,7 @@ def make_context(
         timeout_seconds=max(0, int(timeout)),
         source_session=copy.deepcopy(dict(source)),
         source_turn_num=max(1, int((case.get("provenance") or {}).get("turn_num") or 1)),
+        case_title=str((case.get("metadata") or {}).get("name") or source.get("title") or case.get("query") or ""),
     )
 
 

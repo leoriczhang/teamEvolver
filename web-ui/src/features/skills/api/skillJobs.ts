@@ -10,7 +10,8 @@ export async function runSkillCommand<T>(
     throw new Error("服务未返回有效的后台任务");
   }
   for (let poll = 0; poll < 600; poll++) {
-    const job = await api<{ status: string; error_code?: string }>(accepted.status_url, { headers });
+    init.signal?.throwIfAborted();
+    const job = await api<{ status: string; error_code?: string }>(accepted.status_url, { headers, signal: init.signal });
     if (job.status === "failed" || job.status === "cancelled") {
       throw new Error(`任务${job.status === "failed" ? "失败" : "已取消"}：${job.error_code || accepted.job_id}`);
     }
@@ -19,7 +20,7 @@ export async function runSkillCommand<T>(
     }
     if (job.status === "succeeded") {
       const response = await api<{ result: Record<string, unknown> }>(
-        `${resultRoot}/jobs/${encodeURIComponent(accepted.job_id)}/result`, { headers },
+        `${resultRoot}/jobs/${encodeURIComponent(accepted.job_id)}/result`, { headers, signal: init.signal },
       );
       const result = response.result;
       if (!result) throw new Error("任务完成但结果尚不可用");

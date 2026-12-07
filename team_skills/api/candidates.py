@@ -64,6 +64,23 @@ def error(exc):
     return HTTPException(503 if isinstance(exc, TenantConfigMissing) else exc.status_code, str(exc))
 
 
+def _materialized_experience(items, item, files, path):
+    """Project one real Markdown file, collecting evidence from all its input drafts."""
+    key = (item["connection_id"], item["skill_name"], item["status"], path)
+    markdown = files[path].decode("utf-8", errors="replace")
+    row = items.setdefault(key, {
+        **item, "draft_id": digest(list(key)), "path": path, "markdown": markdown,
+        "title": experience_title(markdown) or item["title"], "sources": [], "source_groups": [],
+    })
+    known = {(ref["session_id"], ref["turn"]) for ref in row["sources"]}
+    for ref in item["sources"]:
+        pair = (ref["session_id"], ref["turn"])
+        if pair not in known:
+            known.add(pair)
+            row["sources"].append(ref)
+    row["source_groups"] = sorted(set(row["source_groups"]) | set(item["source_groups"]))
+
+
 def _review_note(draft, occupied):
     sources = draft["sources"]
     markdown = draft["markdown"].strip()
@@ -322,13 +339,24 @@ def create_router(services, **kwargs):
                 conn, limit=max(1, min(1000, limit)),
             )
             valid = [draft for draft in drafts if _review_note(draft, ())]
-            sessions = sorted({source["session_id"] for draft in valid for source in draft["sources"]})
+            topic_candidates = await candidates.live_experience_topics(conn, limit=max(1, min(1000, limit)))
+            entries = [entry for item in topic_candidates for entry in item["detail"]["experience_batch"].get(
+                "sources", [],
+            )]
+            sessions = sorted({source["session_id"] for entry in [*valid, *entries] for source in entry["sources"]})
             logical = await SessionQueries(tx).logical_session_ids(conn, sessions) if sessions else {}
             heads = {}
             for head in await library.list_skills(conn):
                 heads.setdefault(head["name"], []).append(head)
             cloud = snapshot(tx)
             published, published_index, live, targets, items, seen = {}, {}, {}, {}, [], set()
+            materialized = {}
+
+            def source_groups(sources, connection_id):
+                return sorted({digest(["ma", *logical[sid]]) if sid in logical else
+                               digest(["archive", connection_id, sid])
+                               for ref in sources if (sid := ref["session_id"])})
+
             for draft in valid:
                 name = draft["skill_name"]
                 markdown = draft["markdown"].strip()
@@ -338,9 +366,6 @@ def create_router(services, **kwargs):
                 connection_id = (head or {}).get("connection_id") or draft["connection_id"]
                 scope = (connection_id, name)
                 signature = (*scope, markdown)
-                if signature in seen:
-                    continue
-                seen.add(signature)
                 if scope not in published:
                     if head and head.get("backend") == "managed-agents" and cloud:
                         published[scope] = cloud.bundles.get((connection_id, head["skill_id"], head["version"]), {})
@@ -390,7 +415,7 @@ def create_router(services, **kwargs):
                     state = "first_entry_replay"
                 else:
                     state = "ready_for_review"
-                items.append({
+                item = {
                     **{key: draft[key] for key in ("draft_id", "skill_name", "path", "markdown", "sources")},
                     "path": published_path or candidate_path or (
                         experience_filename(experience_title(markdown), set())
@@ -398,12 +423,47 @@ def create_router(services, **kwargs):
                     ),
                     "connection_id": connection_id,
                     "target_candidate_id": (targets.get(scope) or {}).get("candidate_id", ""),
-                    "source_groups": sorted({digest(["ma", *logical[sid]]) if sid in logical else
-                                             digest(["archive", connection_id, sid])
-                                             for ref in draft["sources"] if (sid := ref["session_id"])}),
+                    "source_groups": source_groups(draft["sources"], connection_id),
                     "title": draft["markdown"].splitlines()[0].lstrip("# ").strip(),
                     "status": state,
-                })
+                }
+                if published_path:
+                    _materialized_experience(materialized, item, published[scope], published_path)
+                elif candidate_path:
+                    _materialized_experience(materialized, item, live[scope], candidate_path)
+                elif signature not in seen:
+                    items.append(item)
+                    seen.add(signature)
+            for candidate in topic_candidates:
+                name, detail = candidate["skill_name"], candidate["detail"]
+                choices = [head for head in heads.get(name, []) if same_identity(candidate, head)]
+                if len(choices) != 1:
+                    continue
+                head = choices[0]
+                connection_id = head.get("connection_id") or ""
+                scope = connection_id, name
+                files = live.get(scope)
+                if not files:
+                    files = await candidates.read_bundle(conn, candidate["candidate_id"])
+                if scope not in published:
+                    if cloud and head.get("backend") == "managed-agents":
+                        published[scope] = cloud.bundles.get((connection_id, head["skill_id"], head["version"]), {})
+                    else:
+                        published[scope] = await library.read_version_bundle(conn, name, head["version"], local=True)
+                batch = detail["experience_batch"]
+                evidence = {entry["path"]: entry["sources"] for entry in batch.get("sources", [])}
+                for path in batch["topic_paths"]:
+                    if path not in files or not experience_path(path):
+                        continue
+                    if path in published.get(scope, {}) and files[path] == published[scope][path]:
+                        continue
+                    sources = evidence.get(path, [])
+                    _materialized_experience(materialized, {
+                        "skill_name": name, "title": path, "connection_id": connection_id, "sources": sources,
+                        "target_candidate_id": candidate["candidate_id"], "status": "candidate",
+                        "source_groups": source_groups(sources, connection_id),
+                    }, files, path)
+        items.extend(materialized.values())
         items.sort(key=lambda item: (item["status"] == "published", item["status"] == "candidate",
                                      item["status"] != "ready_for_review", item["skill_name"], item["title"]))
         return {"drafts": items, "total": len(items)}
@@ -545,7 +605,7 @@ def create_router(services, **kwargs):
 
     @router.get("/api/skill-evolution/jobs/{job_id}/result")
     async def result(job_id: str, request: Request):
-        if job_id.startswith("experience:"):
+        if job_id.startswith(("experience:", "daily-report:")):
             actor(request)
         async with tx.tenant_tx(current_tenant_id()) as conn:
             command = await EvolutionRepository(tx).command(conn, job_id)

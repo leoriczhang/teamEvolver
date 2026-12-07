@@ -114,6 +114,11 @@ async def write_skill(task, services, client, connection, operation):
         if ident and base:
             _, baseline = await provider.fetch_version(task.tenant_id, connection, client, ident, name, base)
             require_validated_update(baseline, bundle, request.get("source"), request["metadata"])
+        if request["metadata"].get("generated_boilerplate_cleanup"):
+            from team_skills.evolution.generated_boilerplate import clean_generated_bundle
+            if (not ident or not base or request.get("source") != "operator-release" or action != "update"
+                    or baseline == bundle or clean_generated_bundle(baseline) != bundle):
+                raise ValueError("Generated boilerplate cleanup can only remove verified Skill boilerplate")
         from team_skills.transfer.packages import package
         archive = skill_archive(package(name, bundle))
         tree = bundle_tree_sha256(bundle)
@@ -176,18 +181,28 @@ async def write_skill(task, services, client, connection, operation):
     if not targets <= set(graph["agents"]):
         raise ValueError("Selected MA members are absent from the current Agent graph")
     # Merge against actual live references, preserving unrelated external edits.
-    versions, affected = {}, set(targets)
+    cleanup = request["metadata"].get("generated_boilerplate_cleanup")
+    floating_targets = {
+        member for member in targets
+        if cleanup and any(r.get("skill_id") == ident and r.get("version") is None
+                           for r in graph["agents"][member].get("skills") or [])
+    }
+    versions, affected = {}, targets - floating_targets
     for member in graph_postorder(graph):
         current = graph["agents"][member]
         refs = [r for r in current.get("skills") or [] if r.get("skill_id") == ident]
-        bound = str(refs[0]["version"]) if refs else str(version)
-        if refs:
+        bound = refs[0].get("version") if refs else str(version)
+        if refs and member not in floating_targets:
             affected.add(member)
         children = (current.get("multiagent") or {}).get("agents") or []
         if any(c.get("id") in affected for c in children):
             affected.add(member)
-        expected = {name: {"id": ident, "version": bound, "agents": [member] if refs else []}}
-        desired = {name: {"id": ident, "version": str(version), "agents": sorted(targets)}}
+        expected = {} if member in floating_targets else {
+            name: {"id": ident, "version": bound, "agents": [member] if refs else []}
+        }
+        desired = {} if member in floating_targets else {
+            name: {"id": ident, "version": str(version), "agents": sorted(targets)}
+        }
         value = (await update_agent(
             client, effects, member, desired, desired if action != "delete" else {}, versions,
             {name} if action == "delete" else set(), task.task_id, expected,
@@ -197,7 +212,10 @@ async def write_skill(task, services, client, connection, operation):
     for member, agent in readback["agents"].items():
         refs = [r for r in agent.get("skills") or [] if r.get("skill_id") == ident]
         wanted = action != "delete" and member in targets
-        if (wanted and not any(str(r["version"]) == str(version) for r in refs)) or (not wanted and refs):
+        desired_version = None if member in floating_targets else str(version)
+        if (wanted and not any(
+            (str(r["version"]) if r.get("version") is not None else None) == desired_version for r in refs
+        )) or (not wanted and refs):
             raise ValueError("Cloud Skill Agent reference readback mismatch")
     if action == "delete":
         # MA may reject deletion while attached. Detach and verify the graph
@@ -228,7 +246,8 @@ async def write_skill(task, services, client, connection, operation):
         binding = {
             **old, "id": ident, "name": name, "version": str(version), "source_version": str(version),
             "latest_version": str(version), "bound_version": str(version) if targets else None,
-            "bound_versions": {m: str(version) for m in targets}, "agents": sorted(targets),
+            "bound_versions": {m: str(version) for m in targets - floating_targets}, "agents": sorted(targets),
+            "latest_agents": sorted(floating_targets),
             "tree_sha256": tree, "skill_backend": "managed-agents", "deleted": action == "delete",
         }
         finalize = services.extras.get("cloud_skill_committed")

@@ -113,6 +113,16 @@ class DatasetRepository:
             "AND ($1='' OR name ILIKE '%'||$1||'%' OR description ILIKE '%'||$1||'%')", search,
         )
 
+    async def recorded_dataset_sources(self, conn):
+        """Include old revisions and deleted datasets so curation is respected."""
+        rows = await conn.fetch(
+            "SELECT DISTINCT COALESCE(NULLIF(payload#>>'{provenance,native_session_id}',''),"
+            "NULLIF(payload#>>'{provenance,source_runtime_context,source_session_id}',''),"
+            "payload#>>'{provenance,session_id}') AS source "
+            f"FROM {self.schema}.dataset_cases"
+        )
+        return {row["source"] for row in rows if row["source"]}
+
     async def historical_cases(self, conn, *, skill_id, before_dataset_id):
         from team_skills.library.queries import evolution_boundary
         boundary = await evolution_boundary(conn, self.tx, skill_id)

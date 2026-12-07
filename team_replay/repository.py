@@ -144,7 +144,8 @@ class ReplayRepository:
             "result #>> '{cases,0,baseline,completed}' = 'true' AND "
             "result #>> '{cases,0,candidate,completed}' = 'true') AS succeeded, "
             "count(*) FILTER (WHERE result #>> '{cases,0,candidate,completed}' = 'true') AS candidate_completed "
-            f"FROM {self.table(domain, 'cases')} WHERE run_id=$1",
+            f"FROM {self.table(domain, 'cases')} WHERE run_id=$1 "
+            "AND result->>'status' IS DISTINCT FROM 'historical_waiting'",
             safe_id(run_id),
         )
         completed, succeeded = int(row["completed"]), int(row["succeeded"])
@@ -159,7 +160,8 @@ class ReplayRepository:
             "ON CONFLICT (tenant_id,run_id,case_id) DO UPDATE SET "
             "result=EXCLUDED.result,result_hash=EXCLUDED.result_hash "
             f"WHERE {self.table(domain, 'cases')}.input_hash=EXCLUDED.input_hash AND "
-            f"({self.table(domain, 'cases')}.result #>> '{{cases,0,candidate,status}}'='assessment_pending' OR "
+            f"({self.table(domain, 'cases')}.result->>'status'='historical_waiting' OR "
+            f"{self.table(domain, 'cases')}.result #>> '{{cases,0,candidate,status}}'='assessment_pending' OR "
             f"{self.table(domain, 'cases')}.result #>> '{{cases,0,baseline,status}}'='assessment_pending')",
             tenant_id, run_id, safe_id(case["case_id"]), stable_hash(case), json.dumps(result), stable_hash(result),
         )
@@ -204,3 +206,31 @@ class ReplayRepository:
     async def count(self, conn, domain, *, dataset_id=""):
         return await conn.fetchval(f"SELECT count(*) FROM {self.table(domain)} WHERE ($1='' OR dataset_id=$1)",
                                    dataset_id)
+
+    async def skill_history(self, conn, *, limit, offset, start=None, end=None):
+        rows = await conn.fetch(
+            f"SELECT run_id,subject_id,created_at,finished_at,"
+            "input #> '{spec,metadata,candidate_revisions}' AS revisions,"
+            "input #> '{spec,subject,ids}' AS skill_ids,"
+            "input #>> '{spec,branches,candidate,revision}' AS treatment,"
+            "input #> '{job,candidate_revision}' AS candidate_revision,"
+            "input #>> '{job,job_id}' AS candidate_id,"
+            "input #>> '{spec,dataset,cases,0,metadata,name}' AS case_name,"
+            "COALESCE(result->>'verdict',result #>> '{replay,verdict}') AS verdict,"
+            "result->>'status' AS result_status "
+            f"FROM {self.table('skill')} WHERE $3::timestamptz IS NULL OR"
+            " (created_at >= $3 AND created_at < $4) OR (finished_at >= $3 AND finished_at < $4)"
+            " ORDER BY created_at DESC,run_id LIMIT $1 OFFSET $2",
+            limit, offset, start, end,
+        )
+        return [{**dict(row), **{key: unpack(row[key]) for key in ("revisions", "skill_ids", "candidate_revision")}}
+                for row in rows]
+
+    async def daily_skill_runs(self, conn, *, start, end, limit, offset):
+        return await conn.fetch(
+            f"SELECT run_id FROM {self.table('skill')} "
+            "WHERE finished_at >= $1 AND finished_at < $2 "
+            "AND COALESCE(result #>> '{replay,status}',result->>'status')='evaluated' "
+            "ORDER BY finished_at DESC,run_id LIMIT $3 OFFSET $4",
+            start, end, limit, offset,
+        )

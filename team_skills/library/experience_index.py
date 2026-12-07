@@ -21,6 +21,11 @@ _NEXT_SECTION = re.compile(r"(?m)^#{1,6}[ \t]|^\s*(?:做法|步骤|核验|Proced
 _UNSAFE_PATH_CHAR = re.compile(r"[\s()<>\[\]`#?%]")
 
 
+def experience_link_target(path):
+    """Keep Unicode filenames readable; escape only Markdown/URL delimiters."""
+    return _UNSAFE_PATH_CHAR.sub(lambda item: quote(item[0], safe=""), path)
+
+
 def _summary(markdown, *, explicit_only=False):
     current = markdown.decode("utf-8", errors="replace")
     if match := _INLINE.search(current):
@@ -78,7 +83,7 @@ def sync_experience_index(bundle, baseline):
                 scene = old_scene
         if not scene:
             scene = f"与「{path.rsplit('/', 1)[-1][:-3]}」对应的任务。"
-        target = _UNSAFE_PATH_CHAR.sub(lambda item: quote(item[0], safe=""), path)
+        target = experience_link_target(path)
         lines.append(f"- [`{target}`]({target})　适用场景：{scene}")
     footer = f"\n\n{HEADING}\n\n{INDEX_GUIDANCE}\n\n" + "\n".join(lines) if lines else ""
     return {**bundle, "SKILL.md": (base.rstrip("\n") + footer + "\n").encode()}

@@ -138,6 +138,14 @@ def aggregate_results(outputs):
     result = aggregate_true_replay_windows(outputs)
     result["comparison"] = summarize_comparisons(outputs)
     verdicts = {value.get("verdict") for _, value in outputs}
+    if outputs and all(value.get("baseline_mode") == "original_session" for _, value in outputs):
+        verdict = "accept" if verdicts == {"accept"} else "reject" if verdicts == {"reject"} else "inconclusive"
+        result.update(baseline_mode="original_session", accepted=verdict == "accept", verdict=verdict,
+                      no_regression=False, reason="historical_checklist")
+        result["comparison"].update(basis="historical_checklist", observational=True)
+        result["decision_policy"] = {"decision_basis": "historical_checklist", "verdict": verdict,
+                                     "accepted": verdict == "accept"}
+        return result
     if "inconclusive" in verdicts or any(value.get("status") != "evaluated" for _, value in outputs):
         result.update(accepted=False, verdict="inconclusive", no_regression=False,
                       reason="one or more Cases are inconclusive")

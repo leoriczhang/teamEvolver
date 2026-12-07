@@ -6,14 +6,30 @@ from datetime import date, datetime, time, timedelta
 from typing import Literal
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Body, Query, Request
 from starlette.exceptions import HTTPException
 
+from team_replay.datasets.repository import DatasetError, safe_id
+from team_replay.history import daily_replays
+from team_skills.api.candidates import accepted
+from team_skills.evolution.candidate_pipeline import enqueue_command
 from team_skills.evolution.daily_report import DailyReportQueries
+from team_skills.evolution.daily_summary import SCHEMA_VERSION
+from team_skills.evolution.repository import digest
 from teamEvolver.admin.authorization import require_tenant_admin
+from teamEvolver.config_runtime import TenantConfigMissing
 from teamEvolver.tenants.registry import current_tenant_id
 
 BEIJING = ZoneInfo("Asia/Shanghai")
+
+
+def report_window(day):
+    today = datetime.now(BEIJING).date()
+    report_day = day or today - timedelta(days=1)
+    if not date(2000, 1, 1) <= report_day <= today:
+        raise HTTPException(422, "Report date is outside the supported range")
+    start = datetime.combine(report_day, time.min, BEIJING)
+    return report_day, start, start + timedelta(days=1)
 
 
 def create_router(services):
@@ -23,21 +39,44 @@ def create_router(services):
     @router.get("/api/skill-evolution/daily-report")
     async def daily_report(
         request: Request, day: date | None = None,
-        section: Literal["changes", "outcomes"] = "changes",
+        section: Literal["changes", "outcomes", "brief", "replays"] = "changes",
         limit: int = Query(20, ge=1, le=50), offset: int = Query(0, ge=0),
     ):
         require_tenant_admin(getattr(request.state, "console_user", None))
-        today = datetime.now(BEIJING).date()
-        report_day = day or today - timedelta(days=1)
-        if not date(2000, 1, 1) <= report_day <= today:
-            raise HTTPException(422, "Report date is outside the supported range")
-        start = datetime.combine(report_day, time.min, BEIJING)
-        end = start + timedelta(days=1)
+        report_day, start, end = report_window(day)
         tenant_id = current_tenant_id()
         async with services.tx.tenant_tx(tenant_id) as conn:
-            data = await queries.read(
-                conn, tenant_id=tenant_id, start=start, end=end, section=section, limit=limit, offset=offset,
-            )
+            if section == "replays":
+                data = await daily_replays(conn, services, start=start - timedelta(days=1), end=end,
+                                          limit=min(limit, 10), offset=offset)
+            else:
+                data = await queries.read(
+                    conn, tenant_id=tenant_id, start=start, end=end, section=section, limit=limit, offset=offset,
+                )
         return {"tenant_id": tenant_id, "day": report_day, "timezone": BEIJING.key, **data}
+
+    @router.post("/api/skill-evolution/daily-report/summary", status_code=202)
+    async def replay_summary(request: Request, day: date, run_ids: list[str] = Body(min_length=1, max_length=1000)):
+        require_tenant_admin(getattr(request.state, "console_user", None))
+        _, start, end = report_window(day)
+        try:
+            run_ids = sorted({safe_id(value) for value in run_ids})
+        except DatasetError as error:
+            raise HTTPException(422, "Invalid replay ID") from error
+        tenant_id = current_tenant_id()
+        async with services.tx.tenant_tx(tenant_id) as conn:
+            try:
+                config = await services.extras["config_repo"].read_tenant_module(conn, "skills")
+            except TenantConfigMissing as error:
+                raise HTTPException(503, "Skills model configuration is unavailable") from error
+            info = {"version": SCHEMA_VERSION, "start": (start - timedelta(days=1)).isoformat(),
+                    "end": end.isoformat(), "run_ids": run_ids, "config_revision": config.revision}
+            command, _ = await enqueue_command(
+                conn, services, tenant_id=tenant_id,
+                command_id="daily-report:" + digest([tenant_id, info]),
+                kind="skill.evolve", worker_kind="skill.daily_report", request=info,
+                payload={**info, "operation": "daily_replay_summary", "model": config.config.get("model") or {}},
+            )
+        return accepted(command)
 
     return router

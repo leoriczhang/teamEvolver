@@ -34,10 +34,10 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Mapping
 
-from team_skills.candidates.change_evidence import prompt_changes
+from team_skills.candidates.change_evidence import prompt_changes, revision_evidence
 from team_skills.config import BundleLimits
 from team_skills.evolution.repository import lock_key
-from team_skills.library.bundle import bundle_tree_sha256
+from team_skills.library.bundle import bundle_tree_sha256, diff_skill_bundles
 from team_skills.library.repository import (
     SkillLibraryError,
     SkillNotFound,
@@ -171,6 +171,15 @@ class CandidateRepository:
             skill_name,
         )
         return self._row(row) if row is not None else None
+
+    async def live_experience_topics(self, conn, *, limit):
+        rows = await conn.fetch(
+            f"SELECT {self._COLUMNS} FROM {self._schema}.skill_candidates "
+            "WHERE status IN ('open', 'validating') AND detail->'experience_batch'->'topic_paths' <> '[]'::jsonb "
+            "ORDER BY updated_at DESC, candidate_id LIMIT $1",
+            limit,
+        )
+        return [self._row(row) for row in rows]
 
     async def published_for_head(self, conn: Any, head: dict[str, Any]) -> dict[str, Any] | None:
         """Resolve publication evidence for the exact backend, resource and version."""
@@ -363,7 +372,7 @@ class CandidateRepository:
         await self._event(
             conn, tenant_id=tenant_id, candidate_id=candidate_id, kind="created",
             to_status="open", revision=1, actor=actor,
-            detail={"tree_sha256": tree, "prompt_changes": prompt_changes(detail or {}, tree_sha256=tree)},
+            detail={"tree_sha256": tree, **revision_evidence(detail, base_version=base_version, tree_sha256=tree)},
         )
         return await self.require(conn, candidate_id)
 
@@ -386,6 +395,10 @@ class CandidateRepository:
             raise CandidateStateError("candidate is validating; wait for Replay to finish before revising")
         revision = int(item["revision"]) + 1
         merged = {**item["detail"], **(detail or {})}
+        previous = await self.read_bundle(conn, candidate_id)
+        previous_changes = prompt_changes(
+            {**merged, "bundle_diff": diff_skill_bundles(previous, bundle)}, tree_sha256=tree,
+        )
         if actor not in {"evolution", "experience-distillation", BASELINE_FUSION_ACTOR}:
             merged["user_modified"] = True
         await conn.execute(
@@ -406,7 +419,8 @@ class CandidateRepository:
             from_status=item["status"], to_status="open", revision=revision, actor=actor,
             detail={
                 "tree_sha256": tree,
-                "prompt_changes": prompt_changes(detail or {}, tree_sha256=tree) if actor == "evolution" else None,
+                **revision_evidence(merged, base_version=base_version, tree_sha256=tree),
+                "previous_revision_changes": previous_changes,
                 **({"baseline_fusion": detail["baseline_fusion"]} if detail and detail.get("baseline_fusion") else {}),
                 **({"experience_batch": detail["experience_batch"]} if detail and detail.get("experience_batch")
                    else {}),

@@ -34,6 +34,25 @@ class Model:
     async def chat(self, messages, **kwargs):
         self.system = messages[0]["content"]
         self.payload = json.loads(messages[1]["content"])
+        if kwargs.get("trace_name") == "replay.historical_checklist_separation":
+            return json.dumps({"leaked_check_ids": []})
+        if kwargs.get("trace_name") == "replay.dataset_delivery_admission":
+            return json.dumps({"real_task": True, "deliveries": [
+                {"user_turn": turn["turn"], "reply_turn": turn["turn"],
+                 "quote": turn["assistant"], "result": f"Delivered version {turn['turn']}"}
+                for turn in self.payload["turns"] if turn["user"] and turn["assistant"]
+            ]})
+        if kwargs.get("trace_name") == "replay.historical_checklist":
+            turns = self.payload["turns"]
+            if "https://external.example" in turns["1"]["user"]:
+                return json.dumps({"excluded": "requires_materials"})
+            return json.dumps({
+                "query": "Complete task with the third revision.",
+                "request_sources": [{"turn": int(n), "quote": row["user"]} for n, row in turns.items()],
+                "final_reply_turn": max(map(int, turns)),
+                "checks": [{"turn": 1, "role": "user", "kind": "output",
+                            "quote": turns["1"]["user"], "text": "Complete task"}],
+            })
         cases = []
         for index in range(2):
             cases.append({
@@ -74,6 +93,10 @@ async def test_two_cases_can_freeze_distinct_runtimes_from_overlapping_evidence(
                              "agent_graph": {"entry_agent_id": record["session_id"]},
                              "environment": {"id": "env"}}
     records[2]["runtime"] = {"type": "managed-agents", "connection_id": "ma", "snapshot_missing": True}
+    for record in records[:2]:
+        for version in (2, 3):
+            record["turns"].append({"prompt_text": f"Revise version {version}", "response_text": "",
+                                    "messages": [{"role": "assistant", "content": f"Version {version} delivered"}]})
     cases = await LLMCrossSessionCaseSynthesizer(Model())(
         skill_name="demo", sessions=records, candidate_skill={},
         evidence_context={"require_distinct_runtime_sources": True},
@@ -81,8 +104,40 @@ async def test_two_cases_can_freeze_distinct_runtimes_from_overlapping_evidence(
     assert {case["provenance"]["session_id"] for case in cases} == {"s1", "s2"}
     for case in cases:
         provenance = case["provenance"]
-        assert provenance["session_ids"] == ["s1", "s2", "s3"]
+        assert provenance["session_ids"] == [provenance["session_id"]]
+        assert provenance["baseline_mode"] == "original_session"
+        assert case["query"] == "Complete task with the third revision."
+        assert provenance["evaluation_scope"] == "final_delivery"
         assert provenance["source_runtime"]["agent_graph"]["entry_agent_id"] == provenance["session_id"]
+        assert provenance["delivery_admission"]["verified_rounds"] == 3
+
+
+@pytest.mark.asyncio
+async def test_historical_synthesis_tries_next_session_when_method_source_requires_document():
+    records = sessions()[:2]
+    for record in records:
+        record["runtime"] = {"type": "managed-agents"}
+        record["turns"].extend(
+            {"prompt_text": f"Request {i}", "response_text": f"Delivery {i}"} for i in (2, 3)
+        )
+    records[0]["turns"][0]["prompt_text"] = "Follow the brief at https://external.example/document"
+    methods = [{"methodology_id": "m1", "evidence": [{"session_id": record["session_id"]} for record in records]}]
+    cases = await LLMCrossSessionCaseSynthesizer(Model())(
+        skill_name="demo", sessions=records, candidate_skill={},
+        evidence_context={"corroborated_methodologies": methods, "require_methodology_coverage": True},
+    )
+    assert [case["provenance"]["session_id"] for case in cases] == ["s2"]
+
+
+@pytest.mark.asyncio
+async def test_historical_synthesis_excludes_three_requests_with_one_delivery():
+    record = sessions()[0]
+    record["runtime"] = {"type": "managed-agents"}
+    record["turns"].extend([{"prompt_text": "Make another version"}, {"prompt_text": "Make a shorter version"}])
+    with pytest.raises(CrossSessionCaseSynthesisError, match="three deliveries"):
+        await LLMCrossSessionCaseSynthesizer(Model())(
+            skill_name="demo", sessions=[record], candidate_skill={}, evidence_context={},
+        )
 
 
 @pytest.mark.asyncio

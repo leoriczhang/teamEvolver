@@ -101,6 +101,15 @@ class HostReplayGateway:
     judge: Callable | None = None
     feedback: Callable | None = None
 
+    async def historical_step(self, spec, case, *, run_id, state, save):
+        from .historical import historical_step
+
+        return await historical_step(
+            spec, case, factory=self.host.resolve_replay_factory("managed-agents", {}),
+            harness=self.host.judge_harness(), run_id=run_id, state=state,
+            save=save, judge=self.judge, feedback=self.feedback,
+        )
+
     def evaluate(self, spec, *, case_index=None, timeout_seconds=0, max_interactions=None):
         from dataclasses import replace
 

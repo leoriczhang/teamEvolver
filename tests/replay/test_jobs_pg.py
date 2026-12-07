@@ -530,22 +530,45 @@ def test_candidate_resume_retains_each_completed_case(pg_env, tmp_path, monkeypa
 
 
 @pytest.mark.postgres
-def test_session_selection_and_async_synthesis_use_persisted_inputs(pg_env, tmp_path, monkeypatch):
+@pytest.mark.parametrize(("mode", "images"), [
+    ("manual", "none"), ("manual", "first"), ("manual", "later"), ("manual", "corrupt"),
+    ("automatic", "none"), ("automatic", "first"),
+])
+def test_session_selection_and_async_synthesis_use_persisted_inputs(pg_env, tmp_path, monkeypatch, mode, images):
+    import hashlib
+    import io
     import json
+    import zipfile
 
     from session_ingestion.schemas import session_payload_hash
+    from team_replay.datasets.schedule import dataset_synthesis_tick
+    from teamEvolver.config_runtime import ConfigRepository
 
     session = {
         "session_id": "s1",
         "runtime": {"type": "fake"},
         "used_skills": ["demo"],
-        "turns": [{"turn_num": 1, "prompt_text": "Complete work", "response_text": "Done"}],
+        "turns": [{"turn_num": i, "prompt_text": f"Work request {i}", "response_text": f"Delivered version {i}"}
+                  for i in range(1, 4)],
     }
+    jpeg = b"\xff\xd8\xff" + b"original input bytes" + b"\xff\xd9"
+    digest = hashlib.sha256(jpeg).hexdigest()
+    image_path = "uploads/img_v3_original.jpg"
+    if images != "none":
+        session["turns"][1 if images == "later" else 0]["prompt_text"] += "\n![image](img_v3_original)"
+        session["runtime"]["materials_missing"] = [{"file_id": "file-original", "resource_type": "file"}]
+
+    async def recover(tenant, source):
+        assert tenant == "default" and source["session_id"] == "s1"
+        return [{"path": image_path, "original_file_id": "file-original", "source_turn": 1,
+                 "media_type": "image/jpeg", "size": len(jpeg), "sha256": digest,
+                 "content_b64": base64.b64encode(jpeg if images != "corrupt" else jpeg[::-1]).decode()}]
 
     async def seed(conn):
         await conn.execute(
-            f"INSERT INTO {pg_env.schema}.sessions(tenant_id,session_id,content_ref,content_hash,source) "
-            "VALUES('default','s1','s1',$1,'fake')",
+            f"INSERT INTO {pg_env.schema}.sessions"
+            "(tenant_id,session_id,content_ref,content_hash,source,business_time,meta) "
+            """VALUES('default','s1','s1',$1,'fake',now(),'{"num_turns":3,"used_skills":["demo"]}')""",
             session_payload_hash(session),
         )
 
@@ -557,38 +580,97 @@ def test_session_selection_and_async_synthesis_use_persisted_inputs(pg_env, tmp_
 
     class Model:
         async def chat(self, *args, **kwargs):
-            return json.dumps(
-                {
-                    "test_datasets": [
-                        {
-                            "query": "Complete work",
-                            "source_session_ids": ["s1"],
-                            "checks": [
-                                {"id": f"R{i}", "kind": "output", "text": f"Grounded condition {i}"} for i in range(12)
-                            ],
-                        }
-                    ]
-                }
-            )
+            if kwargs.get("trace_name") == "replay.historical_checklist_separation":
+                return json.dumps({"leaked_check_ids": []})
+            if kwargs.get("trace_name") == "replay.dataset_delivery_admission":
+                return json.dumps({"real_task": True, "deliveries": [
+                    {"user_turn": i, "reply_turn": i, "quote": f"Delivered version {i}", "result": f"Version {i}"}
+                    for i in range(1, 4)
+                ]})
+            return json.dumps({
+                "query": "Complete the work using the third revision.",
+                "request_sources": [{"turn": 3, "quote": "Work request 3"}], "final_reply_turn": 3,
+                "checks": [{"kind": "output", "text": "Deliver version 3.", "turn": 3,
+                            "role": "assistant", "quote": "Delivered version 3"}],
+            })
 
     with _pod(pg_env, tmp_path, monkeypatch, pod="a") as client:
         client.app.state.services.extras["session_payloads"] = Payloads()
         _login(client, bootstrap=True)
         seed_skills(client)
-        selected = client.post("/api/datasets", headers=H, json={"name": "selected", "session_ids": ["s1"]})
-        assert selected.status_code == 201, selected.text
-        response = client.post(
-            "/api/replay-lab/datasets/synthesize", headers=H, json={"skill_id": "demo", "session_ids": ["s1"]}
-        )
-        assert response.status_code == 202, response.text
-        rid = response.json()["job_id"]
+        config_repo = ConfigRepository(pg_env.tx)
         services = build_services(
-            role="worker", tx=pg_env.tx, handlers=register_handlers(), extras={"replay_llm_factory": lambda *_: Model()}
+            role="worker", tx=pg_env.tx, handlers=register_handlers(),
+            extras={"replay_llm_factory": lambda *_: Model(), "dataset_recover_images": recover,
+                    "config_repo": config_repo, "session_payloads": Payloads()},
         )
+        if mode == "automatic":
+            def tick():
+                return pg_env.tx.pool.run(dataset_synthesis_tick(services, tenant_id="default"))
+
+            assert tick() == {"state": "disabled"}
+
+            async def enable(conn):
+                config = await config_repo.read_tenant_module(conn, "replay")
+                await config_repo.write_tenant_module(
+                    conn, module="replay", expected_revision=config.revision,
+                    config={"dataset_synthesis_automatic": True, "dataset_synthesis_skill": "demo"},
+                )
+
+            _run(pg_env, "default", enable)
+            scheduled = tick()
+            assert scheduled["state"] == "enqueued"
+            rid = scheduled["job_id"]
+            assert tick() == {"state": "active"}
+        else:
+            selected = client.post("/api/datasets", headers=H, json={"name": "selected", "session_ids": ["s1"]})
+            assert selected.status_code == 201, selected.text
+            response = client.post(
+                "/api/replay-lab/datasets/synthesize", headers=H, json={"skill_id": "demo", "session_ids": ["s1"]}
+            )
+            assert response.status_code == 202, response.text
+            rid = response.json()["job_id"]
         pg_env.tx.pool.run(process_once(services, owner_id="synthesis"))
+        if images in {"later", "corrupt"}:
+            error = _run(pg_env, "default", lambda conn: conn.fetchval(
+                f"SELECT error_code FROM {pg_env.schema}.worker_tasks WHERE task_id=$1", rid))
+            assert error == "dataset_original_attachments_unavailable"
+            return
         result = client.get(f"/api/replay-lab/jobs/{rid}/result", headers=H).json()["result"]
         assert result["count"] == 1
-        assert result["datasets"][0]["cases"][0]["provenance"]["source_runtime"] == {"type": "fake"}
+        case = result["datasets"][0]["cases"][0]
+        assert case["provenance"]["evaluation_scope"] == "final_delivery"
+        if images == "first":
+            assert case["query"] == "Work request 1"
+            assert case["provenance"]["source_runtime"]["materials_missing"] == []
+            assert "content_b64" not in case["materials"][0]
+            did = result["datasets"][0]["dataset_id"]
+            exported = client.get(f"/api/datasets/{did}/export", headers=H)
+            assert exported.status_code == 200, exported.text
+            with zipfile.ZipFile(io.BytesIO(exported.content)) as archive:
+                out = json.loads(archive.read("dataset.json"))["cases"][0]["materials"][0]
+            assert out["path"] == image_path and out["sha256"] == digest
+            assert base64.b64decode(out["content_b64"]) == jpeg
+        else:
+            assert case["provenance"]["source_runtime"] == {"type": "fake"}
+            assert case["query"] == "Complete the work using the third revision."
+        assert case["replay"]["progressive_disclosure"]["enabled"] is False
+        if mode == "automatic":
+            saved = result["datasets"][0]
+            assert saved["source"]["trigger"] == "automatic"
+            listed = client.get("/api/datasets", headers=H).json()["datasets"]
+            assert [entry["dataset_id"] for entry in listed] == [saved["dataset_id"]]
+            assert client.delete(f"/api/datasets/{saved['dataset_id']}", headers=H).status_code == 200
+
+            async def simulate_new_archive(conn):
+                await conn.execute(
+                    f"UPDATE {pg_env.schema}.worker_tasks SET created_at=now()-interval '6 minutes' WHERE task_id=$1",
+                    rid,
+                )
+                await conn.execute(f"UPDATE {pg_env.schema}.sessions SET content_hash='new-hash' WHERE session_id='s1'")
+
+            _run(pg_env, "default", simulate_new_archive)
+            assert tick() == {"state": "no_new_sources"}
 
 
 @pytest.mark.postgres

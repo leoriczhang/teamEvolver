@@ -89,6 +89,8 @@ Datasets use the `team-replay.dataset` format; the top-level `skills[]` declares
 
 Datasets are stored as immutable revisions (`dataset_revisions`) and edits use `expected_revision` optimistic locking. Endpoints are in [ReplayAdapterFactory and Replay API](../api/05-replay-branch.md).
 
+Set `dataset_synthesis_automatic: true` and `dataset_synthesis_skill: <skill-name>` in the tenant's Replay config to enable independent synthesis. The Worker checks archived Sessions associated with that Skill from the last 14 days. It accepts at most one job at a time per tenant and spaces submissions at least five minutes apart. Cases with three verified delivery rounds and replayable inputs appear directly in Datasets. No Candidate, evaluation, publication or Replay run is required. Previously saved sources, including deleted Datasets, are not generated again.
+
 ## Related Docs
 
 - [Checklist Gate](./07-checklist.md)

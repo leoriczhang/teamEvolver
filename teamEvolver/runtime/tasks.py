@@ -20,6 +20,7 @@ TASK_KINDS: tuple[str, ...] = (
     "session.archive",
     # Skill / Experience 
     "skill.evolve",
+    "skill.daily_report",
     "skill.experience",
     "skill.validate",
     "skill.transfer",
@@ -40,6 +41,7 @@ TASK_KINDS: tuple[str, ...] = (
     "ma.collect",
     "ma.reconcile",
     "ma.skill",
+    "ma.prompt",
 )
 
 TASK_KINDS_SET = frozenset(TASK_KINDS)

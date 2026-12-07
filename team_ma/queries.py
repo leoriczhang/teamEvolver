@@ -88,11 +88,19 @@ async def freeze(services, tenant_id, cases, skill_name="", *, conn=None):
             members = [graph["entry_agent_id"]]
         if not set(members) <= set(graph["agents"]):
             raise ValueError("Target MA members are absent from the recorded Agent graph")
+        source_context = source.get("source_runtime_context") or (
+            source.get("session_snapshot") or {}).get("runtime_context") or {}
+        source_tos = [
+            {key: resource[key] for key in ("tos_bucket", "tos_region", "tos_key") if key in resource}
+            for resource in source_context.get("resources") or ()
+            if isinstance(resource, dict) and resource.get("type") == "tos"
+        ]
         record = {"connection_id": ident, "connection_revision": connection["revision"],
                   "config": config, "config_hash": connection["config_hash"], "target_skill_name": skill_name,
                   "agent_graph": copy.deepcopy(graph),
                   "environment": copy.deepcopy(environment),
                   "replay_environment": copy.deepcopy(environment),
+                  "source_tos_resources": source_tos,
                   "skill_bindings": {r["logical_name"]: copy.deepcopy(r["record"]) for r in targets},
                   "target_agents": members, "binding_hash": digest(sorted(members))}
         if skill_name:

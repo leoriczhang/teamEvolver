@@ -311,7 +311,7 @@ async def run_skill_agent(
         item["candidate_id"] for item in catalog
         if sorted(tuple(scope) for scope in item.get("scope") or []) == source_scope
     ]
-    from team_skills.evolution.source_context import contract_card
+    from team_skills.evolution.source_context import contract_card, current_prompt_card
     methods = (evolution_context or {}).get("corroborated_methodologies") or []
     recurring = (evolution_context or {}).get(CONTEXT_KEY) or []
     method_sources = {s["session_id"]: independent_session_id(s) for s in sessions if s.get("session_id")}
@@ -322,10 +322,14 @@ async def run_skill_agent(
         ],
         "source_contracts": contract_card(sessions, index_only=deadline is not None)
                             or (evolution_context or {}).get("source_contracts", ""),
+        **({"current_ma_prompt": card} if (card := current_prompt_card(
+            (evolution_context or {}).get("_ma_current_skill_prompt"))) else {}),
         "corroborated_user_methods": methodology_card(evolution_context),
         **({CONTEXT_KEY: recurring} if recurring else {}),
     }
     registry = ToolRegistry(ctx, max_calls_per_round=max_tool_calls_per_round)
+    if (evolution_context or {}).get("_ma_current_skill_prompt"):
+        debug_stem = ""
     appendix = build_protocol_appendix(
         stage, max_tool_calls_per_round=max_tool_calls_per_round
     )

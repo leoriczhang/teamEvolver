@@ -27,7 +27,7 @@ from teamEvolver.prompts.experience.distillation import MANUAL_DISTILL
 from teamEvolver.runtime import HandlerResult
 
 
-async def distill_selected(llm, *, name, sessions, published, checkpoint=None):
+async def distill_selected(llm, *, name, sessions, published, checkpoint=None, current_ma_prompt=None):
     sessions = list((await admitted_sessions(llm, sessions)).values())
     # Keep the opening request and recent turns from each selected Session.
     indexed = {
@@ -54,11 +54,12 @@ async def distill_selected(llm, *, name, sessions, published, checkpoint=None):
     if not turns:
         return []
     turns.sort(key=lambda t: (t["case"], t["turn"]))
-    return await distill_batches(llm, name=name, published=published, sources=indexed,
+    return await distill_batches(llm, name=name, published=published,
+                                 sources={s["session_id"]: s for s in sessions},
                                  evidence_key="turns", prompt=MANUAL_DISTILL, signals=signals, evidence=turns,
                                  quotes=[t[key] for t in turns for key in ("user", "assistant")],
                                  checkpoint=checkpoint, track_recurrence=True,
-                                 opening_requests=opening_user_requests(sessions))
+                                 opening_requests=opening_user_requests(sessions), current_ma_prompt=current_ma_prompt)
 
 
 async def run_manual_experience(task, services):
@@ -110,8 +111,11 @@ async def run_manual_experience(task, services):
                     )
                 return window_notes
 
+            reader = services.extras.get("ma_current_skill_prompt")
+            current_prompt = await reader(task.tenant_id, head) if reader else {}
             notes = await distill_selected(
                 llm, name=name, sessions=sessions, published=published, checkpoint=checkpoint,
+                **({"current_ma_prompt": current_prompt} if current_prompt else {}),
             )
     if published is not None and (notes or payload.get("normalize_paths") or payload.get("merge_topics")):
         cloud = snapshot(tx)

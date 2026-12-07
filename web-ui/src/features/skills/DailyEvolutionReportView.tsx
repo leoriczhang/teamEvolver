@@ -1,62 +1,55 @@
+import { ArrowLeft, ArrowRight, Download, RefreshCw } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+
 import { api } from "@/api/client";
-import { EntityReferences } from "@/components/EntityReferences";
+import { maSessionUrl } from "@/components/maSessionLink";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { ArrowLeft, ArrowRight, CalendarDays, FileDiff, GitBranch, Layers3, RefreshCw } from "lucide-react";
-import { useEffect, useState } from "react";
+import type { ReplaySide } from "@/features/replay/api/client";
+import { runSkillCommand } from "./api/skillJobs";
+import "./dailyReport.css";
+import reportCss from "./dailyReport.css?raw";
 
-type Section = "changes" | "outcomes";
-type PromptChanges = {
-  rationale: string;
-  edit_summary: string;
-  file_count: number;
-  files: { path: string; status: string; reason: string; excerpt: string[] }[];
-};
+type Source = { session_id: string; native_session_id?: string; title?: string; business_time?: string; ingested_at?: string };
+type Changes = { rationale: string; edit_summary: string; file_count: number;
+  files: { path: string; status: string; reason: string; excerpt: string[] }[] };
 type Activity = {
-  candidate_id: string;
-  seq: number;
-  revision: number;
-  skill_name: string;
-  created_at: string;
+  candidate_id: string; seq: number; revision: number; skill_name: string; created_at: string;
   kind: "created" | "revised" | "verdict" | "validation_blocked" | "published";
-  prompt_changes?: PromptChanges | null;
-  verdict?: string;
-  validation_method?: string | null;
-  ab_verdict?: string | null;
-  reason?: string;
-  published_version?: number;
+  prompt_changes?: Changes | null; sources?: Source[]; previous_revision?: number; base_version?: number;
+  verdict?: string; validation_method?: string; published_version?: number; reason?: string;
+  historical_replay?: { run_id: string; candidate_revision: number; checklist_passed: number; checklist_total: number };
+};
+type Replay = {
+  run_id: string; title: string; verdict?: string; created_at: string; finished_at?: string;
+  baseline_versions?: Record<string, string | number>;
+  members: { skill_name: string; candidate_id?: string; revision?: number | string }[];
+  cases: { case_id: string; title?: string; baseline?: ReplaySide; candidate?: ReplaySide }[];
+};
+type Category = "regressed" | "unresolved" | "retained" | "improved";
+type Summary = {
+  run_ids: string[];
+  groups: Record<Category, { title: string; finding: string; case_count: number;
+    evidence: { run_id: string; case_id: string; case: string; requirement: string; before: string; after: string }[] }[]>;
 };
 type Report = {
-  day: string;
-  tenant_id: string;
-  valuable: {
-    rows: number;
-    logical_sessions: number;
-    first_business_time: string | null;
-    last_business_time: string | null;
-    first_ingested_at: string | null;
-    last_ingested_at: string | null;
-  };
-  consumed_sessions: number;
-  activity_count: number;
-  events: Activity[];
+  day: string; tenant_id: string; activity_count: number; events: Activity[]; replays: Replay[];
+  summary?: Summary; summaryError?: boolean;
 };
-
-const PAGE_SIZE = 20;
 const MIN_DAY = "2000-01-01";
 const TIME_ZONE = "Asia/Shanghai";
 const dayFormatter = new Intl.DateTimeFormat("sv-SE", { timeZone: TIME_ZONE });
 const timeFormatter = new Intl.DateTimeFormat("zh-CN", {
   timeZone: TIME_ZONE, month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
 });
-const formatTime = (time: string) => timeFormatter.format(new Date(time));
-const labels = { created: "新建候选", revised: "更新候选", verdict: "验证结果", validation_blocked: "验证未启动", published: "已发布" };
-const verdicts: Record<string, string> = { accept: "接受", reject: "拒绝", inconclusive: "证据不足", not_run: "未运行" };
-const methods: Record<string, string> = {
-  experience_review: "经验审阅（无 A/B）", candidate_execution: "候选单跑（无 A/B）", full_ab: "A/B 验证",
-  historical_reevaluation: "历史重评（无 A/B）",
-};
-const fileStatuses: Record<string, string> = { added: "新增", deleted: "删除", modified: "修改" };
+const fmtDate = (value?: string) => value ? timeFormatter.format(new Date(value)) : "未记录";
+const fmt = (value: unknown) => typeof value === "number" ? value.toLocaleString("zh-CN") : "—";
+const labels = { created: "新建候选", revised: "修订候选", verdict: "验证结果",
+  validation_blocked: "验证未启动", published: "已发布" };
+const verdicts: Record<string, string> = { accept: "通过", reject: "未通过", inconclusive: "证据不足", not_run: "未运行" };
+const methods: Record<string, string> = { experience_only: "经验检查", experience_review: "经验审阅",
+  candidate_execution: "候选单跑", full_ab: "双分支 A/B", historical_reevaluation: "历史重评" };
+const fileStates: Record<string, string> = { added: "新增", deleted: "删除", modified: "修改" };
 
 function shiftDay(day: string, delta: number) {
   const date = new Date(`${day}T00:00:00Z`);
@@ -68,139 +61,268 @@ function initialDay() {
   const today = dayFormatter.format(new Date());
   const day = new URLSearchParams(window.location.search).get("report_day") || "";
   return /^\d{4}-\d{2}-\d{2}$/.test(day) && day >= MIN_DAY && day <= today
-    && Number.isFinite(Date.parse(day)) && shiftDay(day, 0) === day ? day : shiftDay(today, -1);
+    && Number.isFinite(Date.parse(day)) && shiftDay(day, 0) === day ? day : today;
 }
 
-function TimeRange({ label, first, last }: { label: string; first: string | null; last: string | null }) {
-  return <div className="flex flex-wrap items-baseline gap-x-2">
-    <dt>{label}</dt>
-    <dd className="tabular-nums text-foreground">{first && last
-      ? first === last ? formatTime(first) : `${formatTime(first)} 至 ${formatTime(last)}`
-      : "无时间记录"}</dd>
-  </div>;
+async function loadReport(tenantId: string, day: string, signal: AbortSignal): Promise<Report> {
+  async function get<T>(section: string, limit: number, offset: number) {
+    const query = new URLSearchParams({ day, section, limit: String(limit), offset: String(offset) });
+    const value = await api<T & { tenant_id: string; day: string }>(`/api/skill-evolution/daily-report?${query}`, { signal });
+    if (value.tenant_id !== tenantId || value.day !== day) throw new Error("日报与当前租户或日期不匹配。");
+    return value;
+  }
+  async function changes() {
+    const first = await get<Report>("brief", 50, 0);
+    const entries = [...first.events];
+    for (let offset = 50; offset < first.activity_count; offset += 50) {
+      entries.push(...(await get<Report>("brief", 50, offset)).events);
+    }
+    return { ...first, events: [...new Map(entries.map(item => [`${item.candidate_id}:${item.seq}`, item])).values()] };
+  }
+  async function replays() {
+    const runs = new Map<string, Replay>();
+    for (let offset = 0; ; offset += 10) {
+      const page = await get<{ replays?: Replay[]; has_more?: boolean }>("replays", 10, offset);
+      for (const run of page.replays || []) runs.set(run.run_id, run);
+      if (!page.has_more) return [...runs.values()];
+    }
+  }
+  const [brief, runs] = await Promise.all([changes(), replays()]);
+  return { ...brief, replays: runs };
 }
 
-function PromptDetails({ changes }: { changes: PromptChanges | null | undefined }) {
-  if (!changes) return <p className="text-sm text-muted-foreground">此修订未留存可核对的 Prompt 变更明细。</p>;
-  return <div className="space-y-3 text-sm">
-    {changes.rationale && <p className="whitespace-pre-wrap break-words"><strong>进化原因：</strong><EntityReferences text={changes.rationale} /></p>}
-    {changes.edit_summary && <p className="whitespace-pre-wrap break-words"><strong>记录的编辑摘要：</strong>{changes.edit_summary}</p>}
-    {changes.file_count === 0 && <p className="text-muted-foreground">记录的 Bundle Diff 没有文件内容变更。</p>}
-    {changes.files.map(file => <details key={file.path} className="rounded-md border px-3 py-2">
-      <summary className="cursor-pointer break-all"><code>{file.path}</code>
-        <span className="ml-2 text-muted-foreground">{fileStatuses[file.status] || file.status}</span>
-      </summary>
-      {file.reason && <p className="my-2 break-words"><EntityReferences text={file.reason} /></p>}
-      {file.excerpt.length ? <div className="mt-2 space-y-0.5 rounded bg-muted/60 p-2 font-mono text-xs">
-        <p className="mb-1 font-sans text-muted-foreground">差异节选（− 原文，+ 新文）</p>
-        {file.excerpt.map((line, i) => <div key={i} className="whitespace-pre-wrap break-all">{line}</div>)}
-      </div> : <p className="mt-2 text-muted-foreground">没有可显示的文本节选。</p>}
-    </details>)}
-    {changes.file_count > changes.files.length && <p className="text-muted-foreground">共 {changes.file_count} 个变更文件，此处节选 {changes.files.length} 个。</p>}
-  </div>;
+function SessionLink({ id, label }: { id?: string; label?: string }) {
+  const href = maSessionUrl(id);
+  return href ? <a href={href} target="_blank" rel="noopener noreferrer">{label || id} ↗</a> : <span>{label || id || "未记录会话"}</span>;
 }
 
-function ActivityEntry({ item }: { item: Activity }) {
-  return <li className="space-y-2 border-t px-4 py-4 sm:px-5">
-    <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-      <h3 className="break-all text-sm font-semibold">{item.skill_name} <span className="text-muted-foreground">r{item.revision}</span></h3>
-      <span className="rounded-full bg-muted px-2.5 py-0.5 text-xs font-medium">{labels[item.kind]}</span>
-      <time dateTime={item.created_at} className="ml-auto text-xs tabular-nums text-muted-foreground">{formatTime(item.created_at)}</time>
+function Revision({ item, showDiff = true }: { item: Activity; showDiff?: boolean }) {
+  const changes = item.prompt_changes;
+  return <div className="te-daily-revision">
+    <div className="te-daily-row">
+      <strong>{item.previous_revision ? `r${item.previous_revision} → r${item.revision}` : `候选 r${item.revision}`}</strong>
+      <span className="te-daily-tag" data-state={item.kind}>{labels[item.kind]}{item.published_version ? ` · v${item.published_version}` : ""}</span>
+      <time dateTime={item.created_at}>{fmtDate(item.created_at)}</time>
     </div>
-    <p className="break-all font-mono text-xs text-muted-foreground">{item.candidate_id}</p>
-    {(item.kind === "created" || item.kind === "revised") && <PromptDetails changes={item.prompt_changes} />}
-    {item.kind === "verdict" && <p className="text-sm">
-      {item.validation_method ? methods[item.validation_method] || item.validation_method : "验证方式未记录"}
-      {" · "}{verdicts[item.verdict || ""] || "结果未记录"}
-      {item.validation_method === "full_ab" && item.ab_verdict && ` · A/B：${verdicts[item.ab_verdict] || item.ab_verdict}`}
-    </p>}
-    {item.kind === "validation_blocked" && <p className="break-words text-sm">{item.reason || "未记录阻塞原因。"}</p>}
-    {item.kind === "published" && <p className="text-sm">{item.published_version ? `发布版本 v${item.published_version}` : "发布版本号未记录"}</p>}
-  </li>;
+    {item.kind === "verdict" && <p>{methods[item.validation_method || ""] || "验证方式未记录"} · {verdicts[item.verdict || ""] || "结论未记录"}</p>}
+    {item.reason && <p>{item.reason}</p>}
+    {item.historical_replay && item.kind === "published" && <p>发布快照来自候选 r{item.historical_replay.candidate_revision}，
+      回放验收 {item.historical_replay.checklist_passed}/{item.historical_replay.checklist_total}。</p>}
+    {showDiff && (changes ? <>
+      <p className="te-daily-note">{item.previous_revision ? "与上一候选修订逐文件对比"
+        : item.base_version ? `相对记录的基线（Skill v${item.base_version}）${item.kind === "published" ? "" : "；未留存上一候选修订的直接对比"}`
+          : "按原记录展示差异；比较基线未记录"} · {changes.file_count} 个文件</p>
+      {(changes.edit_summary || changes.rationale) && <p className="te-daily-action">{changes.edit_summary || changes.rationale}</p>}
+      {!!changes.files.length && <details>
+        <summary>查看文件差异 · {changes.files.length}{changes.file_count > changes.files.length ? ` / ${changes.file_count}` : ""} 个节选</summary>
+        {changes.files.map(file => <div className="te-daily-file" key={file.path}>
+          <div><span className="te-daily-tag">{fileStates[file.status] || file.status}</span> <code>{file.path}</code></div>
+          {file.reason && <p>{file.reason}</p>}
+          {file.excerpt.length > 0 && <pre>{file.excerpt.join("\n")}</pre>}
+        </div>)}
+      </details>}
+    </> : <p className="te-daily-note">这次记录没有可核对的文件差异。</p>)}
+    {showDiff && (item.sources?.length ? <details open>
+      <summary>来源会话 · {item.sources.length} 条</summary>
+      <ul className="te-daily-sources">{item.sources.map(source => <li key={source.session_id}>
+        <SessionLink id={source.native_session_id || source.session_id} label={source.title || source.native_session_id || source.session_id} />
+        <small>发生 {fmtDate(source.business_time)} · 入库 {fmtDate(source.ingested_at)}</small>
+      </li>)}</ul>
+    </details> : <p className="te-daily-note">该修订未留存可核对的来源会话。</p>)}
+  </div>;
+}
+
+function ReplayResult({ run }: { run: Replay }) {
+  const verdict = run.verdict === "accept" || run.verdict === "reject" ? verdicts[run.verdict] : "已逐项对照";
+  const versions = Object.entries(run.baseline_versions || {}).map(([skill, version]) => `${skill} v${version}`).join(" · ");
+  return <article className="te-daily-card" id={`run-${run.run_id}`}>
+    <div className="te-daily-row"><h3>{run.title}</h3><span className="te-daily-tag" data-state={run.verdict}>{verdict}</span></div>
+    <p className="te-daily-note">发起 {fmtDate(run.created_at)} · 完成 {fmtDate(run.finished_at)}</p>
+    <p>{run.members.map(m => `${m.skill_name}${m.revision != null ? ` r${m.revision}` : ""}`).join(" · ")}</p>
+    {run.cases.map((item, index) => <div key={item.case_id} className="te-daily-case" id={`case-${run.run_id}:${item.case_id}`}>
+      <div className="te-daily-note">{item.title || `用例 ${index + 1}`}</div>
+      <div className="te-daily-table">
+        <table><thead><tr><th scope="col">对照指标</th>
+          <th scope="col">{item.baseline?.source === "original_session" ? "原会话" : versions || "基线（版本未记录）"}<br />
+            <SessionLink id={item.baseline?.session_id} label={maSessionUrl(item.baseline?.session_id) ? "打开方舟会话" : undefined} /></th>
+          <th scope="col">候选回放<br />
+            <SessionLink id={item.candidate?.session_id} label={maSessionUrl(item.candidate?.session_id) ? "打开方舟会话" : undefined} /></th></tr></thead>
+          <tbody>
+            {([["交互轮次", "interaction_turns"], ["Token 消耗", "total_tokens"], ["工具调用", "tool_call_count"]] as const)
+              .map(([label, key]) => <tr key={key}><th scope="row">{label}</th><td>{fmt(item.baseline?.[key])}</td><td>{fmt(item.candidate?.[key])}</td></tr>)}
+            <tr><th scope="row">验收清单</th>{[item.baseline, item.candidate].map((side, i) => <td key={i}>
+              {side?.checklist_report?.total ? `${side.checklist_report.satisfied_count ?? "—"} / ${side.checklist_report.total}` : "—"}</td>)}</tr>
+          </tbody>
+        </table>
+      </div>
+      {item.baseline?.source === "original_session" && <p className="te-daily-note">基线取自历史原会话。候选可能合并原会话的多轮要求，轮次和用量仅供对照。</p>}
+    </div>)}
+  </article>;
+}
+
+const summaryLabels: [Category, string, string][] = [
+  ["regressed", "改动后退步", "基线满足 → 候选未满足"],
+  ["unresolved", "仍未解决", "基线与候选均未满足"],
+  ["retained", "两侧持续满足", "基线与候选均满足"],
+  ["improved", "改动后补齐", "基线未满足 → 候选满足"],
+];
+
+function ReplaySummary({ report }: { report: Report }) {
+  const byRun = new Map(report.replays.map(run => [run.run_id, run]));
+  return <section id="daily-summary">
+    <h2><span>01</span> AI 回放结论</h2>
+    <p className="te-daily-note">按同一份验收清单对照基线与候选；基线可能是上一版 Skill，也可能是历史原会话。单例只说明该用例两侧的表现。</p>
+    {!report.replays.length ? <p className="te-daily-empty">这两天没有证据完整的已完成回放。</p>
+      : report.summaryError ? <p className="te-daily-empty">AI 总结暂未生成，可以直接查看下方的回放对照。</p>
+        : !report.summary ? <p className="te-daily-empty" role="status">AI 正在归纳逐项验收证据…</p>
+          : <div className="te-daily-summary">{summaryLabels.map(([category, label, legend]) => {
+            const groups = report.summary!.groups[category];
+            if (category === "improved" && !groups.length) return null;
+            return <article key={category} data-category={category}>
+              <h3>{label} <span className="te-daily-tag">{groups.length} 项</span></h3>
+              <p className="te-daily-note">{legend}</p>
+              {!groups.length && <p>本批回放未发现。</p>}
+              {groups.map((group, i) => <div key={i} className="te-daily-finding">
+                <strong>{group.title}</strong>
+                {category === "retained" && <span className="te-daily-note"> · {group.case_count > 1
+                  ? `${group.case_count} 个独立用例均满足` : "仅在单个用例验证"}</span>}
+                <p>{group.finding}</p>
+                <details><summary>查看验收证据 · {group.evidence.length} 条</summary>
+                  {group.evidence.map((proof, j) => {
+                    const run = byRun.get(proof.run_id);
+                    const item = run?.cases.find(value => value.case_id === proof.case_id);
+                    const versions = Object.entries(run?.baseline_versions || {})
+                      .map(([name, version]) => `${name} v${version}`).join("、");
+                    const before = item?.baseline?.source === "original_session" ? "原会话" : versions || "基线";
+                    const after = run?.members.map(m => `${m.skill_name}${m.revision != null ? ` r${m.revision}` : ""}`).join("、");
+                    return <div className="te-daily-proof" key={j}>
+                      <a href={`#case-${proof.run_id}:${proof.case_id}`}>{proof.case} · 回放对照 ↘</a>
+                      <p className="te-daily-note">验收要求：{proof.requirement}</p>
+                      <p><b>{before}：</b>{proof.before}</p>
+                      <p><b>{after || "候选"}：</b>{proof.after}</p>
+                    </div>;
+                  })}
+                </details>
+              </div>)}
+            </article>;
+          })}</div>}
+  </section>;
+}
+
+export function ReportDocument({ report, today }: { report: Report; today: string }) {
+  const previous = shiftDay(report.day, -1);
+  const skillMap = new Map<string, Activity[]>();
+  for (const activity of report.events) {
+    const list = skillMap.get(activity.skill_name) || [];
+    skillMap.set(activity.skill_name, [...list, activity]);
+  }
+  const published = report.events.filter(item => item.kind === "published");
+  const revisions = report.events.filter(item => item.kind === "created" || item.kind === "revised");
+  return <article className="te-daily">
+    <header className="te-daily-cover">
+      <div className="te-daily-kicker">TE · SKILL EVOLUTION <span>{report.tenant_id}</span></div>
+      <h1>进化日报</h1>
+      <p>{previous} → {report.day} · 北京时间{report.day === today ? " · 今日尚未结束" : ""}</p>
+      <p className="te-daily-lead">窗口内 {skillMap.size} 个 Skill 有活动，{revisions.length} 次候选修订、
+        {published.length} 次发布，{report.replays.length} 次回放完成且具备逐项对照证据。</p>
+      <nav aria-label="日报目录"><a href="#daily-summary">01 AI 回放结论</a><a href="#daily-skills">02 版本与来源</a><a href="#daily-replays">03 回放对照</a></nav>
+    </header>
+    <ReplaySummary report={report} />
+    <section id="daily-skills">
+      <h2><span>02</span> Skill 版本与来源</h2>
+      {published.length > 0 && <div className="te-daily-publications">{published.map(item =>
+        <a key={`${item.candidate_id}:${item.seq}`} href={`#daily-skill-${item.skill_name}`}>{item.skill_name} {item.published_version ? `v${item.published_version}` : ""} ↗</a>)}</div>}
+      {!skillMap.size && <p className="te-daily-empty">这个窗口没有记录到候选修订、验证或发布活动。</p>}
+      {[...skillMap.entries()].map(([name, entries]) => <article className="te-daily-card" id={`daily-skill-${name}`} key={name}>
+        <div className="te-daily-row"><h3>{name}</h3><span className="te-daily-note">{entries.length} 条活动</span></div>
+        {entries.map(item => <Revision key={`${item.candidate_id}:${item.seq}`} item={item}
+          showDiff={item.kind === "created" || item.kind === "revised" || item.kind === "published"} />)}
+      </article>)}
+    </section>
+    <section id="daily-replays">
+      <h2><span>03</span> 回放会话对照</h2>
+      <p className="te-daily-note">按完成时间统计。候选后来更新不影响历史记录。— 表示指标没有记录。</p>
+      {!report.replays.length && <p className="te-daily-empty">这个窗口没有证据完整的已完成回放。</p>}
+      {report.replays.map(run => <ReplayResult key={run.run_id} run={run} />)}
+    </section>
+  </article>;
+}
+
+export function reportHTML(markup: string) {
+  return `<!-- Generated by Trae Work -->\n<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>进化日报</title><style>${reportCss}\nbody{margin:0;background:#eff2ee;padding:clamp(8px,4vw,48px)}</style></head><body>${markup}</body></html>`;
 }
 
 export default function DailyEvolutionReportView({ tenantId }: { tenantId: string }) {
   const [day, setDay] = useState(initialDay);
-  const [section, setSection] = useState<Section>("changes");
-  const [page, setPage] = useState(0);
   const [reload, setReload] = useState(0);
+  const [exportError, setExportError] = useState("");
+  const documentRef = useRef<HTMLDivElement>(null);
   const [result, setResult] = useState<{ key: string; data?: Report; error?: string }>();
   const today = dayFormatter.format(new Date());
   const yesterday = shiftDay(today, -1);
-  const key = `${tenantId}:${day}:${section}:${page}:${reload}`;
+  const key = `${tenantId}:${day}:${reload}`;
   const data = result?.key === key ? result.data : undefined;
   const error = result?.key === key ? result.error : undefined;
-
   useEffect(() => {
     const abort = new AbortController();
-    const params = new URLSearchParams({ day, section, limit: String(PAGE_SIZE), offset: String(page * PAGE_SIZE) });
-    api<Report>(`/api/skill-evolution/daily-report?${params}`, { signal: abort.signal })
-      .then(data => {
-        if (data.tenant_id !== tenantId || data.day !== day) throw new Error("日报与当前租户或日期不匹配。");
-        if (!abort.signal.aborted) setResult({ key, data });
-      })
-      .catch(error => { if (!abort.signal.aborted) setResult({ key, error: error instanceof Error ? error.message : "加载失败" }); });
+    loadReport(tenantId, day, abort.signal).then(async data => {
+      if (abort.signal.aborted) return;
+      setResult({ key, data });
+      if (!data.replays.length) return;
+      const ids = data.replays.map(run => run.run_id).sort();
+      try {
+        const summary = await runSkillCommand<Summary>(`/api/skill-evolution/daily-report/summary?day=${day}`, {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(ids), signal: abort.signal,
+        });
+        if (JSON.stringify(summary.run_ids) !== JSON.stringify(ids)) throw new Error("回放快照不一致");
+        if (!abort.signal.aborted) setResult({ key, data: { ...data, summary } });
+      } catch {
+        if (!abort.signal.aborted) setResult({ key, data: { ...data, summaryError: true } });
+      }
+    }).catch(error => {
+      if (!abort.signal.aborted) setResult({ key, error: error instanceof Error ? error.message : "加载失败" });
+    });
     return () => abort.abort();
-  }, [tenantId, day, section, page, key]);
-
-  function selectDay(next: string) {
-    if (!next || next < MIN_DAY || next > today) return;
+  }, [tenantId, day, key]);
+  function selectDay(value: string) {
+    if (!value || value < MIN_DAY || value > today) return;
     const url = new URL(window.location.href);
-    url.searchParams.set("report_day", next);
+    url.searchParams.set("report_day", value);
     window.history.replaceState(null, "", url.toString());
-    setDay(next);
-    setPage(0);
+    setDay(value); setExportError("");
   }
-
-  return <div className="space-y-5">
+  function download() {
+    if (!data || !documentRef.current) return;
+    setExportError("");
+    try {
+      const href = URL.createObjectURL(new Blob([reportHTML(documentRef.current.innerHTML)], { type: "text/html;charset=utf-8" }));
+      const anchor = document.createElement("a");
+      anchor.href = href;
+      anchor.download = `进化日报-${data.tenant_id}-${shiftDay(data.day, -1)}至${data.day}.html`;
+      anchor.click();
+      setTimeout(() => URL.revokeObjectURL(href), 1000);
+    } catch { setExportError("HTML 导出失败，请重试。"); }
+  }
+  return <div className="space-y-4">
     <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-card px-4 py-3">
       <div className="flex flex-wrap items-center gap-2">
-        <CalendarDays className="size-4 text-muted-foreground" aria-hidden />
         <label htmlFor="evolution-report-day" className="text-sm font-medium">日报日期</label>
         <Button variant="outline" size="icon" aria-label="前一天" disabled={day <= MIN_DAY} onClick={() => selectDay(shiftDay(day, -1))}><ArrowLeft /></Button>
         <Input id="evolution-report-day" className="w-37" type="date" min={MIN_DAY} max={today} value={day} onChange={e => selectDay(e.target.value)} />
         <Button variant="outline" size="icon" aria-label="后一天" disabled={day >= today} onClick={() => selectDay(shiftDay(day, 1))}><ArrowRight /></Button>
         <Button variant="ghost" onClick={() => selectDay(yesterday)} disabled={day === yesterday}>昨天</Button>
+        <Button variant="ghost" onClick={() => selectDay(today)} disabled={day === today}>今天</Button>
       </div>
-      <span className="text-xs text-muted-foreground">北京时间 · 00:00 至次日 00:00{day === today ? " · 今日尚未结束" : ""}</span>
+      <div className="flex items-center gap-2">
+        <Button size="sm" variant="outline" onClick={() => setReload(n => n + 1)}><RefreshCw />刷新</Button>
+        <Button size="sm" onClick={download} disabled={!data || (!!data.replays.length && !data.summary && !data.summaryError)}>
+          <Download />导出 HTML
+        </Button>
+      </div>
     </div>
-
-    {error ? <div role="alert" className="flex flex-wrap items-center gap-3 rounded-lg border p-4 text-sm">
-      <span>日报加载失败：{error}</span>
-      <Button variant="outline" size="sm" onClick={() => setReload(n => n + 1)}><RefreshCw /> 重试</Button>
-    </div> : !data ? <p role="status" className="rounded-lg border p-4 text-sm text-muted-foreground">正在加载进化日报…</p> : <>
-      <div className="grid gap-3 sm:grid-cols-3">
-        {([
-          ["有效轨迹", data.valuable.logical_sessions, "按 MA 连接和父 Session 去重", GitBranch],
-          ["有效入库记录", data.valuable.rows, "通过筛选的原始入库条数", Layers3],
-          ["参与进化的 Session", data.consumed_sessions, "按实际消费时间计，可包含早先入库的 Session", FileDiff],
-        ] as const).map(([label, value, note, Icon]) => <div key={label} className="min-w-0 rounded-lg border bg-card p-4">
-          <div className="flex items-center gap-2 text-sm font-medium"><Icon className="size-4 text-muted-foreground" aria-hidden />{label}</div>
-          <p className="my-1 text-3xl font-semibold tracking-tight tabular-nums">{value.toLocaleString("zh-CN")}</p>
-          <p className="text-xs text-muted-foreground">{note}</p>
-        </div>)}
-      </div>
-      {data.valuable.rows > 0 && <dl className="flex flex-wrap gap-x-6 gap-y-1 px-1 text-xs text-muted-foreground">
-        <TimeRange label="有效轨迹业务发生时间" first={data.valuable.first_business_time} last={data.valuable.last_business_time} />
-        <TimeRange label="系统入库时间" first={data.valuable.first_ingested_at} last={data.valuable.last_ingested_at} />
-      </dl>}
-    </>}
-
-    <section className="rounded-lg border bg-card" aria-label="进化活动">
-      <div className="flex flex-wrap items-center gap-2 px-4 py-3 sm:px-5">
-        <Button size="sm" variant={section === "changes" ? "secondary" : "ghost"} aria-pressed={section === "changes"}
-          onClick={() => { setSection("changes"); setPage(0); }}>Prompt 变更</Button>
-        <Button size="sm" variant={section === "outcomes" ? "secondary" : "ghost"} aria-pressed={section === "outcomes"}
-          onClick={() => { setSection("outcomes"); setPage(0); }}>验证与发布</Button>
-        {data && <span className="ml-auto text-xs tabular-nums text-muted-foreground">{data.activity_count} 条活动</span>}
-      </div>
-      {data && (data.events.length ? <ul>{data.events.map(item => <ActivityEntry key={`${item.candidate_id}:${item.seq}`} item={item} />)}</ul>
-        : <p className="border-t px-4 py-6 text-sm text-muted-foreground">{section === "changes" ? "这一天没有记录到进化产生的候选修订。" : "这一天没有记录到验证或发布活动。"}</p>)}
-      {data && (page > 0 || data.activity_count > PAGE_SIZE) && <div className="flex items-center justify-end gap-2 border-t px-4 py-3">
-        <Button size="sm" variant="outline" disabled={page === 0} onClick={() => setPage(p => p - 1)}>上一页</Button>
-        <span className="text-xs text-muted-foreground">第 {page + 1} 页</span>
-        <Button size="sm" variant="outline" disabled={(page + 1) * PAGE_SIZE >= data.activity_count} onClick={() => setPage(p => p + 1)}>下一页</Button>
-      </div>}
-    </section>
+    {(error || exportError) && <p role="alert" className="rounded-lg border p-4 text-sm">{error ? `日报加载失败：${error}` : exportError}</p>}
+    {!data && !error && <p role="status" className="rounded-lg border p-4 text-sm text-muted-foreground">正在加载进化日报…</p>}
+    {data && <div ref={documentRef}><ReportDocument report={data} today={today} /></div>}
   </div>;
 }

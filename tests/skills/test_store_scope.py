@@ -130,6 +130,7 @@ def test_experience_review_queue_survives_ma_outage_without_exposing_unsourced_n
     monkeypatch.setattr(candidates.SessionQueries, "logical_session_ids", AsyncMock(return_value={}))
     monkeypatch.setattr(candidates.SkillLibraryRepository, "list_skills", AsyncMock(return_value=[]))
     monkeypatch.setattr(CandidateRepository, "live_for_skill", AsyncMock(return_value=None))
+    monkeypatch.setattr(CandidateRepository, "live_experience_topics", AsyncMock(return_value=[]))
     router = APIRouter()
     router.include_router(candidates_router(services))
     install(router, services)

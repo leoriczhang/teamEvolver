@@ -68,13 +68,15 @@ async def session_agent_graph(client, session):
 
 
 def cloud_references(graph):
+    """Keep ID-only bindings distinct from explicit version pins."""
     refs = {}
     for ident, agent in graph["agents"].items():
         for ref in agent.get("skills") or []:
             if ref.get("type") == "custom":
                 value = refs.setdefault(ref["skill_id"], {"agents": [], "bound_versions": {}})
                 value["agents"].append(ident)
-                value["bound_versions"][ident] = str(ref["version"])
+                if ref.get("version") is not None:
+                    value["bound_versions"][ident] = str(ref["version"])
     return refs
 
 
@@ -332,10 +334,13 @@ async def discover_cloud_skills(provider, tenant_id, connection, client, refs, s
             raise ValueError("Multiple cloud Skill IDs share a name without a unique Session or live binding")
         meta, _ = await provider.fetch_version(tenant_id, connection, client, ident, name, latest)
         old = previous.get(name, {})
-        versions = set(ref["bound_versions"].values())
-        bound = next(iter(versions)) if len(versions) == 1 else None
+        # MA uses the latest Skill version when the Agent omits skills.version.
+        # This applies to current bindings only, never to historical Sessions.
+        latest_agents = sorted(set(ref["agents"]) - ref["bound_versions"].keys())
+        bound_versions, bound = resolve_live_skill_versions(ref["bound_versions"], latest_agents, latest)
         skills[name] = {
-            **ref, "id": ident, "name": name, "version": bound, "source_version": bound,
+            **ref, "bound_versions": bound_versions, "latest_agents": latest_agents,
+            "id": ident, "name": name, "version": bound, "source_version": bound,
             "bound_version": bound, "latest_version": str(latest), "tree_sha256": meta["tree_sha256"],
             "skill_backend": "managed-agents", "status": "managed", "deleted": False,
             **({"session_bound_versions": session_refs[ident]["bound_versions"]}
@@ -346,6 +351,12 @@ async def discover_cloud_skills(provider, tenant_id, connection, client, refs, s
                and (ref["agents"] or ident not in session_refs) else {}),
         }
     return skills
+
+
+def resolve_live_skill_versions(bound_versions, latest_agents, latest):
+    versions_by_agent = {**bound_versions, **dict.fromkeys(latest_agents, str(latest))}
+    versions = set(versions_by_agent.values())
+    return versions_by_agent, next(iter(versions)) if len(versions) == 1 else None
 
 
 def mcp_requires_isolation(agent, readonly=None):

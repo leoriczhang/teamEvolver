@@ -128,10 +128,13 @@ def normalize_case(
         raise DatasetSchemaError("unsupported case fields: " + ", ".join(unknown))
 
     case_id = str(payload.get("case_id") or default_case_id).strip()
-    query = str(payload.get("query") or "").strip()
+    raw_provenance = payload.get("provenance")
+    query = str(payload.get("query") or "")
+    if not isinstance(raw_provenance, Mapping) or raw_provenance.get("baseline_mode") != "original_session":
+        query = query.strip()
     if not case_id:
         raise DatasetSchemaError("case_id is required")
-    if not query:
+    if not query.strip():
         raise DatasetSchemaError(f"case {case_id} query is required")
 
     raw_skill_ids = payload.get("skill_ids") if "skill_ids" in payload else list(default_skill_ids)

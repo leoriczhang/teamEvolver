@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import PurePosixPath
 from typing import Iterable, Mapping
 
+from team_skills.evolution.generated_boilerplate import clean_generated_skill_md
 from team_skills.library.bundle import (
     SkillBundleError,
     attach_bundle_payload,
@@ -158,24 +159,23 @@ def materialize_bundle_changes(
     seed.pop("bundle", None)
     seed.pop("bundle_files", None)
     seed.pop("_editable_bundle_files", None)
+    from team_skills.evolution.kernel.helpers import parse_skill_content
     from team_skills.library.render import build_skill_md
 
     before_entry = current_bundle.get("SKILL.md")
+    rendered = build_skill_md(seed)
     if before_entry:
-        from team_skills.evolution.kernel.helpers import parse_skill_content
-
-        before_fields = parse_skill_content(str(seed.get("name", "unknown")), before_entry.decode("utf-8"))
-        if build_skill_md(seed) == build_skill_md(before_fields):
-            final_bundle["SKILL.md"] = before_entry
-        else:
-            final_bundle["SKILL.md"] = build_skill_md(seed).encode("utf-8")
-    else:
-        final_bundle["SKILL.md"] = build_skill_md(seed).encode("utf-8")
+        before_text = before_entry.decode("utf-8")
+        before_fields = parse_skill_content(str(seed.get("name", "unknown")), before_text)
+        if rendered == build_skill_md(before_fields):
+            rendered = before_text
+    cleaned = clean_generated_skill_md(rendered)
+    final_bundle["SKILL.md"] = cleaned.encode("utf-8")
+    if cleaned != rendered:
+        seed.update(parse_skill_content(str(seed.get("name", "unknown")), cleaned))
     if final_bundle != current_bundle and (
         has_scene_index(before_entry or b"") or has_scene_index(final_bundle["SKILL.md"])
     ):
-        from team_skills.evolution.kernel.helpers import parse_skill_content
-
         final_bundle = sync_experience_index(final_bundle, current_bundle)
         seed.update(parse_skill_content(str(seed.get("name", "unknown")), final_bundle["SKILL.md"].decode("utf-8")))
     candidate = attach_bundle_payload(

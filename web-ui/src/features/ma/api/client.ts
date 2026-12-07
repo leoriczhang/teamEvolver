@@ -8,6 +8,7 @@ export type MAConfig = {
   vault_ids: string[]; replay_enabled: boolean; replay_environment_id: string; replay_vault_ids: string[];
   replay_isolation?: Record<string, boolean>; runtime_binding: Record<string, unknown>;
   ma_credential_configured: boolean; tenant_credential_configured: boolean; enabled?: boolean;
+  prompt_evolution_enabled?: boolean;
 };
 export type MAConnection = {
   connection_id: string; revision: number; enabled: boolean; status: string; config: MAConfig;
@@ -33,6 +34,13 @@ export type MARelease = {
 };
 export type MATarget = { status: string; accepted: boolean; connection_revision?: number; binding_hash?: string };
 export type MAJob = { job_id: string; status_url: string; connection?: MAConnection };
+export type MAPromptRun = {
+  job_id: string; created_at: string; job_status: string; error_code?: string;
+  result?: { agent_id: string; base_version?: string; status: string; summary?: string;
+    sources: { session_id: string; agent_version: string }[];
+    edits?: { before: string; after: string; reason: string;
+      evidence: { session_id: string; quote: string }[] }[] };
+};
 
 const root = "/api/ma/connections";
 const path = (id: string) => `${root}/${encodeURIComponent(id)}`;
@@ -54,6 +62,8 @@ export async function maResources(id: string) {
   return { resources };
 }
 export const maReleases = (id: string) => api<{ releases: MARelease[] }>(`${path(id)}/releases`);
+export const maPromptRuns = (id: string, signal?: AbortSignal) =>
+  api<{ runs: MAPromptRun[] }>(`${path(id)}/prompt-evolution`, { signal });
 export const saveConnection = (body: Record<string, unknown>, id?: string) =>
   api<MAJob | MAConnection>(id ? path(id) : root, {
     method: id ? "PUT" : "POST", headers: { "Content-Type": "application/json", "Idempotency-Key": createRequestId() },
@@ -65,7 +75,7 @@ export const saveTargets = (id: string, name: string, revision: number, agents: 
     body: JSON.stringify({ expected_revision: revision, agent_ids: agents }),
   });
 
-export async function startMAJob(id: string, kind: "discover" | "collect" | "reconcile",
+export async function startMAJob(id: string, kind: "discover" | "collect" | "reconcile" | "prompt-evolution",
   body: Record<string, unknown> = {}): Promise<MAJob> {
   return api<MAJob>(`${path(id)}/${kind}`, {
     method: "POST", headers: { "Content-Type": "application/json", "Idempotency-Key": createRequestId() },

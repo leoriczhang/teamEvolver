@@ -344,14 +344,40 @@ async def test_promotion_removes_existing_note_in_the_formal_replay_candidate(br
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("model_valid", [True, False])
-async def test_topic_merge_keeps_original_sources_and_falls_back_without_blocking(branch, monkeypatch, model_valid):
+async def test_automatic_experience_timeout_reuses_completed_windows(branch, monkeypatch):
+    monkeypatch.setattr(cycle, "groups", lambda sessions: {"existing": sessions})
+    branch.library.get_skill.return_value = {"version": 3}
+    branch.library.read_version_bundle = AsyncMock(return_value={
+        "SKILL.md": b"---\nname: existing\ndescription: Shared tasks\n---\nOptional: `references/experience/`.\n",
+    })
+    stored = {}
+    branch.repo.branch.side_effect = lambda conn, task_id, key: stored.get(key)
+    branch.repo.save_branch.side_effect = lambda conn, **kw: stored.update({kw["key"]: kw["result"]})
+    extract_first = AsyncMock(return_value=[])
+    extract_second = AsyncMock(side_effect=[TimeoutError(), []])
+
+    async def distill(*, checkpoint, **kwargs):
+        return (await checkpoint("first", extract_first)) + (await checkpoint("second", extract_second))
+
+    branch.services.extras = {"skill_experience_distiller": distill}
+    assert (await branch.run_experience()).error_code == "experience_incomplete"
+    assert branch.repo.consume_experience_sessions.await_args.kwargs["sessions"] == []
+    await branch.run_experience()
+    extract_first.assert_awaited_once()
+    assert extract_second.await_count == 2
+    assert branch.repo.consume_experience_sessions.await_args.kwargs["sessions"] == branch.sessions
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model_valid", [True, False, "timeout"])
+async def test_topic_merge_keeps_sources_and_defers_invalid_results(branch, monkeypatch, model_valid):
     name, old_path = "existing", "references/experience/subtitle-timing.md"
     new_path, topic = "references/experience/shot-cuts.md", "references/experience/Narration and subtitles.md"
     monkeypatch.setattr(cycle, "groups", lambda sessions: {name: sessions})
     branch.library.get_skill.return_value = {"version": 3}
     published = {
-        "SKILL.md": b"---\nname: existing\ndescription: Shared tasks\n---\nOptional: `references/experience/`.\n",
+        "SKILL.md": b"---\nname: existing\ndescription: Shared tasks\n---\n"
+                    b"Optional: [Read timing](references/experience/subtitle-timing.md).\n",
         old_path: b"# Subtitle timing\nCheck sentence boundaries against subtitles.\n",
     }
     branch.library.read_version_bundle = AsyncMock(return_value=published)
@@ -360,8 +386,11 @@ async def test_topic_merge_keeps_original_sources_and_falls_back_without_blockin
         "sources": [{"path": old_path, "sources": [old]}], "incorporated": {"earlier": old_path},
     }}}
 
-    async def compose(*, name, bundle, config):
+    async def compose(*, name, bundle, config, topic_paths, required_paths):
         assert old_path in bundle and new_path in bundle
+        assert required_paths == {new_path}
+        if model_valid == "timeout":
+            raise cycle.MethodologyOutputError("Topic composition did not complete") from TimeoutError()
         return [{
             "paths": [old_path, new_path],
             "title": "Narration and subtitles",
@@ -376,18 +405,29 @@ async def test_topic_merge_keeps_original_sources_and_falls_back_without_blockin
         }]),
         "skill_experience_topic_merger": compose,
     }
-    await branch.run_experience()
+    result = await branch.run_experience()
+    if not model_valid:
+        assert result.error_code == "experience_incomplete"
+        branch.candidates.create.assert_not_awaited()
+        assert branch.repo.save_branch.await_args.kwargs["result"]["notes"]
+        assert branch.repo.consume_experience_sessions.await_args.kwargs["sessions"] == []
+        return
     candidate = branch.candidates.create.call_args.kwargs
     bundle, batch = candidate["bundle"], candidate["detail"]["experience_batch"]
-    if model_valid:
-        assert {p for p in bundle if p.startswith("references/")} == {topic}
-        assert b"Applicable scenarios" in bundle[topic] and b"Narration%20and%20subtitles.md" in bundle["SKILL.md"]
-        assert set(batch["incorporated"].values()) == {topic}
-        assert batch["sources"] == [{"path": topic, "sources": [old, new]}]
-        assert cycle.recurring_experiences(batch, bundle, branch.sessions) == []
-    else:
+    if model_valid == "timeout":
         assert {p for p in bundle if p.startswith("references/")} == {old_path, new_path}
-        assert batch["sources"] == [{"path": old_path, "sources": [old]}, {"path": new_path, "sources": [new]}]
+        assert new_path in batch["incorporated"].values()
+        assert new_path in batch["topic_paths"]
+        assert batch["sources"] == [
+            {"path": old_path, "sources": [old]}, {"path": new_path, "sources": [new]},
+        ]
+        return
+    assert {p for p in bundle if p.startswith("references/")} == {topic}
+    assert b"Applicable scenarios" in bundle[topic] and b"Narration%20and%20subtitles.md" in bundle["SKILL.md"]
+    assert b"[Read timing](references/experience/Narration%20and%20subtitles.md)" in bundle["SKILL.md"]
+    assert set(batch["incorporated"].values()) == {topic}
+    assert batch["sources"] == [{"path": topic, "sources": [old, new]}]
+    assert cycle.recurring_experiences(batch, bundle, branch.sessions) == []
 
 
 @pytest.mark.asyncio

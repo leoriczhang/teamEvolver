@@ -49,6 +49,7 @@ from team_skills.library.bundle import (
 )
 from team_skills.library.publication_policy import changed_paths, experience_directory, experience_only, experience_path
 from team_skills.library.repository import SkillLibraryRepository
+from teamEvolver.observability.langfuse import private_trace_content
 from teamEvolver.runtime import HandlerResult
 from teamEvolver.runtime.leases import LeaseGuard
 
@@ -91,11 +92,12 @@ async def _prepare_branch(task, services, *, name, planning, current, names, con
     """Fork from frozen Evidence and join before any Candidate write."""
     async def propose():
         try:
-            result = await asyncio.wait_for(
-                planner(name=name, sessions=planning, current=current, names=names, context=context,
-                        config=config, library_reader=library_reader,
-                        candidate_reader=pending.read if pending.items else None), timeout=PLANNER_TIMEOUT_SECONDS,
-            )
+            with private_trace_content(bool(context.get("_ma_current_skill_prompt"))):
+                result = await asyncio.wait_for(
+                    planner(name=name, sessions=planning, current=current, names=names, context=context,
+                            config=config, library_reader=library_reader,
+                            candidate_reader=pending.read if pending.items else None), timeout=PLANNER_TIMEOUT_SECONDS,
+                )
         except TimeoutError as exc:
             raise PlanningDeferred("Candidate planner could not finish within its request budget") from exc
         result = result or {"action": DecisionAction.SKIP, "rationale": "planner returned no proposal"}
@@ -237,7 +239,7 @@ async def _prepare_branch(task, services, *, name, planning, current, names, con
             relevant.update(ref["session_id"] for lead in context[CONTEXT_KEY] for ref in lead["sources"])
         replay_evidence = sorted(planning, key=lambda s: s["session_id"] not in relevant)
         evidence_context = {k: v for k, v in context.items() if k not in {
-            "pending_candidates", "corroborated_methodologies", "experience_inputs",
+            "pending_candidates", "corroborated_methodologies", "experience_inputs", "_ma_current_skill_prompt",
         }}
         if method_subset:
             evidence_context["corroborated_methodologies"] = method_subset
@@ -457,10 +459,16 @@ class LLMSkillPlanner:
                 candidate_reader=candidate_reader,
             )
         if current and (findings := context.get("repeated_owned_failures")):
+            from team_skills.evolution.source_context import contract_card, current_prompt_card
+
+            contract = context.get("_ma_current_skill_prompt")
+            source_prompt = (current_prompt_card(contract) + "\n\n" + contract_card(sessions)
+                             if contract else "")
             proposal = await plan_owned_failure(
                 self.llm, name, current, findings,
                 call_options=_stage_call_options("evolve_skill", max_tokens=4096, temperature=0.2),
                 trace_kwargs=_llm_trace_kwargs("owned_failure_repair", skill_name=name, sessions=sessions),
+                **({"source_prompt_context": source_prompt} if source_prompt else {}),
             )
             if proposal:
                 return proposal
@@ -613,6 +621,13 @@ async def _cycle(task, services, p, config, planner, case_synthesizer, payloads,
             "active_candidate_feedback": evolution_feedback(live["evaluation"]) if live and not operator_seed else {},
             "execution_provenance": [provenance for s in planning if (provenance := execution_provenance(s))],
         }
+        if read_prompt := getattr(services, "extras", {}).get("ma_current_skill_prompt"):
+            if contract := await read_prompt(task.tenant_id, head):
+                context["_ma_current_skill_prompt"] = contract
+                context["ma_current_skill_prompt_provenance"] = {
+                    **contract, "agents": [{k: v for k, v in agent.items() if k != "system"}
+                                          for agent in contract["agents"]],
+                }
         manual = {
             "command_id": task.task_id, "actor": p.get("actor", ""),
             "session_ids": [s["session_id"] for s in group if s["session_id"] in manual_ids],
@@ -772,7 +787,8 @@ async def _cycle(task, services, p, config, planner, case_synthesizer, payloads,
                         "evidence_classification": result.get("evidence_classification") or {},
                         "agent_audit": result.get("agent_audit") or [],
                         "generation": {"actor": "evolution", "command_id": task.task_id},
-                        "evolution_context": context, "replay_cases": candidate_cases,
+                        "evolution_context": {k: v for k, v in context.items() if k != "_ma_current_skill_prompt"},
+                        "replay_cases": candidate_cases,
                         "execution_provenance": context["execution_provenance"],
                         "edit_summary": material.get("edit_summary") or {},
                         "file_changes": material.get("file_changes") or [], "bundle_diff": diff,

@@ -9,9 +9,13 @@ from dataclasses import asdict
 from teamEvolver.runtime import HandlerResult
 
 from .adapters.guard import GuardedFactory
+from .contracts import ReplaySpec, ReplayTreatment
+from .datasets.historical import is_historical
+from .datasets.schema import DATASET_SCHEMA
 from .datasets.synthesis_handler import synthesize
 from .engine import make_context, treatment_for_case
 from .execution import run_branch
+from .historical import POLL_SECONDS, historical_step, waiting_result
 from .hooks import validate_observation
 from .integration import host_for
 from .repository import ReplayRepository
@@ -82,15 +86,41 @@ async def run(task, services):
     feedback = services.extras.get("replay_feedback")
     try:
         semaphore = asyncio.Semaphore(options.get("concurrency", 1))
+
         async def execute(case):
             async with semaphore:
                 return await execute_one(case)
 
         async def execute_one(case):
-            if case["case_id"] in outputs:
+            prior = outputs.get(case["case_id"])
+            if prior is not None and prior.get("status") != "historical_waiting":
                 return True
             if not await current(task, services):
                 return False
+
+            async def save(result):
+                async with services.tx.tenant_tx(task.tenant_id) as conn:
+                    await services.tasks.require_current(conn, task)
+                    await repo.save_case(conn, tenant_id=task.tenant_id, domain=domain, run_id=task.task_id,
+                                         case=case, result=result)
+
+            async def historical():
+                active_spec = spec
+                if active_spec is None:
+                    treatment = ReplayTreatment("skill", "", payload["dataset"].get("skill_treatment") or {})
+                    active_spec = ReplaySpec(
+                        task.task_id, "skill", task.subject_id or "dataset", DATASET_SCHEMA,
+                        (case,), ReplayTreatment("original_session", ""), treatment, limits=options,
+                    )
+
+                async def checkpoint(state):
+                    await save(waiting_result(case, state))
+
+                return await historical_step(
+                    active_spec, case, factory=factory, harness=host.judge_harness(), run_id=task.task_id,
+                    state=(prior or {}).get("_historical_state"), save=checkpoint, judge=judge, feedback=feedback,
+                )
+
             def evaluate():
                 try:
                     if case["case_id"] in payload.get("ma_errors", {}):
@@ -114,10 +144,12 @@ async def run(task, services):
                 except Exception:
                     return {"status": "failed", "ok": False, "completed": False, "accepted": False,
                             "verdict": "inconclusive", "reason": "Replay execution unavailable"}
-            work = asyncio.create_task(asyncio.to_thread(evaluate))
+            uses_original = is_historical(case) and case["case_id"] not in payload.get("ma_errors", {})
+            work = asyncio.create_task(historical() if uses_original else asyncio.to_thread(evaluate))
             while not work.done():
                 await asyncio.wait({work}, timeout=0.25)
                 if not await current(task, services):
+                    work.cancel()
                     return False
                 async with services.tx.tenant_tx(task.tenant_id) as conn:
                     if not await services.leases.heartbeat(
@@ -128,23 +160,29 @@ async def run(task, services):
             result = work.result()
             if not await current(task, services):
                 return False
-            async with services.tx.tenant_tx(task.tenant_id) as conn:
-                await services.tasks.require_current(conn, task)
-                await repo.save_case(conn, tenant_id=task.tenant_id, domain=domain, run_id=task.task_id,
-                                     case=case, result=result)
+            if result is None:
+                return None
+            await save(result)
             outputs[case["case_id"]] = result
             return True
         results = await asyncio.gather(*(execute(case) for case in cases))
-        if not all(results):
+        if any(result is False for result in results):
             return HandlerResult.cancelled()
+        if any(result is None for result in results):
+            return HandlerResult.defer("ma_replay_waiting", backoff_seconds=POLL_SECONDS)
         if spec:
             result = next(iter(outputs.values())) if len(outputs) == 1 else aggregate_results(
                 [(case["case_id"], outputs[case["case_id"]]) for case in cases],
             )
         else:
+            def completed(result):
+                return result.get("completed") is True or (
+                    result.get("baseline_mode") == "original_session" and result.get("accepted") is True
+                )
+
             result = {"status": "completed", "total": len(cases), "completed": len(outputs),
-                      "succeeded": sum(r.get("completed") is True for r in outputs.values()),
-                      "failed": sum(not r.get("ok") or not r.get("completed") for r in outputs.values()),
+                      "succeeded": sum(completed(r) for r in outputs.values()),
+                      "failed": sum(not completed(r) for r in outputs.values()),
                       "cases": outputs}
         async with services.tx.tenant_tx(task.tenant_id) as conn:
             await services.tasks.require_current(conn, task)

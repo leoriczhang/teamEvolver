@@ -134,7 +134,7 @@ Memory editing uses Edit, Finish Editing and Confirm Save to review diffs and su
 
 ### Evolution Daily Report
 
-The report defaults to yesterday in Beijing time for the selected tenant. Valuable traces are counted by ingestion time and deduplicated by MA connection and parent Session. Sessions used for evolution are counted separately by consumption time. Candidate activity shows Prompt diff excerpts for each revision and marks older revisions without retained evidence. Validation and actual publication appear in a separate tab.
+The report defaults to yesterday through today in Beijing time for the selected tenant. Selecting a date shows that day and the preceding day. Each Skill lists candidate revisions, actual publications, file diffs, and source Sessions with Ark links. Replays are selected by completion time and appear only when both sides have evidence for each checklist item. AI summarizes regressions, unresolved gaps, requirements met on both sides, and improvements, with links to the paired evidence. One case cannot establish consistency across cases. Baselines identify the Skill revision tested or the historical source Session. Export HTML downloads a standalone report that opens offline. Ark links still require an authorized Ark login.
 
 ### Datasets
 

@@ -12,6 +12,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import CandidateTargets from "@/features/ma/CandidateTargets";
 import UnifiedDiffView,{ InlineDiffView } from "@/components/UnifiedDiffView";
+import { readableExperienceLinks } from "../experiencePaths";
 import type { EvalResult,ReplaySide,WorkbenchChecklistReport } from "@/features/replay/api/client";
 import type { Candidate,CandidateFeedback } from "@/features/skills/api/client";
 import { candidateBaseline } from "@/features/skills/provenance";
@@ -135,6 +136,7 @@ export default function CandidateModal({
   const efficiencyDimensions = rep.efficiency?.dimensions || {};
   const decisionPolicy = rep.decision_policy || {};
   const lightweight = rep.validation_method === "candidate_execution";
+  const historicalReplay = rep.baseline_mode === "original_session";
   const experienceOnly = rep.validation_method === "experience_only";
   const reviewed = rep.validation_method === "experience_review";
   const checklistPassed = lightweight ? rep.basic_validation?.status === "passed" && (rep.candidate_completed || 0) > 0
@@ -267,7 +269,7 @@ export default function CandidateModal({
       replayHtml = <div role="status" className="text-xs text-muted-foreground">
         正在评估候选
         {progress && <>：已完成 {progress.completed} / {progress.total} 组用例</>}。
-        完成后自动更新评估结果。
+        {progress?.waiting_for_ma ? "回放在后台继续，每 10 分钟检查一次。" : "完成后自动更新评估结果。"}
       </div>;
     } else if (activeEv.status === "blocked") {
       replayHtml = <div className="text-xs text-destructive">评估受阻：{rep.reason || "回放输入不完整"}</div>;
@@ -409,6 +411,7 @@ export default function CandidateModal({
             {publicationPending ? "正在发布，保留原验证结论" : evaluationRunning ? "正在评估，等待新结果"
               : experienceOnly ? canPublish ? "轻量检查通过，请确认内容仍为按需参考" : "轻量检查未通过"
               : reviewed ? "需要完成回放验证"
+              : historicalReplay ? `候选满足 Checklist：${rep.candidate_completed || 0}/${rep.total || 0} 个场景`
               : lightweight ? checklistPassed ? "基础验证通过" : "候选尚未完成本次验证范围"
               : rep.error ? "回放失败，无法确定"
               : !checklistPassed ? "Checklist 未完成判定或未全部满足，无法确定"
@@ -423,7 +426,10 @@ export default function CandidateModal({
               ? "轮次持平，工具调用 / Token 有增加"
               : "三项持平 / 数据不完整"}
           </Pill>
-          {!reviewed && !lightweight && !evaluationRunning && rep.comparison && (
+          {historicalReplay && <div className="mt-2 text-muted-foreground">
+            以原会话为对照，只重跑候选。轮次差异用于观察，不用于判定受控 A/B 的发布门禁。
+          </div>}
+          {!historicalReplay && !reviewed && !lightweight && !evaluationRunning && rep.comparison && (
             <div className="mt-2">
               A/B 实测：{{
                 baseline: "基线表现更好",
@@ -514,7 +520,8 @@ export default function CandidateModal({
                   </div>
                 )}
                 {file.diff ? (
-                    <UnifiedDiffView diff={file.diff} className="mt-2 max-h-[360px]" />
+                    <UnifiedDiffView diff={/\.m(?:d|arkdown|dx)$/i.test(file.path)
+                      ? readableExperienceLinks(file.diff) : file.diff} className="mt-2 max-h-[360px]" />
                 ) : (
                   <div className="mt-2 text-xs text-muted-foreground">
                     二进制文件或无可展示文本差异，{file.old_size || 0} → {file.new_size || 0} bytes
@@ -593,13 +600,14 @@ export default function CandidateModal({
             </div>
           ) : (
             <InlineDiffView
-              current={currentMd}
-              candidate={candidateMd || "（无候选内容）"}
+              current={readableExperienceLinks(currentMd)}
+              candidate={readableExperienceLinks(candidateMd || "（无候选内容）")}
               className="max-h-[420px]"
             />
           )}
         </div>
-        <SecTitle>{experienceOnly ? "参考经验检查明细" : reviewed ? "历史评估明细" : lightweight ? "候选执行明细" : "🔁 A/B 回放明细（基线 vs 候选）"}</SecTitle>
+        <SecTitle>{experienceOnly ? "参考经验检查明细" : reviewed ? "历史评估明细" : historicalReplay
+          ? "回放明细（原会话 vs 候选）" : lightweight ? "候选执行明细" : "🔁 A/B 回放明细（基线 vs 候选）"}</SecTitle>
         {experienceOnly ? <div className="text-xs text-muted-foreground">本次只改动经验目录中的 Markdown，无需 A/B 回放。</div> : replayHtml}
         {!evaluationRunning && activeEv.replay_details_omitted && <Button variant="outline" size="sm" disabled={replayLoading} onClick={loadReplay}>
           {replayLoading ? "正在加载完整回放…" : "加载完整回放证据"}
@@ -678,7 +686,7 @@ function SkillMdBlock({ title, body }: { title: string; body: string }) {
   return (
     <div className="rounded-lg border border-border bg-surface-subtle p-3">
       <div className="mb-2 text-xs font-semibold text-muted-foreground">{title}</div>
-      <pre className="max-h-[360px] overflow-auto whitespace-pre-wrap text-[11px]">{body}</pre>
+      <pre className="max-h-[360px] overflow-auto whitespace-pre-wrap text-[11px]">{readableExperienceLinks(body)}</pre>
     </div>
   );
 }

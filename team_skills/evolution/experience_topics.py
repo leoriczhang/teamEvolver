@@ -3,14 +3,15 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import posixpath
 import re
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 from openai import APIError
 
-from team_skills.evolution.experience import REQUEST_FRAMING, experience_filename
+from team_skills.evolution.experience import REQUEST_FRAMING, experience_filename, experience_title
 from team_skills.evolution.methodology import MethodologyOutputError, _ask
-from team_skills.library.experience_index import sync_experience_index
+from team_skills.library.experience_index import experience_link_target, sync_experience_index
 from team_skills.library.publication_policy import (
     experience_path,
     experience_review_errors,
@@ -26,17 +27,21 @@ _SCENE = re.compile(r"(?im)^(?:适用场景[：:]|Applicable scenarios:)\s*\S")
 logger = logging.getLogger(__name__)
 
 
-async def merge_experience_topics(llm, *, name, bundle):
+async def merge_experience_topics(llm, *, name, bundle, topic_paths=(), required_paths=None):
     """Model calls operate on immutable bundle bytes, outside the write transaction."""
     files = {p: body for p, body in sorted(bundle.items()) if experience_path(p)}
-    if not 2 <= len(files) <= _MAX_NOTES or sum(map(len, files.values())) > _MAX_BYTES:
+    if len(files) < 2:
         return []
+    if len(files) > _MAX_NOTES or sum(map(len, files.values())) > _MAX_BYTES:
+        raise MethodologyOutputError("Topic inventory exceeds the model request limit")
     paths = {f"n{i}": path for i, path in enumerate(files, 1)}
     try:
+        established = {i: experience_title(files[p].decode()) for i, p in paths.items() if p in topic_paths}
         payload = {
             "skill": name,
             "skill_md": bundle["SKILL.md"].decode()[:8000],
             "notes": {i: {"path": p, "markdown": files[p].decode()} for i, p in paths.items()},
+            "established_topics": established,
         }
     except UnicodeDecodeError as exc:
         raise MethodologyOutputError("Topic input was not valid UTF-8") from exc
@@ -50,36 +55,84 @@ async def merge_experience_topics(llm, *, name, bundle):
                 or not isinstance(title, str) or not title.strip()):
             raise MethodologyOutputError("Topic named an unknown input")
         seen.update(ids)
-        plans.append((title.strip(), ids))
+        titles = [established[i] for i in sorted(ids) if established.get(i)]
+        title = title.strip()
+        plans.append((titles[0] if titles and title not in titles else title, ids))
     gate = asyncio.Semaphore(4)
 
     async def compose(title, ids):
+        payload_for_topic = {"topic": title, "inputs": {i: payload["notes"][i]["markdown"] for i in ids}}
+        correction = ""
         async with gate:
-            result = await _ask(llm, COMPOSE_TOPIC, {
-                "topic": title, "inputs": {i: payload["notes"][i]["markdown"] for i in ids},
-            }, "notes", timeout_seconds=100, max_tokens=16384)
-        coverage = result[0].get("coverage") if len(result) == 1 else None
-        body = result[0].get("markdown") if len(result) == 1 else None
-        headings = {heading for _, heading in _HEADINGS.findall(body)} if isinstance(body, str) else set()
-        if (not isinstance(coverage, list) or len(coverage) != len(ids)
-                or any(not isinstance(row, dict) or row.get("id") not in ids
-                       or not isinstance(row.get("section"), str)
-                       or row.get("section") not in headings or not str(row.get("retained") or "").strip()
-                       for row in coverage)
-                or {row["id"] for row in coverage} != set(ids)):
-            raise MethodologyOutputError("Topic did not account for each original experience")
-        return {"paths": [paths[i] for i in ids], "title": title, "markdown": body}
+            for _ in range(2):
+                result = await _ask(llm, COMPOSE_TOPIC + correction, payload_for_topic, "notes",
+                                    timeout_seconds=100, max_tokens=16384)
+                try:
+                    body = _covered_body(result, ids)
+                    return {"paths": [paths[i] for i in ids], "title": title, "markdown": body}
+                except MethodologyOutputError as exc:
+                    if correction:
+                        raise
+                    correction = (
+                        f"\n上一次未通过核验：{exc}。从原始输入重新组织正文；"
+                        "逐个复制全部输入 ID；section 填正文中相应二级或三级标题的原文。"
+                    )
 
     results = await asyncio.gather(*(compose(title, ids) for title, ids in plans), return_exceptions=True)
-    completed = []
-    for result in results:
+    completed, skipped = [], 0
+    for (_, ids), result in zip(plans, results, strict=True):
         if isinstance(result, (APIError, RuntimeError, TimeoutError, ValueError)):
-            logger.warning("Retaining original Topic inputs for %s (%s)", name, type(result).__name__)
-            continue
-        if isinstance(result, BaseException):
+            if required_paths is None or any(paths[i] in required_paths for i in ids):
+                detail = f"Topic composition did not complete ({type(result).__name__})"
+                raise MethodologyOutputError(detail) from result
+            skipped += 1
+        elif isinstance(result, BaseException):
             raise result
-        completed.append(result)
+        else:
+            completed.append(result)
+    if skipped:
+        logger.warning("Retained original files for %s unverified Topics in %s", skipped, name)
+        if not completed and not required_paths:
+            raise MethodologyOutputError("No planned Topic passed composition")
     return completed
+
+
+def _section_title(text):
+    return text.strip().lstrip("# ").rstrip("：:").strip()
+
+
+def _covered_body(result, ids):
+    coverage = result[0].get("coverage") if len(result) == 1 else None
+    body = result[0].get("markdown") if len(result) == 1 else None
+    headings = ({_section_title(heading) for level, heading in _HEADINGS.findall(body) if level != "#"}
+                if isinstance(body, str) else set())
+    if (not isinstance(coverage, list) or len(coverage) != len(ids)
+            or any(not isinstance(row, dict) or row.get("id") not in ids
+                   or not isinstance(row.get("section"), str)
+                   or _section_title(row["section"]) not in headings or not str(row.get("retained") or "").strip()
+                   for row in coverage)
+            or {row["id"] for row in coverage} != set(ids)):
+        raise MethodologyOutputError("缺少输入条目的来源覆盖，或 section 未引用正文小节")
+    return body
+
+
+def _redirect_experience_links(path, text, aliases):
+    """Retarget local file references without touching URLs or prose."""
+    directory = posixpath.dirname(path) or "."
+    for old, new in aliases.items():
+        relative = posixpath.relpath(old, directory)
+        replacements = {relative: posixpath.relpath(new, directory)}
+        if old != relative:
+            replacements[old] = new
+        for source, target in replacements.items():
+            literals = "|".join(re.escape(value) for value in dict.fromkeys(
+                (source, quote(source), experience_link_target(source))
+            ))
+            # A fragment link cannot be safely moved without knowing its new section.
+            text = re.sub(r"([(`<])(?:" + literals + r")(?=[)`>])",
+                          lambda match: match[1] + (target if match[1] == "`" else experience_link_target(target)),
+                          text)
+    return text
 
 
 def apply_experience_topics(bundle, groups, limits):
@@ -125,11 +178,17 @@ def apply_experience_topics(bundle, groups, limits):
                          key=len, reverse=True)
     for path, data in result.items():
         if path.lower().endswith((".md", ".markdown", ".mdx")):
-            text = unquote(data.decode("utf-8", errors="replace"))
+            original = data.decode("utf-8", errors="replace")
+            updated = _redirect_experience_links(path, original, aliases)
+            text = unquote(updated)
             for name in overlapping:
                 text = text.replace(name, "")
             if any(name in text for name in retired):
                 raise MethodologyOutputError("An existing Markdown reference would be broken by Topic replacement")
+            if updated != original:
+                if len(updated.encode()) > limits.max_file_bytes:
+                    raise MethodologyOutputError("Topic link updates exceed the file size limit")
+                result[path] = updated.encode()
     if len(result["SKILL.md"]) > limits.max_file_bytes or experience_review_errors(bundle, result):
         raise MethodologyOutputError("Topic bundle did not pass experience validation")
     return result, aliases

@@ -1,0 +1,39 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { expect, it } from "vitest";
+import { ReportDocument, reportHTML } from "./DailyEvolutionReportView";
+
+it("exports the same report as a standalone HTML page with safe Ark links and recorded comparisons", () => {
+  const original = "sesn-20000101000000-fixture001";
+  const replay = "sesn-20000101000001-fixture002";
+  const now = "2026-12-05T12:00:00Z";
+  const html = reportHTML(renderToStaticMarkup(<ReportDocument today="2026-12-05" report={{
+    day: "2026-12-05", tenant_id: "video-studio",
+    activity_count: 1,
+    events: [{ candidate_id: "test", seq: 2, revision: 2, previous_revision: 1,
+      skill_name: "video-compose", created_at: now, kind: "revised",
+      prompt_changes: { rationale: "<script>bad()</script>", edit_summary: "", file_count: 1,
+        files: [{ path: "SKILL.md", status: "modified", reason: "", excerpt: ["-旧方法", "+新方法"] }] },
+      sources: [{ session_id: "formal", native_session_id: original, title: "访谈" }] }],
+    replays: [{ run_id: "run", title: "RSI", verdict: "accept", created_at: now,
+      members: [{ skill_name: "video-compose", revision: 2 }],
+      cases: [{ case_id: "one", baseline: { source: "original_session", session_id: original, total_tokens: 53 },
+        candidate: { session_id: replay, total_tokens: 33, tool_call_count: 6 } }] }],
+    summary: { run_ids: ["run"], groups: { regressed: [], unresolved: [], improved: [], retained: [{
+      title: "两侧都交付成片", finding: "两侧的最终回复都有可播放视频。", case_count: 1,
+      evidence: [{ run_id: "run", case_id: "one", case: "RSI", requirement: "提交视频",
+        before: "提供原始视频链接", after: "提供候选视频链接" }],
+    }] } },
+  }} />));
+  expect(html).toContain("<style>");
+  expect(html).toContain("r1 → r2");
+  expect(html).toContain("新方法");
+  expect(html).toContain(`/sessions/${original}/view`);
+  expect(html).toContain(`/sessions/${replay}/view`);
+  expect(html).toContain(">Token 消耗</th><td>53</td><td>33</td>");
+  expect(html).toContain("两侧都交付成片");
+  expect(html).toContain("仅在单个用例验证");
+  expect(html).toContain('href="#case-run:one"');
+  expect(html).not.toContain("入库与消耗");
+  expect(html).toContain("&lt;script&gt;");
+  expect(html).not.toContain("<script");
+});

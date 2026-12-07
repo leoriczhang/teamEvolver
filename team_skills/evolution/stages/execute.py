@@ -43,21 +43,18 @@ from teamEvolver.prompts.skills.evolution import (
 from teamEvolver.prompts.skills.evolution import (
     OUTPUT_LANGUAGE_RULE as _OUTPUT_LANGUAGE_RULE,
 )
-from teamEvolver.prompts.skills.evolution import (
-    USER_OVERRIDE_RULE as _USER_OVERRIDE_RULE,
-)
 
 
 def _inject_shared_blocks(template: str) -> str:
     return (
         template.replace("__GENERALIZATION_RULES__", _GENERALIZATION_RULES)
-        .replace("__USER_OVERRIDE_RULE__", _USER_OVERRIDE_RULE)
+        .replace("__USER_OVERRIDE_RULE__", "")  # Compatibility with saved prompt templates.
         .replace("__EVIDENCE_ROUTING_RULES__", _EVIDENCE_ROUTING_RULES)
         .replace("__OUTPUT_LANGUAGE_RULE__", _OUTPUT_LANGUAGE_RULE)
     )
 
 
-# Expand the shared generalization / user-precedence blocks into the prompts
+# Expand the shared blocks into the prompts
 # that write skill content. Done once at import time.
 _EVOLVE_FROM_SESSIONS_SYSTEM = _inject_shared_blocks(EVOLVE_FROM_SESSIONS_TEMPLATE)
 _CREATE_FROM_SESSIONS_SYSTEM = _inject_shared_blocks(CREATE_FROM_SESSIONS_TEMPLATE)

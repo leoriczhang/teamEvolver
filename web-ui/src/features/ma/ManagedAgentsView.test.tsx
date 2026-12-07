@@ -77,7 +77,25 @@ describe("MA console", () => {
     expect(screen.queryByText("暂停")).toBeNull();
     expect(screen.queryByText("补采会话")).toBeNull();
     expect(screen.queryByRole("button", { name: "查看租户 Key" })).toBeNull();
+    expect(screen.queryByRole("tab", { name: "System Prompt 进化" })).toBeNull();
     view.unmount();
+  });
+  it("shows a Prompt proposal with its baseline, changes and session evidence", async () => {
+    const ordinary = mocks.api.getMockImplementation()!;
+    mocks.api.mockImplementation(async (path: string) => path.endsWith("/prompt-evolution") ? {
+      runs: [{ job_id: "candidate-job", job_status: "succeeded", created_at: "2026-10-20T13:00:00Z", result: {
+        agent_id: "root", base_version: "7", status: "candidate", summary: "补齐交付检查",
+        sources: [{ session_id: "source-a", agent_version: "5" }, { session_id: "source-b", agent_version: "7" }],
+        edits: [{ before: "发送结果", after: "检查文件后发送结果", reason: "避免空回复",
+          evidence: [{ session_id: "source-a", quote: "没收到文件" }, { session_id: "source-b", quote: "文件没有发来" }] }],
+      } }],
+    } : ordinary(path));
+    render(<ManagedAgentsView active canManage />);
+    fireEvent.click(await screen.findByRole("tab", { name: "System Prompt 进化" }));
+    fireEvent.click(await screen.findByText(/待审阅候选.*基线 v7/));
+    expect(screen.getByText("检查文件后发送结果")).toBeTruthy();
+    expect(screen.getByText("source-a")).toBeTruthy();
+    expect(screen.getByText(/文件没有发来/)).toBeTruthy();
   });
   it("distinguishes configuration readiness from execution and discloses custom tools", async () => {
     const value = { ...connection, detail: { replay_capability: {

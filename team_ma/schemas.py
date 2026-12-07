@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from urllib.parse import urlsplit
 
 from teamEvolver.managed_agents.client import validate_url
@@ -15,9 +16,14 @@ DEFAULTS = {
     "poll_interval_seconds": 60, "sync_interval_seconds": 30, "vault_ids": [],
     "replay_enabled": True, "replay_environment_id": "", "replay_vault_ids": [], "runtime_binding": {},
     "replay_readonly_mcp": {},
+    "replay_model_secret_refs": {},
+    "prompt_evolution_enabled": False,
     "default_user_id": "",
     "environment_id": "",
 }
+BYOK_SECRET_PURPOSE = "ma-replay-model-byok"
+BYOK_MA_ORIGIN = "https://ark.cn-beijing.volces.com/api/v3"
+BYOK_MODEL_URL = "https://ark-cn-beijing.bytedance.net/api/v3/responses"
 FIELDS = set(DEFAULTS) | {"display_name", "entry_agent_id", "environment_id", "default_user_id",
                          "ma_secret_ref", "tenant_token_ref", "replay_isolation", "enabled"}
 
@@ -53,6 +59,15 @@ def validate_config(raw):
         raise ValueError("environment_id must be a string of at most 200 characters")
     result["environment_id"] = result["environment_id"].strip()
     result["ma_base_url"] = validate_url(result["ma_base_url"])
+    refs = result["replay_model_secret_refs"]
+    if (not isinstance(refs, dict) or len(refs) > 50 or any(
+        not isinstance(ep, str) or not re.fullmatch(r"ep-[a-z0-9-]{1,100}", ep)
+        or not isinstance(ref, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", ref)
+        for ep, ref in refs.items()
+    )):
+        raise ValueError("Invalid replay_model_secret_refs")
+    if refs and result["ma_base_url"] != BYOK_MA_ORIGIN:
+        raise ValueError("Replay model BYOK requires the supported MA API origin")
     if not isinstance(result["default_user_id"], str) or len(result["default_user_id"]) > 200:
         raise ValueError("default_user_id must be a string of at most 200 characters")
     result["default_user_id"] = result["default_user_id"].strip()
@@ -69,8 +84,9 @@ def validate_config(raw):
     for key in ("vault_ids", "replay_vault_ids"):
         if not isinstance(result[key], list) or any(not isinstance(v, str) or not v for v in result[key]):
             raise ValueError(f"{key} must be a list of IDs")
-    if type(result["replay_enabled"]) is not bool or type(result.get("enabled", True)) is not bool:
-        raise ValueError("replay_enabled and enabled must be boolean")
+    if any(type(result.get(key, True)) is not bool
+           for key in ("replay_enabled", "prompt_evolution_enabled", "enabled")):
+        raise ValueError("replay_enabled, prompt_evolution_enabled and enabled must be boolean")
     if not isinstance(result["user_tag_prefix"], str) or not 1 <= len(result["user_tag_prefix"]) <= 100:
         raise ValueError("user_tag_prefix must contain 1–100 characters")
     if not isinstance(result["replay_environment_id"], str) or len(result["replay_environment_id"]) > 200:
@@ -96,6 +112,8 @@ def target_fingerprint(config):
 
 
 def public_config(config):
-    return {**{k: v for k, v in config.items() if k not in {"ma_secret_ref", "tenant_token_ref"}},
+    return {**{k: v for k, v in config.items() if k not in {
+                "ma_secret_ref", "tenant_token_ref", "replay_model_secret_refs"}},
+            "replay_byok_model_ids": sorted(config.get("replay_model_secret_refs") or {}),
             "ma_credential_configured": bool(config.get("ma_secret_ref")),
             "tenant_credential_configured": bool(config.get("tenant_token_ref"))}

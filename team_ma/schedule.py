@@ -2,6 +2,7 @@
 
 from .commands import enqueue
 from .discovery import LEGACY_SKILL_ID_COLLISION
+from .prompt_evolution import schedule_prompt
 from .repository import MARepository
 
 
@@ -10,6 +11,7 @@ async def tick(services, *, tenant_id):
     async with services.tx.tenant_tx(tenant_id) as conn:
         await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", f"{tenant_id}:ma-schedule")
         now = await conn.fetchval("SELECT clock_timestamp()")
+        skill_config = None
         for connection in await repo.connections(conn):
             if not connection["enabled"] or connection["status"] not in {"ready", "error", "drift"}:
                 continue
@@ -35,6 +37,13 @@ async def tick(services, *, tenant_id):
                 continue
             if connection["status"] != "ready" and not await repo.applied(conn, ident):
                 continue
+            if config.get("prompt_evolution_enabled"):
+                if skill_config is None and services.extras.get("config_repo"):
+                    from team_skills.config import load_skills_config
+
+                    skill_config = await load_skills_config(services.extras["config_repo"], conn)
+                if skill_config and skill_config.get("evolution_trigger_mode") == "automatic":
+                    await schedule_prompt(conn, services, connection, skill_config, now)
             for kind, interval in (("ma.collect", config["poll_interval_seconds"]),
                                    ("ma.reconcile", config["sync_interval_seconds"])):
                 if recovering_skill_id and kind == "ma.reconcile":

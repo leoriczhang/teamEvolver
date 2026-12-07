@@ -157,7 +157,8 @@ Baseline and Candidate must resolve to the same Skill set; an experiment can rep
 
 | Method | Path | Description |
 | --- | --- | --- |
-| GET | `/api/replays/{domain}/{run_id}` | Run status and results |
+| GET | `/api/replays/skill` | Skill replay history for the current tenant, newest run first; paginated with `limit` and `offset` |
+| GET | `/api/replays/{domain}/{run_id}` | Run status and results. For Skill runs, `?view=history` returns pinned candidate revisions, session identifiers, and observed metrics for both sides |
 | GET | `/api/replays/{domain}/{run_id}/input` | `spec`, `job` and `input_hash` pinned at acceptance |
 
 Case materials are read and pinned at acceptance. Repeated requests with the same `Idempotency-Key` return the same `run_id`.

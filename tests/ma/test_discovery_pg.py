@@ -33,8 +33,6 @@ def test_discovery_reads_shared_native_skill_and_follows_replaced_id(pg_env):
 
     def respond(request):
         path = request.url.path.removeprefix("/api/v3/")
-        if path == "sessions":
-            return httpx.Response(200, json={"data": []})
         if path == "agents/root":
             return httpx.Response(200, json={"id": "root", "version": 1, "name": "editor",
                                             "multiagent": {"type": "coordinator", "agents": [

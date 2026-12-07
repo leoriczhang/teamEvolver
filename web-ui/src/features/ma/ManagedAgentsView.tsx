@@ -11,6 +11,7 @@ import ConnectionForm from "./ConnectionForm";
 import ReleaseHistory, { maTime } from "./ReleaseHistory";
 import ResourceBindings from "./ResourceBindings";
 import ReplayResources from "./ReplayResources";
+import PromptEvolution from "./PromptEvolution";
 
 const labels: Record<string, string> = {
   ready: "运行正常", discovering: "发现中", importing: "导入中", syncing: "同步中", error: "需要处理", drift: "版本漂移",
@@ -24,7 +25,7 @@ export default function ManagedAgentsView({ active, canManage = false }: { activ
   const [resources, setResources] = useState<MAResource[] | null>(null);
   const [releases, setReleases] = useState<MARelease[] | null>(null);
   const [form, setForm] = useState<"create" | "edit" | null>(null);
-  const [tab, setTab] = useState<"resources" | "sessions" | "releases">("resources");
+  const [tab, setTab] = useState<"resources" | "sessions" | "releases" | "prompts">("resources");
   const [error, setError] = useState("");
   const [loadErrors, setLoadErrors] = useState<Partial<Record<LoadSection, string>>>({});
   const [jobStatus, setJobStatus] = useState("");
@@ -183,10 +184,12 @@ export default function ManagedAgentsView({ active, canManage = false }: { activ
             <a className="ml-auto text-xs text-accent underline" href="?view=dashboard&tab=candidates">查看 Candidate 评审 →</a>
           </div>}
           <div role="tablist" aria-label="连接详情" className="flex gap-5 border-b">
-            {(["resources", "sessions", "releases"] as const).map((value, index) =>
+            {(["resources", "sessions", "releases", "prompts"] as const).filter(value => value !== "prompts" || canManage).map((value, index) =>
               <button key={value} role="tab" aria-selected={tab === value} onClick={() => setTab(value)}
                 className={`border-b-2 px-1 py-3 text-sm ${tab === value ? "border-accent font-semibold" : "border-transparent text-muted-foreground"}`}>
-                {["成员与 Skill", "会话采集", "发布历史"][index]}</button>)}</div>
+                {["成员与 Skill", "会话采集", "发布历史", "System Prompt 进化"][index]}</button>)}</div>
+          {tab === "prompts" && canManage && <PromptEvolution key={selected} connectionId={selected} enabled={detail.enabled}
+            automatic={!!detail.config.prompt_evolution_enabled} />}
           {tab === "resources" && (resources
             ? <ResourceBindings connectionId={selected} resources={resources} canManage={canManage} onSaved={refresh} />
             : !loadErrors["成员与 Skill"] && <p className="text-sm text-muted-foreground">正在加载成员与 Skill…</p>)}

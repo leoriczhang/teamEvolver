@@ -46,6 +46,29 @@ class GuardedSession:
         self.guard()
         return self.session.send(message)
 
+    def prepare_detached(self):
+        self.guard()
+        return self.session.prepare_detached()
+
+    def restore_detached(self, state, turn):
+        self.session.restore_detached(state, turn)
+
+    def submit_detached(self, message):
+        self.guard()
+        return self.session.submit_detached(message)
+
+    def poll_detached(self, accepted_ids):
+        self.guard()
+        return self.session.poll_detached(accepted_ids)
+
+    def original_artifacts(self, baseline):
+        self.guard()
+        return self.session.original_artifacts(baseline)
+
+    def close_detached(self):
+        self.guard()
+        self.session.close_detached()
+
     def close(self):
         self.session.close()
 

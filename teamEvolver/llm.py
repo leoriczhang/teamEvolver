@@ -315,6 +315,10 @@ class AsyncLLMClient:
             capacity,
         )
 
+    @property
+    def base_url(self) -> str:
+        return self._base_url
+
     def _client_for(self, *, api_key: str, base_url: str):
         """Return a cached OpenAI-compatible client for stage-level overrides."""
         resolved_key = str(api_key or "").strip()

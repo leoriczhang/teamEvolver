@@ -106,7 +106,7 @@ export interface Candidate {
   review_status?: string;
   publication_pending?: boolean;
   operation_error?: { job_id: string; status: string; code: string; phase: "publish" | "evaluate" };
-  replay_progress?: { total: number; completed: number; succeeded: number; failed: number };
+  replay_progress?: { total: number; completed: number; succeeded: number; failed: number; waiting_for_ma?: boolean };
   feedback?: CandidateFeedback;
   rationale?: string;
   execution_provenance?: Array<{
@@ -403,6 +403,7 @@ export interface SkillListItem {
   name: string;
   backend?: string;
   connection_id?: string;
+  agents?: string[];
   bound_version?: string | null;
   bound_versions?: Record<string, string>;
   skill_id?: string;

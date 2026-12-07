@@ -5,7 +5,7 @@ import json
 import re
 from datetime import datetime, timezone
 
-from team_skills.evolution.experience_admission import admitted_sessions, experience_user_inputs
+from team_skills.evolution.experience_admission import experience_user_inputs
 from team_skills.evolution.experience_evidence import excerpt, production_receipts, turn_evidence
 from team_skills.evolution.methodology import MethodologyOutputError, _ask, _text
 from team_skills.evolution.repository import digest
@@ -18,6 +18,7 @@ from team_skills.library.publication_policy import (
     has_experience_entry,
     safe_experience_markdown,
 )
+from teamEvolver.observability.langfuse import private_trace_content
 from teamEvolver.prompts.experience.distillation import AUTO_DISTILL
 
 _FILENAME_INVALID = re.compile(r'[\\/:*?"<>|\x00-\x1f\uFF1A\uFF0F\uFF3C\uFF1F\uFF0A\uFF02\uFF1E\uFF1C\uFF5C]')
@@ -117,8 +118,8 @@ def _business_order(session):
     return (value if value.tzinfo else value.replace(tzinfo=timezone.utc), session["session_id"])
 
 
-async def distill(llm, *, name, sessions, published):
-    sources = await admitted_sessions(llm, sorted(sessions, key=_business_order, reverse=True))
+async def distill(llm, *, name, sessions, published, current_ma_prompt=None, checkpoint=None):
+    sources = {s["session_id"]: s for s in sorted(sessions, key=_business_order, reverse=True)}
     if not sources:
         return []
     by_session = {sid: experience_user_inputs(s) for sid, s in sources.items()}
@@ -163,17 +164,28 @@ async def distill(llm, *, name, sessions, published):
                                  evidence_key="signals", prompt=AUTO_DISTILL, signals=signals,
                                  evidence=evidence,
                                  quotes=[row[k] for row in evidence for k in ("user", "assistant") if k in row],
-                                 track_recurrence=True, opening_requests=openings)
+                                 checkpoint=checkpoint, track_recurrence=True, opening_requests=openings,
+                                 current_ma_prompt=current_ma_prompt)
 
 
 async def distill_batches(llm, *, name, published, sources, evidence_key, prompt, signals, evidence, quotes,
-                          checkpoint=None, track_recurrence=False, opening_requests=None):
+                          checkpoint=None, track_recurrence=False, opening_requests=None, current_ma_prompt=None):
     """Review every input, shrinking slow windows and retaining completed notes on retry."""
     result, known = [], dict(published)
 
     async def review(batch):
         selected = {row["id"]: signals[row["id"]] for row in batch}
         payload = {**published_context(name, known), evidence_key: batch}
+        if current_ma_prompt:
+            from team_skills.evolution.source_context import contract_card
+            from teamEvolver.prompts.ma.evolution import DISTILLATION_SOURCE_PROMPT_GUIDANCE
+
+            session_ids = dict.fromkeys(item["session_id"] for item in selected.values())
+            payload.update(
+                ma_prompt_context_guidance=DISTILLATION_SOURCE_PROMPT_GUIDANCE,
+                current_ma_skill_prompt=current_ma_prompt,
+                historical_session_prompt_contracts=contract_card([sources[sid] for sid in session_ids]),
+            )
         openings = opening_requests or {}
         context = {row["id"]: openings[sid] for row in batch
                    if (sid := selected[row["id"]]["session_id"]) in openings
@@ -182,7 +194,8 @@ async def distill_batches(llm, *, name, published, sources, evidence_key, prompt
             payload["opening_requests"] = context
 
         async def extract():
-            proposed = await _ask(llm, prompt, payload, "notes", timeout_seconds=100 if len(batch) > 4 else 160)
+            with private_trace_content(bool(current_ma_prompt)):
+                proposed = await _ask(llm, prompt, payload, "notes", timeout_seconds=100 if len(batch) > 4 else 160)
             return [{k: v for k, v in note.items() if k != "signal_ids"} for note in
                     render_notes(known, sources, selected, proposed, [*quotes, *openings.values()],
                                  track_recurrence=track_recurrence)]

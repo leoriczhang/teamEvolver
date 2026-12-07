@@ -18,7 +18,7 @@ from team_skills.library.repository import (
 )
 from teamEvolver.managed_agents import MAClient, MAError
 
-from .discovery import read_skill_zip
+from .discovery import read_skill_zip, resolve_live_skill_versions
 from .repository import MARepository
 from .schemas import canonical, digest, unpack
 
@@ -270,14 +270,21 @@ class CloudSkillProvider:
                     if not version:
                         return  # Version cleanup may precede root resource deletion.
                     meta, bundle = await self.fetch_version(tenant, connection, client, ident, name, version)
+                    record = binding["record"]
+                    # The native head may have moved since the last reconciliation.
+                    bound_versions, bound = resolve_live_skill_versions(
+                        record.get("bound_versions", {}), record.get("latest_agents", ()), version,
+                    )
                     head = {
                         **meta, "name": name, "skill_id": ident, "version": version, "deleted": False,
                         "backend": "managed-agents", "connection_id": connection["connection_id"],
                         "updated_by": "", "updated_at": timestamp(remote.get("updated_at")),
                         "created_at": timestamp(remote.get("created_at")),
                         "evolution_reset_at": timestamp(binding["record"].get("evolution_reset_at")),
-                        "bound_version": binding["record"].get("bound_version", binding["record"].get("version")),
-                        "bound_versions": binding["record"].get("bound_versions", {}),
+                        "agents": record.get("agents", []),
+                        "bound_version": (bound if "latest_agents" in record
+                                          else record.get("bound_version", record.get("version"))),
+                        "bound_versions": bound_versions,
                     }
                     result.entries.append(head)
                     if name not in ambiguous:

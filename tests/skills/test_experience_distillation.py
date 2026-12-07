@@ -6,6 +6,27 @@ from team_skills.evolution.experience import distill, experience_filename, revie
 from team_skills.evolution.experience_promotion import recurring_experiences, recurring_query_context
 
 
+@pytest.mark.asyncio
+async def test_automatic_distillation_reviews_two_turn_correction_without_praise():
+    class Model:
+        async def chat(self, messages, **kwargs):
+            payload = json.loads(messages[1]["content"])
+            followup = next(row for row in payload["signals"] if row["kind"] == "followup")
+            assert followup["user"] == "只讲错题，按错因给练习"
+            return json.dumps({"notes": [{
+                "title": "错题按错因安排练习", "when": "根据批改试卷制作讲评",
+                "procedure": "先定位学生错因，再匹配针对性练习",
+                "check": "片尾练习能对应前面讲过的错因", "signal_ids": [followup["id"]],
+            }]})
+
+    [note] = await distill(Model(), name="video-studio", published={"SKILL.md": b"# Teaching design"},
+                           sessions=[{"session_id": "paper", "turns": [
+                               {"prompt_text": "做试卷讲评"},
+                               {"prompt_text": "只讲错题，按错因给练习"},
+                           ]}])
+    assert note["sources"] == [{"session_id": "paper", "turn": 2}]
+
+
 def reviewed(*prompts):
     return [{"prompt_text": text} for text in (*prompts, *(
         ["先看一下预览"] if len(prompts) == 1 else []

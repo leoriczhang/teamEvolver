@@ -11,6 +11,8 @@ from team_replay.completion import candidate_complete
 from team_replay.config import DEFAULT_REPLAY_CONFIG
 from team_replay.contracts import skill_replay_spec
 from team_replay.datasets.candidate_selection import dataset_groups
+from team_replay.datasets.historical import is_historical
+from team_replay.historical import HistoricalReplayPending, waiting_result
 from team_replay.policy import select_replay_cases
 from team_replay.runner import aggregate_results
 from team_replay.runtime_matrix import evaluate_runtime_compatibility
@@ -20,12 +22,14 @@ class TrueReplayValidator:
     def __init__(self, gateway):
         self.gateway = gateway
 
-    async def __call__(self, job: dict, config, *, cached=None, on_case=None) -> dict:
+    async def __call__(self, job: dict, config, *, cached=None, on_case=None, execution_id="") -> dict:
         spec = skill_replay_spec(job, account_id=str(config.get("account_id", "default")))
         spec = replace(spec, metadata={
             **spec.metadata, "dataset_hash": stable_hash(job.get("replay_cases", [])),
             "baseline_revision": spec.baseline.revision, "candidate_hash": stable_hash(spec.candidate.payload),
-        })
+        }, limits={**spec.limits, "max_interactions": int(config.get(
+            "max_interactions", config.get("replay_max_interactions", DEFAULT_REPLAY_CONFIG["max_interactions"]),
+        ))})
         if not spec.cases:
             return {"verdict": "inconclusive", "runtime_gate": {"status": "inconclusive"}}
         saved = dict(cached or {})
@@ -48,9 +52,11 @@ class TrueReplayValidator:
                 if on_case is not None:
                     await on_case(case, result)
                 return window, result
-            if case_id in saved:
+            prior = saved.get(case_id) or {}
+            historical = is_historical(case)
+            if case_id in saved and prior.get("status") != "historical_waiting":
                 result = saved[case_id]
-                if any(pair.get(branch, {}).get("status") == "assessment_pending"
+                if not historical and any(pair.get(branch, {}).get("status") == "assessment_pending"
                        for pair in result.get("cases") or []
                        for branch in (("candidate",) if lightweight else ("baseline", "candidate"))):
                     rejudge = getattr(self.gateway, "rejudge", None)
@@ -68,18 +74,26 @@ class TrueReplayValidator:
                 return window, result
             async with semaphore:
                 try:
-                    result = await asyncio.to_thread(
-                        self.gateway.evaluate, spec, case_index=index,
-                        timeout_seconds=int(job.get("execution_timeout_seconds", config.get(
-                            "timeout_seconds", config.get("replay_timeout_seconds",
-                                                          DEFAULT_REPLAY_CONFIG["timeout_seconds"]),
-                        ))),
-                        max_interactions=min(2 if lightweight else 20, max(1, int(config.get(
-                            "max_interactions", config.get(
-                                "replay_max_interactions", DEFAULT_REPLAY_CONFIG["max_interactions"],
-                            ),
-                        )))),
-                    )
+                    if historical:
+                        async def save(state):
+                            if on_case is not None:
+                                await on_case(case, waiting_result(case, state))
+
+                        result = await self.gateway.historical_step(
+                            spec, case, run_id=execution_id or spec.run_id,
+                            state=prior.get("_historical_state"), save=save,
+                        )
+                        if result is None:
+                            return window, None
+                    else:
+                        result = await asyncio.to_thread(
+                            self.gateway.evaluate, spec, case_index=index,
+                            timeout_seconds=int(job.get("execution_timeout_seconds", config.get(
+                                "timeout_seconds", config.get("replay_timeout_seconds",
+                                                              DEFAULT_REPLAY_CONFIG["timeout_seconds"]),
+                            ))),
+                            max_interactions=min(2 if lightweight else 20, max(1, spec.limits["max_interactions"])),
+                        )
                 except Exception as exc:
                     result = {
                         "status": "failed", "case_id": case_id, "case_count": 1,
@@ -109,10 +123,9 @@ class TrueReplayValidator:
                         selection=provenance.get("replay_selection") or "current",
                     )
                     for branch in ("baseline", "candidate"):
-                        pair.setdefault(branch, {}).update(
-                            instruction=case["query"], session_id=provenance.get("session_id", ""),
-                            turn_num=provenance.get("turn_num"),
-                        )
+                        side = pair.setdefault(branch, {})
+                        side.update(instruction=case["query"], turn_num=provenance.get("turn_num"))
+                        side.setdefault("session_id", provenance.get("session_id", ""))
                 if on_case is not None:
                     await on_case(case, result)
                 return window, result
@@ -124,12 +137,16 @@ class TrueReplayValidator:
             for window, index in ordered:
                 result = await execute(window, index)
                 results.append(result)
-                if candidate_complete(result[1]):
+                if result[1] is None or candidate_complete(result[1]):
                     break
         else:
             results = await asyncio.gather(*(execute(window, index) for window, index in selected))
+        if any(result is None for _, result in results):
+            raise HistoricalReplayPending
         runtime_results = [result for _, result in results]
         summary = aggregate_results(results)
+        historical_modes = {is_historical(spec.cases[index]) for _, index in selected}
+        has_historical = True in historical_modes
         if not lightweight and (excluded := job.get("excluded_methodology_cases")):
             summary.update(verdict="inconclusive", accepted=False, no_regression=False,
                            reason="One or more methodology Cases could not be frozen")
@@ -193,7 +210,8 @@ class TrueReplayValidator:
             "validation_method": method, "validation_scope": job.get("validation_scope", "complete_task"),
             "validation_scope_kind": job.get("validation_scope_kind", "complete_task"),
             "basic_validation": basic, "candidate_completed": completed_candidates,
-            "ab_completed": succeeded, "ab_verdict": summary.get("verdict") or "inconclusive",
+            "ab_completed": 0 if has_historical else succeeded,
+            "ab_verdict": "not_run" if has_historical else summary.get("verdict") or "inconclusive",
             "assessment": job.get("assessment"), "issues": issues,
             "mode": "candidate_execution" if lightweight else "true_replay",
         }

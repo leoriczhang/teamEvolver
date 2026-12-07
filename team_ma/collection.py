@@ -57,7 +57,8 @@ async def runtime_snapshot(client, session):
         return {"snapshot_missing": True, "snapshot_reason": "Session Agent version is unavailable"}
     overrides = {k: v for k, v in ref.items() if k not in
                  {"id", "type", "version", "overridden_fields", "base_agent", "scene", "created_at", "updated_at"}}
-    if ref.get("overridden_fields") and not overrides:
+    fields = {str(field).split(".", 1)[0] for field in ref.get("overridden_fields") or []}
+    if (fields & {"system", "skills", "multiagent"}) - overrides.keys() or (fields and not overrides):
         return {"snapshot_missing": True, "snapshot_reason": "Session overrides are unavailable"}
     graph = await agent_graph(client, ref["id"], ref["version"], overrides=overrides)
     environment = session.get("environment")
