@@ -205,10 +205,10 @@ def test_independent_experience_cloud_readback_preserves_formal_candidate(pg_env
         token = set_current_tenant(TenantContext(tenant))
         try:
             remote = NativeSkills()
-            remote.archives[2] = skill_zip(body="Cloud latest\n\nOptional reference: References/Experience/\n")
+            remote.archives[2] = skill_zip(body="Cloud latest\n\nOptional reference: references/experience/\n")
             services, ma, _ = await setup(pg_env, remote)
             library, candidates = SkillLibraryRepository(pg_env.tx), CandidateRepository(pg_env.tx)
-            path = "References/Experience/preview.md"
+            path = "references/experience/preview.md"
             async with skill_scope(services, tenant):
                 async with pg_env.tx.tenant_tx(tenant) as conn:
                     head, baseline = await library.read_current_bundle(conn, name)
@@ -261,7 +261,7 @@ def test_staged_experience_force_publishes_formal_candidate_once(pg_env):
             remote = NativeSkills()
             services, ma, _ = await setup(pg_env, remote)
             library, candidates = SkillLibraryRepository(pg_env.tx), CandidateRepository(pg_env.tx)
-            path, markdown = "References/Experience/Preview.md", "# Preview\n\nTry a preview cut."
+            path, markdown = "references/experience/Preview.md", "# Preview\n\nTry a preview cut."
             async with skill_scope(services, tenant):
                 async with pg_env.tx.tenant_tx(tenant) as conn:
                     head = await library.lock_evolution_head(conn, name)
@@ -574,9 +574,9 @@ def test_explicit_empty_candidate_targets_require_a_member_before_upload(pg_env)
     asyncio.run(run())
 
 
-async def passed_candidate_replay(job, config):
-    return {"verdict": "accept", "validation_method": "candidate_execution",
-            "basic_validation": {"status": "passed"}, "candidate_completed": 1,
+async def passed_full_replay(job, config):
+    return {"verdict": "accept", "validation_method": "full_ab",
+            "ab_verdict": "accept", "ab_completed": 1,
             "runtime_gate": {"status": "passed"}}
 
 
@@ -591,7 +591,7 @@ def test_new_candidate_uses_direct_sessions_and_freezes_source_agent(pg_env):
         try:
             remote = NativeSkills()
             services, repo, _ = await setup(pg_env, remote)
-            services.extras["skill_replay"] = passed_candidate_replay
+            services.extras["skill_replay"] = passed_full_replay
             candidates = CandidateRepository(pg_env.tx)
             async with pg_env.tx.tenant_tx("alpha") as conn:
                 original = await repo.connection(conn, "notes")
@@ -651,7 +651,7 @@ def test_validated_cloud_candidate_preserves_replay_and_waits_for_readback(pg_en
         try:
             remote = NativeSkills()
             services, repo, _ = await setup(pg_env, remote)
-            services.extras["skill_replay"] = passed_candidate_replay
+            services.extras["skill_replay"] = passed_full_replay
             candidates = CandidateRepository(pg_env.tx)
             review = {"candidate_revision": 1, "recommended_publish": False,
                       "replay": {"validation_method": "candidate_execution", "verdict": "inconclusive",
@@ -679,7 +679,7 @@ def test_validated_cloud_candidate_preserves_replay_and_waits_for_readback(pg_en
                     pending = await candidates.require(conn, item["candidate_id"])
                     assert pending["status"] == "validating" and not pending["published_version"]
                     verified = pending["evaluation"]
-                    assert verified["recommended_publish"] and verified["replay"]["candidate_completed"] == 1
+                    assert verified["recommended_publish"] and verified["replay"]["ab_completed"] == 1
                     assert not remote.new
                     assert (await candidate_payload(conn, pg_env.tx, pending, compact=True))["publication_pending"]
                     cloud_task = await services.tasks.claim(
