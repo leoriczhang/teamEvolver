@@ -4,6 +4,8 @@ Configure Volcengine Managed Agents (MA) under Console Settings and Integration 
 
 ## Configure a Connection
 
+Choose the analysis model platform and the MA platform separately. Each selection fills its own URL: Volcengine Beijing or BytePlus Singapore. Test the tenant model before connecting MA; a successful model test does not verify the MA key.
+
 Provide the MA API URL, entry Agent ID, Environment ID and business Vaults; default attribution is optional. The form automatically retrieves and displays the current tenant key for reuse. MA and tenant keys are encrypted as Secret Refs; MA configuration responses report only presence. Tenant administrators can use View Tenant Key on the MA page to view and copy it directly, or use Members & Access. Reloading or reopening the page retrieves the same saved key. If a legacy key was not retained, enter the original and save without reissuing it. Production MA URLs use HTTPS.
 
 Discovery recursively reads members and custom Skills while retaining preset references. Native `latest_version` supplies current contents; `bound_version` / `bound_versions` separately record actual member references. Discovery imports no team-library versions and uploads no old package. Verified observation sets `ready`. Same-name Skills across connections require `connection_id`. Names, roles and models are independent of CodingVideo.
@@ -89,6 +91,8 @@ Terminal publication or evaluation task failures stop the in-progress indicator 
 
 New Skills and uploaded versions use the package's Skill name as the MA display title and verify it by readback. Resubmitting content for an existing `te-<32-character-digest>` internal title creates a new version with the same contents and the correct title, then updates member references. Binding-only changes do not rename Skills. Before creation, TE records existing resource IDs; an unknown network outcome excludes those IDs and reconciles by name and complete file tree. Without one unique match, publication pauses without another create request. Uploads accepted before an upgrade retain their original effect ledger for recovery.
 
+Publication preserves each existing target member's binding mode. A member that follows the latest Skill (no `skills[].version`) keeps following it without an Agent update solely for the new Skill version. A pinned member is pinned to the newly published version. This also applies to forced publication.
+
 Candidates freeze the cloud resource identity and baseline files. Changed cloud heads reject stale publication. MA uploads expose no CAS; a raced upload remains in cloud history and publication pauses for review. Unknown network outcomes are reconciled before resending. TE retains immutable validation snapshots, Candidates, tasks and audit, without a second current MA version chain. Reference updates preserve unrelated System, model and tool edits and historical business Sessions.
 
 `GET /sync/ma/{connection_id}?user_id=...` uses a tenant key to return the last fully applied release and ETag. Partial synchronization retains the previous release; initial unavailability returns 503. Applications with specialized runtimes create new Sessions with the fixed entry version and matching Environment; existing Sessions keep their snapshots.
@@ -142,4 +146,4 @@ default user and credential variable names. Remove `runtime_binding` when no spe
 a nonsecret setup script. Plain fields accept nonsecret IDs. Omitting `skills`, `replay` or `model`
 preserves the tenant's existing policies.
 
-Pausing stops new collection and synchronization while accepted tasks keep their fixed revisions. Current remote versions remain. Inspect connection errors, drift and cleanup records before enqueueing reconcile. Supported providers are limited to the same Volcengine MA API.
+Pausing stops new collection and synchronization while accepted tasks keep their fixed revisions. Current remote versions remain. Inspect connection errors, drift and cleanup records before enqueueing reconcile. The connector uses the native MA API at the configured endpoint; replay model BYOK remains restricted to the supported Beijing endpoint.

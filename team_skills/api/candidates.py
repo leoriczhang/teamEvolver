@@ -10,9 +10,11 @@ from starlette.exceptions import HTTPException
 
 from session_ingestion.queries import SessionQueries
 from team_skills.api.common import read_json
+from team_skills.api.store_scope import selected_connection
 from team_skills.candidates.repository import CandidateRepository
 from team_skills.config import load_skills_config
 from team_skills.evolution.candidate_pipeline import enqueue_command, submit_validation
+from team_skills.evolution.evidence_range import range_inputs
 from team_skills.evolution.experience import (
     experience_filename,
     experience_title,
@@ -25,6 +27,7 @@ from team_skills.evolution.history import candidate_payload, feedback
 from team_skills.evolution.kernel.enums import SLUG_RE
 from team_skills.evolution.rebase import candidate_on_head, same_identity
 from team_skills.evolution.repository import EvolutionRepository, digest
+from team_skills.evolution.schedule import active_cycle
 from team_skills.library import frontmatter
 from team_skills.library.bundle import diff_skill_bundles
 from team_skills.library.publication_policy import (
@@ -220,6 +223,23 @@ def create_router(services, **kwargs):
                     )
                 return {"status": "rejected", "feedback": feedback(item, await repo.events(conn, candidate_id))}
         except SkillLibraryError as exc:
+            raise error(exc) from exc
+
+    @router.get("/api/skill-evolution/preview")
+    async def preview(request: Request):
+        actor(request)
+        try:
+            async with tx.tenant_tx(current_tenant_id()) as conn:
+                await conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+                config = await load_skills_config(config_repo, conn)
+                now = await conn.fetchval("SELECT clock_timestamp()")
+                connection = selected_connection(request) if services.extras.get("cloud_skill_provider") else ""
+                counts = await range_inputs(conn, EvolutionRepository(tx), tx, {
+                    "config": config.config, "accepted_at": now.isoformat(),
+                    "connection_id": connection,
+                }, preview=True)
+                return {**counts, "active_job_id": await active_cycle(conn, tx.pool.schema)}
+        except TenantConfigMissing as exc:
             raise error(exc) from exc
 
     @router.post("/api/skill-evolution/trigger")

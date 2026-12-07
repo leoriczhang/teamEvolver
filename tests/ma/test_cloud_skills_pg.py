@@ -249,7 +249,8 @@ def test_independent_experience_cloud_readback_preserves_formal_candidate(pg_env
     asyncio.run(run())
 
 
-def test_staged_experience_force_publishes_formal_candidate_once(pg_env):
+@pytest.mark.parametrize("follow_latest", [False, True], ids=["pinned", "follow-latest"])
+def test_staged_experience_force_publishes_formal_candidate_once(pg_env, follow_latest):
     from team_skills.config import SkillsModuleConfig
     from team_skills.evolution.candidate_pipeline import run_validation, submit_validation
     from team_skills.evolution.experience_staging import stage_experience
@@ -259,6 +260,8 @@ def test_staged_experience_force_publishes_formal_candidate_once(pg_env):
         token = set_current_tenant(TenantContext(tenant))
         try:
             remote = NativeSkills()
+            if follow_latest:
+                del remote.agent["skills"][0]["version"]
             services, ma, _ = await setup(pg_env, remote)
             library, candidates = SkillLibraryRepository(pg_env.tx), CandidateRepository(pg_env.tx)
             path, markdown = "references/experience/Preview.md", "# Preview\n\nTry a preview cut."
@@ -300,6 +303,12 @@ def test_staged_experience_force_publishes_formal_candidate_once(pg_env):
             async with remote.client() as client:
                 result = await write_skill(cloud_task, services, client, connection, operation)
             assert result["version"] == 3 and result["readback_verified"] is True
+            assert remote.posts.count("skills/remote-note/versions") == 1
+            if follow_latest:
+                assert "version" not in remote.agent["skills"][0]
+                assert "agents/root" not in remote.posts
+            else:
+                assert remote.agent["skills"][0]["version"] == "3"
             files = read_skill_zip(remote.archives[3]).files
             assert files[path] == markdown.encode() and b"Formal change" in files["SKILL.md"]
             async with pg_env.tx.tenant_tx(tenant) as conn:

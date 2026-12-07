@@ -6,6 +6,8 @@ Code entry points: `team_skills/api/prompts.py:create_router` (API), `team_skill
 
 ## Pipeline
 
+Next to the evolution button, check how many archived Sessions are pending, the expected batch size, the configured limit, and the estimated remainder. Sessions are selected oldest ingestion first. Each click starts one cycle; the console recounts on completion. In manual mode click again for remaining Sessions. Automatic mode schedules another cycle when its conditions are met. Preview counts describe inputs, not guaranteed candidates.
+
 ```text
 ingest → analyze_session → group
                            ├─ evolve_skill / create_skill ─ (optional merge) ─┐
@@ -87,7 +89,7 @@ Process parameters are edited under "Process Parameters" on the same page:
 | `bundle_allow_delete` | true | Whether evolution may delete bundle files |
 | `bundle_prompt_max_bytes` | 786432 | Total budget of bundle content injected during evolution |
 | `bundle_edit_max_bytes` | 262144 | Per-file edit limit |
-| `auto_evaluate` | true | Whether a new Candidate is submitted for validation automatically |
+| `auto_evaluate` | false | Whether a new Candidate is submitted for validation automatically |
 | `publish_mode` | manual | Publish after accepted validation or wait for human review |
 
 ## Testing a Stage

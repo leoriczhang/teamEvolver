@@ -26,6 +26,16 @@ async def load_sessions(descriptors: list[dict], payloads) -> list[dict]:
             "business_time": descriptor.get("business_time"), "ingested_at": descriptor.get("ingested_at"),
         })
         _extract_session_metadata(session)
+        session.pop("_range_facts", None)
+        session["_range_connections"] = descriptor.get("range_connections", {})
+        if "ma_evidence_ranges" in descriptor:
+            # Only trusted, frozen descriptor metadata may narrow/authorize the group.
+            session["_confirmed_ranges"] = descriptor["ma_evidence_ranges"]
+            session["_range_facts"] = descriptor["range_facts"]
+            session["_skills_referenced"] = ({r["skill_name"] for r in descriptor["ma_evidence_ranges"]}
+                                            | set(descriptor.get("other_skills", ())))
+        else:
+            session.pop("_confirmed_ranges", None)
         session["_trajectory"] = build_session_trajectory(session)
         session["_avg_prm"] = session["_judge_scores"]["overall_score"]
         sessions.append(session)

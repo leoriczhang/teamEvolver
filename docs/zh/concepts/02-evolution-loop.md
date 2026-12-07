@@ -60,7 +60,7 @@ Test Dataset 与 Skill 规划并行、独立生成。可供回放的 Candidate �
 
 ### 5. 验证
 
-`skills` 配置的 `auto_evaluate`（默认 `true`）会在 Candidate 生成后自动提交 `evaluate`；管理员也可以调用：
+新租户默认手动评估（`skills.auto_evaluate=false`）。启用自动评估后，系统会在 Candidate 生成且回放用例准备就绪时提交 `evaluate`。手动评估调用：
 
 | 接口 | mode | 结果 |
 | --- | --- | --- |
@@ -112,7 +112,7 @@ Agent 在模型调用前请求 `GET /sync/skills?user_id=...`，携带 `If-None-
 | `min_group_users` | 2 | 分支最少用户数，0 表示不检查 |
 | `evolution_trigger_mode` | manual | `manual` 手动触发或 `automatic` 定时自动触发 |
 | `evolution_interval_seconds` | 600 | 自动触发检查间隔，60–604800 秒 |
-| `auto_evaluate` | true | 新 Candidate 是否自动评估 |
+| `auto_evaluate` | false | 新 Candidate 是否自动评估 |
 | `publish_mode` | manual | `manual` 验证通过后等待人工审核，`automatic` 验证通过后自动发布 |
 | `bundle_allow_delete` | true | 进化是否允许删除 bundle 文件 |
 | `bundle_edit_max_bytes` | 262144 | 单文件可编辑上限 |

@@ -105,6 +105,9 @@ it("loads the skill pipeline and prompts for editing", async () => {
     if (path === "/api/skill-evolution/trigger") {
       return { job_id: "evolve:test", status_url: "/api/jobs/evolve:test" };
     }
+    if (path === "/api/skill-evolution/preview") {
+      return { eligible: 150, batch: 100, remaining: 50, limit: 100, mode: "manual" };
+    }
     if (path === "/api/skill-evolution/prompts/summarize") {
       return {
         id: "summarize",
@@ -167,6 +170,8 @@ it("loads the skill pipeline and prompts for editing", async () => {
   );
   expect(screen.queryByRole("heading", { name: "Prompt 状态机" })).not.toBeInTheDocument();
   expect(screen.queryByText("链路加载中…")).not.toBeInTheDocument();
+  expect(screen.getByLabelText("本轮会话预览")).toHaveTextContent("当前待处理 150 条");
+  expect(screen.getByLabelText("本轮会话预览")).toHaveTextContent("本轮后剩余 50 条");
   fireEvent.click(screen.getByRole("button", { name: "立即进化" }));
   await waitFor(() => expect(api).toHaveBeenCalledWith(
     "/api/skill-evolution/trigger",

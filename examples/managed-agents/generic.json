@@ -21,7 +21,7 @@
     "min_group_sessions": 2,
     "min_group_users": 1,
     "evolution_trigger_mode": "automatic",
-    "auto_evaluate": true,
+    "auto_evaluate": false,
     "publish_mode": "manual"
   },
   "model": {

@@ -60,7 +60,7 @@ Test Dataset synthesis runs independently alongside Skill planning. A Candidate 
 
 ### 5. Validation
 
-With `auto_evaluate` (default `true`) in the `skills` configuration, `evaluate` is submitted automatically after a Candidate is generated; administrators can also call:
+New tenants use manual evaluation by default (`skills.auto_evaluate=false`). Enabling automatic evaluation submits `evaluate` once the Candidate and its Replay Cases are ready. To start evaluation manually, call:
 
 | Endpoint | mode | Result |
 | --- | --- | --- |
@@ -113,7 +113,7 @@ Automatic acceptance uses a PostgreSQL advisory lock and durable-task deduplicat
 | `min_group_users` | 2 | Minimum users per branch; 0 disables the check |
 | `evolution_trigger_mode` | manual | `manual` trigger or `automatic` periodic trigger |
 | `evolution_interval_seconds` | 600 | Automatic trigger interval, 60–604800 seconds |
-| `auto_evaluate` | true | Whether new Candidates are evaluated automatically |
+| `auto_evaluate` | false | Whether new Candidates are evaluated automatically |
 | `publish_mode` | manual | `manual` waits for human review after validation; `automatic` publishes accepted validation automatically |
 | `bundle_allow_delete` | true | Whether evolution may delete bundle files |
 | `bundle_edit_max_bytes` | 262144 | Per-file edit limit |

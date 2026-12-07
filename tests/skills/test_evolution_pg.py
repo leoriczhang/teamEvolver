@@ -35,6 +35,14 @@ def command(env, command_id):
     return _run(env, "default", lambda conn: EvolutionRepository(env.tx).command(conn, command_id))
 
 
+def enable_auto_evaluate(client):
+    url = "/api/skill-evolution/settings"
+    settings = client.get(url, headers=H).json()
+    saved = client.put(url, headers=H, json={"revision": settings["revision"],
+                                          "validation": {"auto_evaluate": True}})
+    assert saved.status_code == 200, saved.text
+
+
 async def accept_replay(job, config):
     return {"verdict": "accept", "accepted": True, "runtime_gate": {"status": "passed"}}
 
@@ -450,6 +458,7 @@ def test_evolution_worker_creates_candidate_and_consumes_once(pg_env, tmp_path, 
 
     with _pod(pg_env, tmp_path, monkeypatch, pod="a") as client:
         _login(client, bootstrap=True)
+        enable_auto_evaluate(client)
         first = client.post("/api/skill-evolution/trigger", headers=H, json={})
         assert first.status_code == 202, first.text
         services = worker(pg_env, skill_planner=planner, session_payloads=payloads,
@@ -502,6 +511,7 @@ def test_missing_execution_snapshot_does_not_prevent_queued_review(pg_env, tmp_p
 
     with _pod(pg_env, tmp_path, monkeypatch, pod="a") as client:
         _login(client, bootstrap=True)
+        enable_auto_evaluate(client)
         response = client.post("/api/skill-evolution/trigger", headers=H, json={})
         services = worker(pg_env, skill_planner=planner, session_payloads=payloads,
                           ma_freeze_replay=missing_snapshot)

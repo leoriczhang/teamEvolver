@@ -181,11 +181,12 @@ async def write_skill(task, services, client, connection, operation):
     if not targets <= set(graph["agents"]):
         raise ValueError("Selected MA members are absent from the current Agent graph")
     # Merge against actual live references, preserving unrelated external edits.
-    cleanup = request["metadata"].get("generated_boilerplate_cleanup")
+    # MA follows the cloud head when a member's Skill reference omits version.
+    # Publishing new bytes should not turn that reference into a pinned one.
     floating_targets = {
         member for member in targets
-        if cleanup and any(r.get("skill_id") == ident and r.get("version") is None
-                           for r in graph["agents"][member].get("skills") or [])
+        if action != "delete" and any(r.get("skill_id") == ident and r.get("version") is None
+                                      for r in graph["agents"][member].get("skills") or [])
     }
     versions, affected = {}, targets - floating_targets
     for member in graph_postorder(graph):

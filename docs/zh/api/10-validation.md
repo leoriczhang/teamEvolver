@@ -171,7 +171,7 @@ Prompt 覆盖与阶段模型设置保存在租户 `skills` 模块配置的 `prom
 | `bundle_allow_delete` | true | 允许进化删除 bundle 文件 |
 | `bundle_edit_max_bytes` | 262144 | 单个可编辑文件上限 |
 | `bundle_prompt_max_bytes` | 786432 | 放入 Prompt 的 bundle 上限 |
-| `auto_evaluate` | true | Candidate 生成后自动提交评估 |
+| `auto_evaluate` | false | Candidate 生成后自动提交评估 |
 | `assessment_timeout_seconds` | 600 | `validation` 下的模型审阅总时限，整数 30–1800 秒 |
 | `publish_mode` | manual | 验证通过后自动发布或等待人工审核 |
 

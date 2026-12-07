@@ -8,7 +8,7 @@ const fields: [keyof TenantRuntimeConfig, string, string, number][] = [
   ["evolution_concurrency", "Skill Evolution", "技能进化和迁移任务", 32],
   ["replay_concurrency", "验证与回放", "候选验证、Dataset 和 Replay", 32],
   ["background_concurrency", "其他后台任务", "Memory、资料编译和索引维护", 32],
-  ["llm_max_concurrency", "模型并发", "本租户同时进行的模型请求", 8],
+  ["llm_max_concurrency", "模型并发", "本租户同时进行的模型请求", 16],
   ["llm_queue_capacity", "模型队列容量", "含正在执行的请求，队列满时返回重试", 10000],
 ];
 

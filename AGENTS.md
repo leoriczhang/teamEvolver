@@ -4,9 +4,17 @@
 
 ## 项目速览
 
+MA 操作指引按实际读者分开成文。客户操作、流程理解和示例对话使用文件名 `for-humans-…`（双语入门页保留数字前缀）；部署步骤、API 参数和验收命令放在 `docs/agents/ma/for-agents-…`。更新指引时同步维护[文档索引](./docs/README.md)中的两组入口。
+
+首次引导 MA 用户时，主动说明进化证据建议取同一 Skill 最近 5 个实际版本（含最新版），且 Session 业务时间从七天前零点起（说明时区）。请用户确认这两个条件是否合适，允许调整；不把默认建议视为执行授权。已接入且已有归档时，按 MA 部署手册先预览实际版本、明确起点及匹配数量。确认的是证据范围，不代表授权重跑进化或发布。
+
 teamEvolver 是 Agent 团队能力进化控制面：一个模块化单体，同一镜像以 `api`（默认端口 52010）与 `worker`（健康端口 52011）两种角色运行，React 控制台由 `api` 提供，Python 3.11。PostgreSQL 管理 TE 的业务状态，MA Skills 的当前内容与版本以 MA 云端为准；OpenViking 保存知识制品与 Compile Task。核心链路：Session 接入 → 强制分析 → Skill Evolution → Candidate Validation → Candidate Review 与 Publish；MA 发布走原生云端接口，其他 Agent 使用团队库 pull。
 
 ## 常用命令
+
+首次配置时分别问用户「分析模型用火山方舟还是 BytePlus？」「MA 用火山方舟还是 BytePlus？」。不要从一项推断另一项，也不要从 Key 猜平台。按各自回答填写模型 `base_url` 与连接 `ma_base_url`：火山北京 `https://ark.cn-beijing.volces.com/api/v3`；BytePlus 新加坡 `https://ark.ap-southeast.bytepluses.com/api/v3`。用户指定其他区域地址时以确认值为准。已有配置先展示已保存地址，不自动改写。
+
+用户要求「本地部署并启动 UI，只用 MA，先不管 OV」时，执行 [MA 本地部署手册](./docs/agents/ma/for-agents-ma-local-setup.md)。只启动 UI 不需要模型 Key。用户要求接入 MA 时，先创建或选择目标租户，配置该租户的分析模型并等实际调用测试成功，再创建 MA 连接。测试未通过或仍在排队时，停在模型配置步骤；否则自动采集可能让历史 Session 在模型可用前就开始分析。
 
 ```bash
 # 环境（按 requirements.lock 带 hash 安装，再 --no-deps -e .）

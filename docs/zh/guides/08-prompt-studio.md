@@ -6,6 +6,8 @@ Prompt Studio 是控制台「进化链路 → Skills 自进化」页面，用于
 
 ## 流水线
 
+「立即进化」旁显示待处理 Session 总数、本轮预计处理数、每轮上限和预计剩余数。按入库时间从早到晚选取，点击一次只发起一轮。完成后页面重新统计；手动模式还有剩余就再点一次，自动模式等条件满足后调度。预览统计的是输入会话，不保证生成候选。
+
 ```text
 ingest → analyze_session → group
                            ├─ evolve_skill / create_skill ─ (按需 merge) ─┐
@@ -87,7 +89,7 @@ analyze_session → analyze_trace_badcase
 | `bundle_allow_delete` | true | 是否允许进化删除 Bundle 文件 |
 | `bundle_prompt_max_bytes` | 786432 | 进化时注入 Bundle 内容的总预算 |
 | `bundle_edit_max_bytes` | 262144 | 单个文件编辑上限 |
-| `auto_evaluate` | true | Candidate 生成后是否自动提交验证 |
+| `auto_evaluate` | false | Candidate 生成后是否自动提交验证 |
 | `publish_mode` | manual | 验证通过后自动发布或等待人工审核 |
 
 ## 测试阶段

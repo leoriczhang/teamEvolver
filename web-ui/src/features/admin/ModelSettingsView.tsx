@@ -4,6 +4,7 @@ import { Dot,Panel,Pill,StatCard } from "@/components/common";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { ArkPlatformSelect, arkBaseUrls, platformForUrl, type Platform } from "@/components/ArkPlatformSelect";
 import { type UserProfile } from "@/features/admin/api/client";
 import { type EvolveModelSettings,type EvolveModelTestResp,type EvolveProcessSettings,type PromptSummary } from "@/features/skills/api/client";
 import { toastErr,toastOk } from "@/lib/toast";
@@ -63,6 +64,10 @@ export default function ModelSettingsView({
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<EvolveModelTestResp | null>(null);
   const [clearKey, setClearKey] = useState(false);
+  const [platform, setPlatform] = useState<Platform>("");
+  const [savedUrl, setSavedUrl] = useState("");
+  const needsNewKey = settings.api_key_present && settings.base_url !== savedUrl && !settings.api_key?.trim();
+  const canSubmit = !!platform && !!settings.base_url.trim() && !needsNewKey && !loading;
   const loaded = useRef(false);
   const isAdmin = user?.role === "admin";
   const isTenantScope = settings.scope === "tenant";
@@ -77,6 +82,8 @@ export default function ModelSettingsView({
         api<{ prompts: PromptSummary[] }>("/api/skill-evolution/prompts"),
       ]);
       setSettings({ ...data, api_key: "" });
+      setSavedUrl(data.base_url);
+      setPlatform(data.api_key_present ? platformForUrl(data.base_url) : "");
       setProcessSettings(process);
       setStages(promptList.prompts || []);
       const drafts: Record<string, StageDraft> = {};
@@ -115,6 +122,7 @@ export default function ModelSettingsView({
       body: JSON.stringify(payload),
     });
     setSettings({ ...saved, api_key: "" });
+    setSavedUrl(saved.base_url);
     setClearKey(false);
   }
 
@@ -219,10 +227,10 @@ export default function ModelSettingsView({
         </div>
         <div className="flex items-center gap-2">
           <Button variant="outline" size="sm" onClick={refresh} disabled={loading}>刷新</Button>
-          <Button variant="outline" size="sm" onClick={testModel} disabled={!isAdmin || testing}>
+          <Button variant="outline" size="sm" onClick={testModel} disabled={!isAdmin || testing || !canSubmit}>
             {testing ? "测试中…" : "测试默认模型"}
           </Button>
-          <Button size="sm" onClick={save} disabled={!isAdmin || saving}>
+          <Button size="sm" onClick={save} disabled={!isAdmin || saving || !canSubmit}>
             {saving ? "保存中…" : "保存全部"}
           </Button>
         </div>
@@ -255,6 +263,13 @@ export default function ModelSettingsView({
             </div>
           )}
 
+          <ArkPlatformSelect label="分析模型平台" value={platform} custom disabled={!isAdmin || loading} onChange={p => {
+            setPlatform(p);
+            setTestResult(null);
+            setClearKey(false);
+            setSettings(v => ({ ...v, base_url: p === "custom" ? (platformForUrl(savedUrl) === "custom" ? savedUrl : "") :
+              p ? arkBaseUrls[p] : "", api_key: "" }));
+          }} />
           <Field label="模型选择 *">
             <Input
               disabled={!isAdmin}
@@ -272,14 +287,14 @@ export default function ModelSettingsView({
 
           <Field label="Base URL *">
             <Input
-              disabled={!isAdmin}
+              disabled={!isAdmin || !platform}
               value={settings.base_url || ""}
               placeholder="https://example.com/v1"
-              onChange={(e) => setSettings({ ...settings, base_url: e.target.value })}
+              onChange={(e) => { setTestResult(null); setSettings({ ...settings, base_url: e.target.value, api_key: "" }); }}
             />
           </Field>
           <div className="text-xs text-muted-foreground -mt-2">
-            填写 OpenAI-compatible API 的 Base URL。
+            {needsNewKey ? "地址已更改，请填写该地址的模型 Key 后再测试或保存。" : "填写所选平台的模型 API 地址，可按实际区域调整。"}
           </div>
 
           <Field label={`API Key${settings.api_key_present ? "（已配置，留空保留）" : ""}`}>

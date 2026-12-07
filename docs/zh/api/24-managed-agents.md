@@ -1,8 +1,12 @@
 # Managed Agents API
 
+首次进化可先预览最近五个实际版本、七天前零点以来的证据。管理员确认后用 `PUT /api/skill-evolution/settings` 保存 `evolve.ma_evidence_ranges`；用同一路径 GET 回读。写入需带当前 `revision`，数组整体替换。每项包含 `connection_id`、原生 `skill_id`、`skill_name` 和至少一个下限：`min_version`（正整数）、`since`（带时区的 ISO 时间）。下限固定且含边界，两者同时设置时取交集。已归档的有价值 Session 须有该 Skill 的实际使用证据；仅挂载不算。普通和定时进化按受理时保存的范围执行；不会重跑采集、分析或替用户发布。
+
 代码入口：`team_ma/api/__init__.py:create_router`。控制台要求登录或服务 Root Key，并选择 `X-Tenant-Id`。租户管理员可写，普通成员可读取脱敏状态。数据面发布快照只接受当前租户 Key + `user_id`，不使用连接 ID 鉴权。
 
 ## 控制台接口
+
+首次接入先取得 teamEvolver 租户 Key：平台管理员创建租户（`POST /api/tenants`），响应中的 `tenant.tenant_id` 用作后续请求头 `X-Tenant-Id`，`agent_token` 用作创建 MA 连接请求体的 `tenant_token`。已有租户由有权限的管理员调用 `GET /api/tenants/{tenant_id}/token`，`available: true` 时复用返回的 `agent_token`。`ma_api_key` 则来自方舟，用于访问 MA。
 
 | 方法 | 路径 | 请求与返回 |
 | --- | --- | --- |
@@ -34,11 +38,11 @@ MA Skill 沿用 [Skill 管理 API](./09-skills-admin.md) 的查看、历史版�
 
 | 字段 | 说明 |
 | --- | --- |
-| `provider` | `volcengine-managed-agents` |
+| `provider` | 火山方舟 `volcengine-managed-agents`（兼容旧调用的默认值）或 BytePlus `byteplus-managed-agents` |
 | `display_name`、`entry_agent_id` | 必填，1–200 字符 |
 | `environment_id` | 可省略或留空，最多 200 字符；Worker 从入口 Agent 的最新业务 Session 自动识别并持续更新；显式值用于尚无 Session 时的初始环境 |
 | `default_user_id` | 可选，最多 200 字符；明确默认归属。留空时，缺少标签或渠道身份的会话显示“未知提交人” |
-| `ma_base_url` | 默认 `https://ark.cn-beijing.volces.com/api/v3`，生产 HTTPS |
+| `ma_base_url` | 按平台默认：火山北京 `https://ark.cn-beijing.volces.com/api/v3`；BytePlus 新加坡 `https://ark.ap-southeast.bytepluses.com/api/v3`。显式 HTTPS 地址优先。 |
 | `ma_api_key`、`tenant_token` | 一次明文输入，加密保存，回显只返回配置是否存在 |
 | `ma_secret_ref`、`tenant_token_ref` | 可提供本租户已有 Secret Ref；更新省略凭证时保留 |
 | `team_evolver_url` | 兼容字段，MA Skills 管理不再使用 TE pull 地址 |

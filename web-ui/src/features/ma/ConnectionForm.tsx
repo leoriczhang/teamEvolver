@@ -7,14 +7,16 @@ import { getTenantToken } from "@/features/tenants/api/client";
 import { useEffect, useState } from "react";
 import { saveConnection, type MAConnection, type MAJob } from "./api/client";
 import ReplayResources from "./ReplayResources";
+import { ArkPlatformSelect, arkBaseUrls, type Platform } from "@/components/ArkPlatformSelect";
 
 export default function ConnectionForm({ connection, onClose, onSaved }: {
   connection?: MAConnection; onClose: () => void; onSaved: (job?: MAJob) => void;
 }) {
+  const [platform, setPlatform] = useState<Platform>("");
   const [draft, setDraft] = useState({
     display_name: connection?.config.display_name || "", entry_agent_id: connection?.config.entry_agent_id || "",
     environment_id: connection?.config.environment_id || "", default_user_id: connection?.config.default_user_id || "",
-    ma_base_url: connection?.config.ma_base_url || "https://ark.cn-beijing.volces.com/api/v3",
+    ma_base_url: connection?.config.ma_base_url ?? "",
     team_evolver_url: connection?.config.team_evolver_url || "http://127.0.0.1:52010",
     ma_api_key: "", tenant_token: "", vault_ids: (connection?.config.vault_ids || []).join(","),
     replay_enabled: connection?.config.replay_enabled ?? true,
@@ -52,11 +54,13 @@ export default function ConnectionForm({ connection, onClose, onSaved }: {
     event.preventDefault();
     setError(""); setBusy(true);
     try {
+      if (!connection && !platform) throw new Error("请选择 MA 平台");
       if (!connection && (!draft.ma_api_key.trim() || !draft.tenant_token.trim())) {
         throw new Error("请填写 MA Key 和当前租户 Key");
       }
       const result = await saveConnection({
         ...draft, expected_revision: connection?.revision || 0,
+        ...(!connection && { provider: `${platform}-managed-agents` }),
         vault_ids: list(draft.vault_ids), replay_vault_ids: list(draft.replay_vault_ids),
         runtime_binding: JSON.parse(draft.runtime_binding), replay_isolation: JSON.parse(draft.replay_isolation),
       }, connection?.connection_id);
@@ -78,6 +82,12 @@ export default function ConnectionForm({ connection, onClose, onSaved }: {
       <DialogHeader><DialogTitle>{connection ? "编辑 MA 连接" : "接入 Managed Agent"}</DialogTitle></DialogHeader>
       <form onSubmit={submit} className="space-y-5">
         <div className="grid gap-3 sm:grid-cols-2">
+          {!connection && <ArkPlatformSelect label="MA 平台" value={platform} onChange={p => {
+            if (p !== "volcengine" && p !== "byteplus") return;
+            setPlatform(p);
+            setDraft(v => ({ ...v, ma_base_url: arkBaseUrls[p], ma_api_key: "" }));
+          }} />}
+          {field("ma_base_url", "MA API 地址")}
           {field("display_name", "连接名称")}{field("default_user_id", "默认归属用户 ID（可选）", "text", false)}
           {field("entry_agent_id", "入口 Agent ID")}{field("environment_id", "业务 Environment ID", "text", false)}
           {field("ma_api_key", connection ? "MA Key（留空保留）" : "MA Key", "password", !connection)}
@@ -100,7 +110,7 @@ export default function ConnectionForm({ connection, onClose, onSaved }: {
         <details className="rounded-lg border p-3">
           <summary className="cursor-pointer text-sm font-semibold">连接、归属与运行时配置</summary>
           <div className="mt-3 grid gap-3 sm:grid-cols-2">
-            {field("ma_base_url", "MA API 地址")}{field("team_evolver_url", "本系统 pull 地址")}
+            {field("team_evolver_url", "本系统 pull 地址")}
             {field("vault_ids", "业务 Vault ID（逗号分隔）", "text", false)}
             {field("user_tag_prefix", "用户标签前缀")}
             {(["poll_interval_seconds", "sync_interval_seconds"] as const).map((key, index) =>

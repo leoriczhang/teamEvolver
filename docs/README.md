@@ -9,6 +9,16 @@
 5. [API 概览](./zh/api/01-overview.md) · [API Overview](./en/api/01-overview.md)
 6. [MA 接入](./zh/agent-integrations/07-managed-agents.md) · [MA Integration](./en/agent-integrations/07-managed-agents.md)
 
+## MA：给人看（`for-humans`）
+
+- **自己操作控制台：**[第一次用 MA：从一次返工到一次 Skill 改进](./zh/getting-started/04-for-humans-ma-first-evolution.md)。
+- **让 Coding Agent 代办：**[从安装到发布：每一步该对 Agent 说什么](./for-humans/for-humans-ma-guided-dialogue.md)。含首次进化前的设置对话、独立会话门槛、多会话实例和进度入口。
+
+## MA：给 Coding Agent 执行（`for-agents`）
+
+- **安装和接入：**[本地部署、模型测试与 MA 接入手册](./agents/ma/for-agents-ma-local-setup.md)，含进化前读取租户策略、确认门槛、预览和受理的操作顺序。
+- **接入后的 API 操作：**[自进化核心 API 与策略清单](./agents/ma/for-agents-ma-evolution-api.md)，逐步核对输入、输出和验收条件。
+
 ## 当前文档
 
 | 目录 | 内容 |

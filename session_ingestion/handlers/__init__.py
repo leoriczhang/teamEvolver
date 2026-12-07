@@ -400,6 +400,11 @@ async def handle_archive(task: ClaimedTask, services) -> HandlerResult:
         deps.payloads.put_session, payload.ingestion_id, archived_session, stage="archive",
     )
     final_status = "skipped" if decision == "skipped" else "archived"
+    names = None
+    name_reader = services.extras.get("ma_session_skill_names")
+    if managed_connection and name_reader:
+        from ..skill_versions import snapshot_skill_ids
+        names = await name_reader(task.tenant_id, managed_connection, snapshot_skill_ids(archived_session))
     async with services.tx.tenant_tx(task.tenant_id) as conn:
         if runtime.get("type") == "managed-agents":
             await repo.correct_ingestion_user(conn, ingestion_id=payload.ingestion_id, user_id=payload.user_id)
@@ -419,7 +424,7 @@ async def handle_archive(task: ClaimedTask, services) -> HandlerResult:
                 judge=archived.get("judge") or {},
                 filter_audit=archived.get("filter_audit") or {},
                 consumption=archived.get("consumption") or {},
-                meta=session_list_meta(archived_session, archived.get("meta")),
+                meta=session_list_meta(archived_session, archived.get("meta"), skill_names=names),
                 business_time=archived.get("business_time"),
             )
             if formal_session_id == managed_formal_id:

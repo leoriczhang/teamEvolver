@@ -6,7 +6,6 @@ import copy
 import hashlib
 from datetime import datetime, timezone
 
-from session_ingestion.queries import SessionQueries
 from team_replay.fingerprints import execution_provenance
 from team_skills.candidates.repository import CandidateRepository, CandidateStateError
 from team_skills.candidates.static_checks import validate_candidate_bundle
@@ -360,33 +359,9 @@ async def _inputs(task, services, payload, repo):
         saved = await repo.branch(conn, task.task_id, "__inputs__")
     if saved is not None:
         return saved["sessions"]
-    selected, cursor = [], None
-    limit = min(200, max(1, int(payload["config"]["evolution_max_sessions"])))
-    ids = payload.get("session_ids") or None
-    reprocess = payload.get("reprocess") is True and bool(ids)
-    while len(selected) < limit:
-        async with services.tx.tenant_tx(task.tenant_id) as conn:
-            page = await SessionQueries(services.tx).evolution_page(
-                conn, session_ids=ids, after=cursor, limit=200, include_skipped=True,
-            )
-            consumed = await repo.consumed(conn, page)
-        if not page:
-            break
-        for row in page:
-            if not reprocess and (row["session_id"], row["content_hash"]) in consumed:
-                continue
-            # A trigger only includes Sessions that existed at acceptance.
-            if row["ingested_at"].isoformat() > payload["accepted_at"]:
-                continue
-            selected.append({
-                k: v.isoformat() if hasattr(v, "isoformat") else v for k, v in row.items()
-            })
-            if len(selected) == limit:
-                break
-        cursor = page[-1]["ingested_at"], page[-1]["session_id"]
-        if ids or len(page) < 200:
-            break
+    from team_skills.evolution.evidence_range import range_inputs
     async with services.tx.tenant_tx(task.tenant_id) as conn:
+        selected = await range_inputs(conn, repo, services.tx, payload)
         await services.tasks.require_current(conn, task)
         await repo.save_branch(
             conn, tenant_id=task.tenant_id, command_id=task.task_id, key="__inputs__",
@@ -573,7 +548,36 @@ async def _cycle(task, services, p, config, planner, case_synthesizer, payloads,
             prior_experience = (await published_experience_batch(conn, cands, head)
                                 if any(map(experience_path, published)) else {})
         boundary = head.get("evolution_reset_at") if head else None
-        group = [s for s in group if s["session_id"] in manual_ids or after_reset(s, boundary)]
+
+        def confirmed(s, target):
+            return any((r["connection_id"], r["skill_id"]) == _native_identity(target)
+                       and r["skill_name"] == (target or {}).get("name") for r in s.get("_confirmed_ranges", ()))
+
+        scoped = any((r["connection_id"], r["skill_id"]) == _native_identity(head)
+                     for r in config.get("ma_evidence_ranges") or [])
+        rules = config.get("ma_evidence_ranges") or []
+        connection_scope = p.get("connection_id")
+        scoped_identities = {(r["connection_id"], r["skill_name"]) for r in rules}
+
+        def allowed_history(item):
+            facts = item.get("_range_facts") or {}
+            provenance = item.get("execution_provenance") or {}
+            connection = (facts.get("ma_connection_id") or provenance.get("connection_id")
+                          or (item.get("runtime_context") or {}).get("connection_id"))
+            if connection_scope and connection != connection_scope:
+                return False
+            if not scoped:
+                return (connection, name) not in scoped_identities
+            from team_skills.evolution.evidence_range import matches
+            # Historical evidence lacking positive native identity/version proof stays excluded.
+            row = {"decision": facts.get("decision"), "business_time": item.get("business_time"), "meta": facts}
+            item["_confirmed_ranges"] = [r for r in rules if matches(row, r)]
+            return confirmed(item, head)
+
+        historical = [item for item in historical if allowed_history(item)]
+        group = [s for s in group if (confirmed(s, head) if scoped or
+                 any(r["skill_name"] == name for r in s.get("_confirmed_ranges", ())) else
+                 s["session_id"] in manual_ids or after_reset(s, boundary))]
         exclusion_reasons = []
         current_execution = None
         fingerprints = getattr(services, "extras", {}).get("ma_automatic_fingerprints")
@@ -584,7 +588,7 @@ async def _cycle(task, services, p, config, planner, case_synthesizer, payloads,
             async with services.tx.tenant_tx(task.tenant_id) as conn:
                 for source, output in ((group, eligible_group), (historical, eligible_history)):
                     for item in source:
-                        if source is group and item["session_id"] in manual_ids:
+                        if source is group and item["session_id"] in manual_ids and not item.get("_confirmed_ranges"):
                             output.append(item)
                             continue
                         reason = ineligibility_reason(item, current_execution)
@@ -598,7 +602,8 @@ async def _cycle(task, services, p, config, planner, case_synthesizer, payloads,
         if not group:
             return {"skill_name": name, "session_ids": [], "action": "skip",
                     "rationale": "; ".join(sorted(set(exclusion_reasons)))
-                    or "Previous Skill Evidence archived after manual update"}
+                    or ("Confirmed MA evidence does not match the current Skill identity" if scoped else
+                        "Previous Skill Evidence archived after manual update")}
         if saved is not None:
             if boundary and saved.get("evolution_reset_at") != boundary.isoformat():
                 return {"skill_name": name, "session_ids": [], "action": "skip",
@@ -655,8 +660,16 @@ async def _cycle(task, services, p, config, planner, case_synthesizer, payloads,
         recurrence_pool = planning if target_skill else await add_historical_sources(
             task, services, repo, name, planning, batch, current_execution,
         )
+        if rules or connection_scope:
+            recurrence_pool = [s for s in recurrence_pool
+                               if s.get("_evidence_window") != "historical" or allowed_history(s)]
         if leads := recurring_experiences(batch, working_bundle, recurrence_pool):
             planning = await read_originals(task, services, recurrence_pool, leads, payloads)
+            if scoped:
+                verified = {(s["session_id"], s["content_hash"]): s for s in recurrence_pool}
+                for s in planning:
+                    original = verified[s["session_id"], s["content_hash"]]
+                    s["_confirmed_ranges"] = original["_confirmed_ranges"]
             context[CONTEXT_KEY] = leads
             if queries := recurring_query_context(leads, planning):
                 context["recurring_query_context"] = queries
@@ -737,11 +750,16 @@ async def _cycle(task, services, p, config, planner, case_synthesizer, payloads,
                 expected_version = head["version"] if head else 0
             expected_reset = material.get("_target_reset_at", boundary) if material else boundary
             expected_native = (material or {}).get("_target_native_identity", _native_identity(head))
+            target_is_scoped = any((rule["connection_id"], rule["skill_id"]) == _native_identity(latest_head)
+                                   for rule in config.get("ma_evidence_ranges") or [])
             if ((latest_head["version"] if latest_head else 0) != expected_version
                     or _native_identity(latest_head) != expected_native
                     or (latest_head.get("evolution_reset_at") if latest_head else None) != expected_reset
-                    or (material and any(s["session_id"] not in manual_ids
-                                         and not after_reset(s, expected_reset) for s in planning))):
+                    or (material and target_is_scoped and not all(confirmed(s, latest_head) for s in planning))
+                    or (material and any(
+                        (not confirmed(s, latest_head) if scoped else
+                         s["session_id"] not in manual_ids and not after_reset(s, expected_reset))
+                        for s in planning))):
                 record.update(action="skip", rationale="Skill changed while planning; previous proposal archived")
                 material = None
             await repo.record_evidence(
@@ -850,6 +868,16 @@ async def _cycle(task, services, p, config, planner, case_synthesizer, payloads,
     async def bounded_group(name, group):
         async with slots:
             try:
+                ids = {r["connection_id"] for s in group for r in s.get("_confirmed_ranges", ())
+                       if r["skill_name"] == name}
+                ids.update(conn for s in group if (conn := s.get("_range_connections", {}).get(name)))
+                if ids:
+                    from team_skills.library.store import skill_scope, snapshot
+                    cloud = snapshot(services.tx)
+                    if cloud and name in cloud.ambiguous:
+                        async with skill_scope(services, task.tenant_id, connection_id=next(iter(ids)),
+                                               isolate_connection=True):
+                            return await prepare_group(name, group)
                 return await prepare_group(name, group)
             except (MethodologyOutputError, EvidenceStageTimeout) as exc:
                 # Successful groups and any earlier experience checkpoint remain
@@ -884,6 +912,10 @@ async def _cycle(task, services, p, config, planner, case_synthesizer, payloads,
         await services.tasks.require_current(conn, task)
         failed = [r for r in records if r["action"] in {"evidence_extraction_failed", "planning_deferred"}]
         failed_sessions = {sid for r in failed for sid in r["session_ids"]}
+        if p.get("config", {}).get("ma_evidence_ranges"):
+            await repo.record_range_receipts(conn, task.tenant_id, task.task_id, [
+                s for s in descriptors if s["session_id"] not in failed_sessions
+            ])
         if not target_skill:
             await repo.consume(
                 conn, tenant_id=task.tenant_id, command_id=task.task_id,
@@ -913,6 +945,8 @@ async def _cycle(task, services, p, config, planner, case_synthesizer, payloads,
                 },
             )
         await repo.finish(conn, task.task_id, {
+            **({"confirmed_ranges_applied": True, "ma_evidence_ranges": config.get("ma_evidence_ranges")}
+               if config.get("ma_evidence_ranges") else {}),
             "status": "partial" if failed else "completed", "sessions": len(sessions), "evolutions": records,
             "candidates_queued": sum(r["action"] == "candidate_created" for r in records),
             **({"retry_job_id": retry_job_id} if retry_job_id else {}),

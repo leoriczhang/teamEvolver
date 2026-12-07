@@ -11,13 +11,17 @@ from teamEvolver.managed_agents import MAError
 from teamEvolver.tenants.registry import current_tenant_id
 
 
+def selected_connection(request):
+    return request.query_params.get("connection_id", "") or request.headers.get("x-ma-connection-id", "")
+
+
 def install(router, services):
     def wrap(endpoint):
         async def call(request):
             params = request.path_params
             path = request.url.path
             # Candidate lists use persisted review records and local baseline bundles.
-            if request.method == "GET" and path == "/api/skill-candidates":
+            if request.method == "GET" and path in {"/api/skill-candidates", "/api/skill-evolution/preview"}:
                 return await endpoint(request)
             if path == "/api/skill-evolution/experience" or path.startswith("/api/skill-evolution/jobs/"):
                 return await endpoint(request)
@@ -45,8 +49,7 @@ def install(router, services):
                             fixed = await DatasetRepository(services.tx).freeze(conn, dataset_id)
                         versions = {ref["skill_id"]: [ref["revision"]] if ref.get("revision") else []
                                     for ref in fixed["document"]["skills"]}
-                selected = (request.query_params.get("connection_id", "")
-                            or request.headers.get("x-ma-connection-id", ""))
+                selected = selected_connection(request)
                 tenant = current_tenant_id()
                 if (request.method == "POST" and params.get("candidate_id")
                         and path.startswith("/api/skill-candidates/")

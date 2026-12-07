@@ -12,6 +12,14 @@ from .repository import EvolutionRepository, lock_key
 _ACTIVE = ("queued", "running", "retry_wait", "waiting_external", "reconciling")
 
 
+async def active_cycle(conn, schema):
+    return await conn.fetchval(
+        f"SELECT t.task_id FROM {schema}.worker_tasks t JOIN {schema}.skill_commands c "
+        "ON c.tenant_id=t.tenant_id AND c.command_id=t.task_id "
+        "WHERE t.kind='skill.evolve' AND t.status=ANY($1::text[]) "
+        "AND c.payload->>'operation' IS NULL ORDER BY t.created_at,t.task_id LIMIT 1", list(_ACTIVE))
+
+
 async def experience_tick(services, *, tenant_id: str) -> dict:
     """Dispatch eligible archives independently of evolution's queue and evidence thresholds."""
     async with services.tx.tenant_tx(tenant_id) as conn:
@@ -59,14 +67,7 @@ async def evolution_tick(services, *, tenant_id: str) -> dict:
             "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
             f"{tenant_id}:skill-evolution-schedule",
         )
-        active = await conn.fetchval(
-            f"SELECT 1 FROM {services.tx.pool.schema}.worker_tasks t "
-            f"JOIN {services.tx.pool.schema}.skill_commands c "
-            "ON c.tenant_id=t.tenant_id AND c.command_id=t.task_id "
-            "WHERE t.kind='skill.evolve' AND t.status=ANY($1::text[]) "
-            "AND c.payload->>'operation' IS NULL LIMIT 1",
-            list(_ACTIVE),
-        )
+        active = await active_cycle(conn, services.tx.pool.schema)
         if active:
             return {"state": "active"}
         now = await conn.fetchval("SELECT clock_timestamp()")
@@ -76,7 +77,47 @@ async def evolution_tick(services, *, tenant_id: str) -> dict:
         )
         if latest is not None and (now - latest).total_seconds() < interval:
             return {"state": "waiting"}
-        counts = await conn.fetchrow(
+        connection_id = ""
+        if ranges := config.get("ma_evidence_ranges"):
+            from .evidence_range import range_inputs
+            repo = EvolutionRepository(services.tx)
+            selection = {"config": config.config, "accepted_at": now.isoformat()}
+            if not await range_inputs(conn, repo, services.tx, selection, scheduling=True):
+                # A single older Session must not keep a different connection's
+                # ready batch for a same-name Skill from ever being selected.
+                for connection_id in dict.fromkeys(rule["connection_id"] for rule in ranges):
+                    if await range_inputs(conn, repo, services.tx, {**selection, "connection_id": connection_id},
+                                          scheduling=True):
+                        break
+                else:
+                    return {"state": "insufficient_sessions"}
+        else:
+            counts = await _legacy_counts(conn, services.tx.pool.schema)
+            min_sessions = max(0, int(config.get("min_group_sessions") or 0))
+            min_users = max(0, int(config.get("min_group_users") or 0))
+            if (
+                not int(counts["sessions"] or 0)
+                or (min_sessions and int(counts["sessions"] or 0) < min_sessions)
+                or (int(counts["users"] or 0) < min_users
+                    and int(counts["anonymous_ma_sessions"] or 0) < max(2, min_sessions))
+            ):
+                return {"state": "insufficient_sessions"}
+        command_id = "evolve:auto:" + uuid4().hex
+        request = {"session_ids": []}
+        command, _ = await enqueue_command(
+            conn, services, tenant_id=tenant_id, command_id=command_id,
+            kind="skill.evolve", request=request,
+            payload={
+                "session_ids": [], "actor": "scheduler", "config": config.config,
+                "config_revision": config.revision, "accepted_at": now.isoformat(),
+                **({"connection_id": connection_id} if connection_id else {}),
+            },
+        )
+        return {"state": "enqueued", "job_id": command["command_id"]}
+
+
+async def _legacy_counts(conn, schema):
+    return await conn.fetchrow(
             "SELECT count(DISTINCT CASE WHEN s.meta->>'ma_parent_session_id' IS NOT NULL "
             "THEN 'ma:'||(s.meta->>'ma_connection_id')||':'||(s.meta->>'ma_parent_session_id') "
             "ELSE s.session_id END) AS sessions,count(DISTINCT s.user_id) FILTER "
@@ -86,36 +127,9 @@ async def evolution_tick(services, *, tenant_id: str) -> dict:
             "(WHERE (s.user_id='' OR s.user_id LIKE 'unknown.%' OR s.meta->>'user_attribution'='connection_default') "
             "AND s.meta->>'ma_parent_session_id' IS NOT NULL AND s.meta->>'ma_connection_id' IS NOT NULL) "
             "AS anonymous_ma_sessions "
-            f"FROM {services.tx.pool.schema}.sessions s WHERE (s.decision='valuable' OR "
+            f"FROM {schema}.sessions s WHERE (s.decision='valuable' OR "
             "(s.decision='skipped' AND s.content_ref<>'' AND s.content_hash<>'' "
             "AND s.judge->>'source'='llm' AND s.filter_audit->>'mode'='merged')) AND NOT EXISTS ("
-            f"SELECT 1 FROM {services.tx.pool.schema}.skill_evolution_sessions e "
+            f"SELECT 1 FROM {schema}.skill_evolution_sessions e "
             "WHERE e.session_id=s.session_id AND e.content_hash=s.content_hash)"
         )
-        min_sessions = max(0, int(config.get("min_group_sessions") or 0))
-        min_users = max(0, int(config.get("min_group_users") or 0))
-        if (
-            not int(counts["sessions"] or 0)
-            or (min_sessions and int(counts["sessions"] or 0) < min_sessions)
-            or (int(counts["users"] or 0) < min_users
-                and int(counts["anonymous_ma_sessions"] or 0) < max(2, min_sessions))
-        ):
-            return {"state": "insufficient_sessions"}
-        command_id = "evolve:auto:" + uuid4().hex
-        request = {"session_ids": []}
-        command, _ = await enqueue_command(
-            conn,
-            services,
-            tenant_id=tenant_id,
-            command_id=command_id,
-            kind="skill.evolve",
-            request=request,
-            payload={
-                "session_ids": [],
-                "actor": "scheduler",
-                "config": config.config,
-                "config_revision": config.revision,
-                "accepted_at": now.isoformat(),
-            },
-        )
-        return {"state": "enqueued", "job_id": command["command_id"]}

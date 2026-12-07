@@ -8,6 +8,7 @@ import { GLOSSARY } from "@/lib/glossary";
 import { toastErr,toastOk } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { useCallback,useEffect,useRef,useState } from "react";
+import EvolutionBatch from "./EvolutionBatch";
 
 const KIND_TONE: Record<PipelineNode["kind"], PillTone> = {
   io: "gray",
@@ -62,7 +63,7 @@ export default function PromptStudioView({
   const [graphError, setGraphError] = useState("");
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
-  const [triggering, setTriggering] = useState(false);
+  const [previewRevision, setPreviewRevision] = useState(0);
   const [showDefault, setShowDefault] = useState(false);
   const loaded = useRef(false);
 
@@ -180,6 +181,7 @@ export default function PromptStudioView({
         });
         setProcessSettings(savedProcess);
         setSavedProcessSettings(JSON.stringify(savedProcess));
+        setPreviewRevision(v => v + 1);
       }
       setDetail(d);
       setDraft(d.effective_prompt);
@@ -256,21 +258,6 @@ export default function PromptStudioView({
     }
   }
 
-  async function triggerEvolution() {
-    if (!isAdmin) return;
-    setTriggering(true);
-    try {
-      const accepted = await api<{ job_id: string }>("/api/skill-evolution/trigger", {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
-      });
-      toastOk("进化任务已提交", accepted.job_id);
-    } catch (e: any) {
-      toastErr("触发进化失败", e.message);
-    } finally {
-      setTriggering(false);
-    }
-  }
-
   const dirty = !!detail && (
     draft !== detail.effective_prompt
     || (!!processSettings && JSON.stringify(processSettings) !== savedProcessSettings)
@@ -289,14 +276,12 @@ export default function PromptStudioView({
         title="Skills 自进化链路"
         extra={
           <div className="flex items-center gap-2">
-            <Button size="sm" onClick={triggerEvolution} disabled={!isAdmin || triggering}>
-              {triggering ? "提交中…" : "立即进化"}
-            </Button>
-            <Button variant="ghost" size="sm" onClick={refresh} disabled={loading}>刷新</Button>
+            <Button variant="ghost" size="sm" onClick={() => { refresh(); setPreviewRevision(v => v + 1); }} disabled={loading}>刷新</Button>
           </div>
         }
       >
         <div className="p-4">
+          {isAdmin && <EvolutionBatch active={active} revision={previewRevision} />}
           <PipelineChain
             graph={graph}
             selectedPrompt={selectedId}

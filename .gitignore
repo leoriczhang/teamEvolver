@@ -20,3 +20,5 @@ __pycache__/
 /release/
 /.release-stage/
 /app.tar
+*.mp4
+*.srt
