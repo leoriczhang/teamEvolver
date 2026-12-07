@@ -73,12 +73,17 @@ function shortTime(value?: string): string {
   return value.slice(0, 19).replace("T", " ");
 }
 
-export default function CandidateReviewView({ active, canManage = false }: { active: boolean; canManage?: boolean }) {
+export default function CandidateReviewView({ active, canManage = false, initialCandidateId, initialScope = "open" }: {
+  active: boolean;
+  canManage?: boolean;
+  initialCandidateId?: string;
+  initialScope?: CandidateScope;
+}) {
   const [cands, setCands] = useState<Candidate[]>([]);
   const [evalCache, setEvalCache] = useState<Record<string, EvalResult>>({});
   const [evaluating, setEvaluating] = useState<Record<string, boolean>>({});
   const [openJobId, setOpenJobId] = useState<string | null>(null);
-  const [scope, setScope] = useState<CandidateScope>("open");
+  const [scope, setScope] = useState<CandidateScope>(initialScope);
   const [loading, setLoading] = useState(false);
   const [detailLoading, setDetailLoading] = useState<Record<string, boolean>>({});
   const [detailErrors, setDetailErrors] = useState<Record<string, string>>({});
@@ -118,6 +123,10 @@ export default function CandidateReviewView({ active, canManage = false }: { act
     setOpenJobId(jobId);
     void loadCandidateDetail(jobId);
   }, [loadCandidateDetail]);
+
+  useEffect(() => {
+    if (initialCandidateId) openCandidate(initialCandidateId);
+  }, [initialCandidateId, openCandidate]);
 
   // After an in-modal edit the backend bumps the candidate revision and drops
   // the cached evaluation, so clear the local cache and adopt the fresh detail.
@@ -190,7 +199,7 @@ export default function CandidateReviewView({ active, canManage = false }: { act
         setEvalCache((m) => ({ ...m, ...serverEvaluations }));
       }
       setCands(next);
-      if (scope === "open" && canManage) {
+      if (scope === "open" && canManage && !initialCandidateId) {
         for (const c of next) {
           if (!mergedCache[c.job_id] && !evaluatingRef.current[c.job_id]) {
             evaluate(c.job_id, false);
@@ -202,7 +211,7 @@ export default function CandidateReviewView({ active, canManage = false }: { act
     } finally {
       setLoading(false);
     }
-  }, [cands.length, evaluate, scope, canManage]);
+  }, [cands.length, evaluate, scope, canManage, initialCandidateId]);
 
   useEffect(() => {
     if (!active) return;
@@ -277,7 +286,7 @@ export default function CandidateReviewView({ active, canManage = false }: { act
   }).length;
   const published = cands.filter((c) => candidateReviewStatus(c) === "published").length;
   const rejected = cands.filter((c) => candidateReviewStatus(c) === "rejected").length;
-  const openCand = openJobId ? cands.find((c) => c.job_id === openJobId) || null : null;
+  const openCand = openJobId ? cands.find((c) => c.job_id === openJobId) ?? candDetailRef.current[openJobId] ?? null : null;
   const candPager = usePagedItems(cands);
 
   return (

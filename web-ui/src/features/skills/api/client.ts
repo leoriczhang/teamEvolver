@@ -96,6 +96,7 @@ export interface CandidateFeedback {
 export interface Candidate {
   job_id: string;
   candidate_revision?: number;
+  created_at?: string;
   updated_at?: string;
   skill_name?: string;
   candidate_skill_name?: string;

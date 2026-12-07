@@ -28,6 +28,7 @@ A page can be opened directly with `?view=<key>`, for example `/?view=workspace`
 |------|------|--------|--------|
 | Skill Mining | Knowledge Base Mining | `mine-knowledge-base` | Tenant administrator, OpenViking required |
 | Workbench | Run Overview | `dashboard` | Member |
+| Workbench | Evolution Calendar | `evolution-calendar` | Member |
 | Workbench | Experiment Workbench | `workspace` | Member |
 | Workbench | Runtime Status | `health` | Tenant administrator |
 | Agents & Capabilities | Platform Assets | `platform` | Tenant administrator |
@@ -62,6 +63,10 @@ Knowledge base mining compiles a raw knowledge directory in OpenViking into a st
 Without OpenViking configured, the page shows a configuration notice and links to "Runtime Status". The full workflow is in the [Knowledge Base Mining Guide](./07-skill-miner.md).
 
 ## Workbench
+
+### Evolution Calendar
+
+The calendar is the default page after sign-in. Browse weeks in Beijing time or filter the current tenant's activity by candidate creation, version publication, candidate replay, or Skill evolution cycle. Cards open the candidate details, replay record, or evolution audit. The calendar shows recently loaded activity; use the corresponding pages to look up older records.
 
 ### Run Overview
 

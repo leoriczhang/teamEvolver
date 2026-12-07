@@ -8,24 +8,22 @@
   box-sizing: border-box;
 }
 
-/* ==== teamEvolver pearl-white design system ============================= *
- *  Pearl-white application shell + cool neutral work surfaces.            *
- *  Teal is the brand accent; primary actions stay close to black.          */
+/* Neutral work surfaces, ink controls and pastel activity colors. */
 :root {
-  --background: #f6f7f9;
-  --foreground: #18181a;
+  --background: #f7f6f8;
+  --foreground: #252428;
   --surface: #ffffff;
   --surface-raised: #ffffff;
-  --surface-muted: #f2f3f7;
-  --surface-subtle: #f8f9fb;
-  --border: #e3e7f1;
-  --border-strong: #cfd5e1;
-  --border-soft: #dfe3eb;
-  --line: #edf0f5;
-  --muted: #f2f3f7;
-  --muted-soft: #858b9c;
-  --accent: #0f766e;
-  --accent-soft: #e7f4f1;
+  --surface-muted: #f1eff3;
+  --surface-subtle: #f9f8fa;
+  --border: #e8e5eb;
+  --border-strong: #d7d1df;
+  --border-soft: #e6e2ea;
+  --line: #efedf1;
+  --muted: #f1eff3;
+  --muted-soft: #6d6775;
+  --accent: #5a4877;
+  --accent-soft: #f0ebf7;
   --accent-foreground: #ffffff;
   --danger: #d20b0b;
   --warning: #6e5aad;
@@ -38,7 +36,7 @@
   --font-display: "Inter", "IBM Plex Sans", "Noto Sans SC", "PingFang SC", system-ui, sans-serif;
   --font-code: "JetBrains Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
   --font-mono: var(--font-code);
-  --page-gradient-a: rgba(15, 118, 110, 0.075);
+  --page-gradient-a: rgba(90, 72, 119, 0.07);
   --page-gradient-top: #fdfdfe;
   --page-gradient-bottom: #f1f3f7;
   --panel-bg: rgba(248, 249, 252, 0.88);
@@ -46,28 +44,28 @@
   --card-foreground: #18181a;
   --popover: #ffffff;
   --popover-foreground: #18181a;
-  --primary: #18181a;
+  --primary: #262529;
   --primary-foreground: #ffffff;
-  --secondary: #f2f3f7;
+  --secondary: #f1eff3;
   --secondary-foreground: #18181a;
-  --muted-foreground: #757f9c;
+  --muted-foreground: #65616c;
   --destructive: #d20b0b;
-  --input: #e3e7f1;
-  --ring: #18181a;
+  --input: #e8e5eb;
+  --ring: #423953;
   --chart-1: #0f766e;
   --chart-2: #1a71ff;
   --chart-3: #2cb360;
   --chart-4: #7563b2;
   --chart-5: #858b9c;
   --radius: 0.625rem;
-  --sidebar: rgba(248, 249, 252, 0.88);
-  --sidebar-foreground: #626b80;
-  --sidebar-primary: #18181a;
-  --sidebar-primary-foreground: #ffffff;
-  --sidebar-accent: rgba(255, 255, 255, 0.6);
-  --sidebar-accent-foreground: #18181a;
-  --sidebar-border: #dfe3eb;
-  --sidebar-ring: #18181a;
+  --sidebar: #eeecf0;
+  --sidebar-foreground: #48444e;
+  --sidebar-primary: #ffffff;
+  --sidebar-primary-foreground: #252428;
+  --sidebar-accent: #f7f6f9;
+  --sidebar-accent-foreground: #252428;
+  --sidebar-border: #e3dfe8;
+  --sidebar-ring: #423953;
 }
 
 html,
@@ -78,13 +76,8 @@ body,
 
 body {
   margin: 0;
-  background:
-    linear-gradient(rgba(79, 91, 117, 0.025) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(79, 91, 117, 0.025) 1px, transparent 1px),
-    radial-gradient(70% 60% at 0% 0%, var(--page-gradient-a), transparent 62%),
-    linear-gradient(180deg, var(--page-gradient-top) 0%, var(--background) 58%, var(--page-gradient-bottom) 100%);
+  background: radial-gradient(ellipse at 81% 11%, #e5e5e3, transparent 64%), linear-gradient(135deg, #d4d2d6, #e1e0e2);
   background-attachment: fixed;
-  background-size: 28px 28px, 28px 28px, auto, auto;
   color: var(--foreground);
   font-family: var(--font-body);
   font-size: 14px;
@@ -94,7 +87,7 @@ body {
 }
 
 ::selection {
-  background: rgba(15, 118, 110, 0.18);
+  background: #e4dcf1;
 }
 
 @layer base {
@@ -202,52 +195,118 @@ select,
 .app-shell {
   isolation: isolate;
   min-width: 0;
-  background: transparent;
+  height: calc(100dvh - 36px);
+  max-width: 1760px;
+  margin: 18px auto;
+  width: calc(100% - 42px);
+  padding: 8px;
+  border: 1px solid #ffffffc9;
+  border-radius: 24px;
+  background: linear-gradient(155deg, #efecf2, #eae9ec 63%, #eeedf0);
+  box-shadow: 0 18px 58px #34303b24;
 }
 
 .app-sidebar {
-  width: 232px;
-  border-color: var(--border-soft);
-  background: var(--sidebar);
-  box-shadow: 1px 0 0 rgba(255, 255, 255, 0.42);
-  backdrop-filter: blur(18px) saturate(1.2);
+  width: 219px;
 }
 
 .sidebar-nav-section + .sidebar-nav-section {
-  margin-top: 4px;
-  border-top: 1px solid rgba(207, 213, 225, 0.58);
-  padding-top: 4px;
+  margin-top: 7px;
 }
 
 .sidebar-group-label {
-  color: #7b8396;
+  color: var(--muted-soft);
+  letter-spacing: .02em;
+}
+
+.sidebar-brand {
+  padding-inline: 11px 8px;
+}
+
+.sidebar-brand .sidebar-toggle {
+  color: var(--sidebar-foreground);
+}
+
+.sidebar-nav-item[aria-current="page"] {
+  box-shadow: 0 1px 4px #3426430b;
 }
 
 .app-main {
   min-width: 0;
-  background: transparent;
+  border-radius: 18px;
+  background: var(--surface);
   scrollbar-gutter: stable;
+}
+
+.console-breadcrumb {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 39px;
+  margin: 12px 16px 0;
+  padding-inline: 11px;
+  color: var(--muted-foreground);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  font-size: 12px;
+}
+
+.console-breadcrumb strong {
+  color: var(--foreground);
+}
+
+.app-shell[data-sidebar-collapsed="true"] .app-sidebar {
+  width: 54px;
+}
+
+.app-shell[data-sidebar-collapsed="true"] :is(.sidebar-brand-mark, .sidebar-brand-copy, .sidebar-group-label, .sidebar-item-label, .sidebar-user-copy, .sidebar-user-chevron, .sidebar-tenant-copy, .sidebar-tenant-chevron, .sidebar-version) {
+  display: none;
+}
+
+.app-shell[data-sidebar-collapsed="true"] :is(.sidebar-nav-item, .sidebar-user-button, .sidebar-tenant-button, .sidebar-brand) {
+  justify-content: center;
+  padding-inline: 0;
+}
+
+.app-shell[data-sidebar-collapsed="true"] :is(.sidebar-nav, .sidebar-user-footer) {
+  padding-inline: 5px;
+}
+
+.app-shell[data-sidebar-collapsed="true"] .sidebar-toggle {
+  margin-inline: auto;
+}
+
+.app-shell[data-sidebar-collapsed="true"] :is(.sidebar-user-popover, .sidebar-tenant-popover) {
+  right: auto;
+  width: 220px;
 }
 
 .page-header {
   position: relative;
   z-index: 20;
   display: flex;
-  min-height: 60px;
+  min-height: 65px;
   align-items: center;
   justify-content: space-between;
   gap: 18px;
-  border-bottom: 1px solid var(--border-soft);
-  background: rgba(250, 251, 253, 0.86);
-  padding: 12px 22px;
-  backdrop-filter: blur(16px) saturate(1.15);
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+  padding: 17px 22px 13px;
+}
+
+.app-shell .page-header h1 {
+  font-size: 28px;
+  letter-spacing: -.045em;
+}
+
+.app-shell .ui-panel {
+  box-shadow: none;
 }
 
 .section-tabs {
-  border-bottom: 1px solid var(--border-soft);
-  background: rgba(247, 248, 251, 0.78);
-  padding-inline: 22px;
-  backdrop-filter: blur(12px);
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+  padding: 10px 22px;
 }
 
 .content-toolbar {
@@ -357,11 +416,29 @@ select,
 }
 
 @media (max-width: 760px) {
+  .app-shell {
+    height: 100dvh;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+  }
+
   .app-sidebar {
-    width: 64px;
+    width: 54px;
+  }
+
+  .app-main {
+    border-radius: 0;
+  }
+
+  .app-shell[data-sidebar-collapsed="true"] .sidebar-brand-mark {
+    display: grid;
   }
 
   .sidebar-brand-copy,
+  .sidebar-toggle,
   .sidebar-group-label,
   .sidebar-item-label,
   .sidebar-user-copy,
@@ -410,6 +487,9 @@ select,
   .section-tabs {
     padding-inline: 16px;
   }
+
+  .console-breadcrumb { margin: 8px 9px 0; }
+  .app-shell .page-header h1 { font-size: 22px; }
 }
 
 /* pre content blocks (SKILL.md / responses) */

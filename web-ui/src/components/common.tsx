@@ -132,7 +132,7 @@ export function PageHeader({
           {scope === "tenant" && <Pill tone="amber">单租户</Pill>}
         </h1>
         {description ? (
-          <p className="mt-1 max-w-[840px] text-[12px] leading-relaxed text-[#626b80]">{description}</p>
+          <p className="mt-1 max-w-[840px] text-[12px] leading-relaxed text-muted-foreground">{description}</p>
         ) : null}
       </div>
       {actions && <div className="shrink-0">{actions}</div>}

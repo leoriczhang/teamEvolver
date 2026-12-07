@@ -12,6 +12,7 @@ const state = vi.hoisted(() => ({
   role: "admin" as "admin" | "user",
   platform: true,
   membership: true,
+  calendarCandidate: null as Record<string, unknown> | null,
 }));
 vi.mock("@/api/client", () => ({
   api: vi.fn(async (path: string) => {
@@ -21,6 +22,11 @@ vi.mock("@/api/client", () => ({
         api_key_present: state.openVikingConfigured,
       };
     }
+    if (path.startsWith("/api/skill-candidates?scope=all")) {
+      return { candidates: state.calendarCandidate ? [state.calendarCandidate] : [], has_more: false };
+    }
+    if (path === "/api/replays/skill?limit=100") return { runs: [], has_more: false };
+    if (path === "/history?limit=100") return { cycles: [] };
     if (path.startsWith("/api/skill-evolution/daily-report?")) {
       const params = new URL(path, "https://te.test").searchParams;
       return {
@@ -50,7 +56,10 @@ vi.mock("@/features/skills/DashboardView", () => ({ default: () => <div>dashboar
 vi.mock("@/features/admin/UsersView", () => ({ default: () => <div>users-body</div> }));
 vi.mock("@/features/tenants/MembersView", () => ({ default: () => <div>members-body</div> }));
 vi.mock("@/features/admin/ModelSettingsView", () => ({ default: () => <div>model-body</div> }));
-vi.mock("@/features/skills/CandidateReviewView", () => ({ default: () => <div>review-body</div> }));
+vi.mock("@/features/skills/CandidateReviewView", () => ({
+  default: ({ initialCandidateId }: { initialCandidateId?: string }) =>
+    <div>review-body{initialCandidateId && <span>{initialCandidateId}</span>}</div>,
+}));
 vi.mock("@/features/operations/HealthView", () => ({
   default: ({
     onSharingConfigChange,
@@ -112,11 +121,28 @@ beforeEach(() => {
   state.role = "admin";
   state.platform = true;
   state.membership = true;
-  window.history.replaceState(null, "", "/");
+  state.calendarCandidate = null;
+  window.history.replaceState(null, "", "/?view=dashboard");
 });
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+});
+
+it("opens the calendar by default and routes a publication to its candidate", async () => {
+  window.history.replaceState(null, "", "/");
+  state.calendarCandidate = {
+    job_id: "calendar-candidate", skill_name: "camera-direction", review_status: "published",
+    base_version: 4, created_at: new Date().toISOString(), decided_at: new Date().toISOString(),
+    decision: { version: 5 },
+  };
+  render(<App />);
+  const main = await screen.findByRole("main");
+  expect(within(main).getByRole("heading", { name: "进化日历" })).toBeVisible();
+  fireEvent.change(within(main).getByLabelText("筛选日程类型"), { target: { value: "publication" } });
+  fireEvent.click(await within(main).findByRole("button", { name: /camera-direction.*已发布版本 v5/ }));
+  expect(await screen.findByText("calendar-candidate")).toBeVisible();
+  expect(new URLSearchParams(window.location.search).get("tab")).toBe("candidates");
 });
 
 it("opens the tenant daily report from the sidebar and shares the selected day", async () => {

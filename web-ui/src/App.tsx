@@ -22,9 +22,11 @@ import CandidateReviewView from "@/features/skills/CandidateReviewView";
 import CandidateReplayHistory from "@/features/replay/CandidateReplayHistory";
 import DashboardView from "@/features/skills/DashboardView";
 import DailyEvolutionReportView from "@/features/skills/DailyEvolutionReportView";
+import EvolutionCalendarView from "@/features/skills/EvolutionCalendarView";
 import EvolutionWorkspaceView from "@/features/skills/EvolutionWorkspaceView";
 import ExperienceLibraryView from "@/features/skills/ExperienceLibraryView";
 import SkillWorkbenchView from "@/features/skills/SkillWorkbenchView";
+import type { CalendarEvent } from "@/features/skills/calendarEvents";
 import { type TenantsResp } from "@/features/tenants/api/client";
 import MembersView from "@/features/tenants/MembersView";
 import TenantsView from "@/features/tenants/TenantsView";
@@ -33,8 +35,8 @@ import { toastErr,toastOk } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import KnowledgeBaseMiningView from "@knowledge-miner/KnowledgeBaseMiningView";
 import MiningView, { type MinePage } from "@skill-miner/MiningView";
-import { Activity,BookOpenText,Building2,CalendarDays,ChevronsUpDown,ClipboardCheck,Database,DownloadCloud,Filter,FolderTree,HardDrive,History,LayoutDashboard,ListChecks,LogOut,RefreshCw,SlidersHorizontal,TerminalSquare,Users } from "lucide-react";
-import { useCallback,useEffect,useState,type ReactNode } from "react";
+import { Activity,BookOpenText,Building2,CalendarDays,ChevronRight,ChevronsUpDown,ClipboardCheck,Database,DownloadCloud,Filter,FolderTree,HardDrive,History,Layers,ListChecks,LayoutDashboard,LogOut,PanelLeft,RefreshCw,SlidersHorizontal,TerminalSquare,Users } from "lucide-react";
+import { useCallback,useEffect,useRef,useState,type ReactNode } from "react";
 
 type ViewKey =
   | "mine-overview"
@@ -43,6 +45,7 @@ type ViewKey =
   | "mine-knowledge-base"
   | "review-center"
   | "dashboard"
+  | "evolution-calendar"
   | "daily-evolution-report"
   | "datasource"
   | "managed-agents"
@@ -62,7 +65,7 @@ type ViewKey =
   | "model";
 type DashTab = "overview" | "candidates" | "audit" | "filter";
 type MiningViewKey = "mine-overview" | "mine-sources" | "mine-jobs";
-type StandaloneViewKey = Exclude<ViewKey, MiningViewKey | "dashboard">;
+type StandaloneViewKey = Exclude<ViewKey, MiningViewKey | "dashboard" | "evolution-calendar">;
 const MINE_PAGES: { key: MiningViewKey; page: MinePage }[] = [
   { key: "mine-overview", page: "overview" },
   { key: "mine-sources", page: "sources" },
@@ -81,24 +84,11 @@ const NAV_SECTIONS: {
     requiresOpenViking?: boolean;
   }[];
 }[] = [
-  {
-    id: "mining",
-    label: "技能挖掘",
-    items: [
-      { key: "mine-overview", label: "挖掘总览", icon: LayoutDashboard, adminOnly: true, requiresOpenViking: true },
-      { key: "mine-sources", label: "知识源", icon: Database, adminOnly: true, requiresOpenViking: true },
-      { key: "mine-jobs", label: "Skill 挖掘", icon: ListChecks, adminOnly: true, requiresOpenViking: true },
-      { key: "mine-knowledge-base", label: "知识库挖掘", icon: BookOpenText, adminOnly: true, requiresOpenViking: true },
-    ],
-  },
   { id: "workspace", label: "工作台", items: [
+    { key: "evolution-calendar", label: "进化日历", icon: CalendarDays },
     { key: "dashboard", label: "运行总览", icon: LayoutDashboard },
     { key: "workspace", label: "实验工作台", icon: FolderTree },
     { key: "health", label: "运行状态", icon: Activity, adminOnly: true },
-  ] },
-  { id: "agents", label: "智能体与能力", items: [
-    { key: "platform", label: "平台资产", icon: HardDrive, adminOnly: true },
-    { key: "members", label: "成员与接入", icon: Users, adminOnly: true },
   ] },
   { id: "knowledge", label: "Agent 上下文", items: [
     { key: "memory-library", label: "记忆库", icon: BookOpenText },
@@ -114,6 +104,16 @@ const NAV_SECTIONS: {
     { key: "review-center", label: "审查与发布入口", icon: ListChecks },
     { key: "identity-audit", label: "权限审计", icon: History, platformOnly: true },
     { key: "observability", label: "链路观测", icon: Activity, platformOnly: true },
+  ] },
+  { id: "agents", label: "智能体与能力", items: [
+    { key: "platform", label: "平台资产", icon: HardDrive, adminOnly: true },
+    { key: "members", label: "成员与接入", icon: Users, adminOnly: true },
+  ] },
+  { id: "mining", label: "技能挖掘", items: [
+    { key: "mine-overview", label: "挖掘总览", icon: LayoutDashboard, adminOnly: true, requiresOpenViking: true },
+    { key: "mine-sources", label: "知识源", icon: Database, adminOnly: true, requiresOpenViking: true },
+    { key: "mine-jobs", label: "Skill 挖掘", icon: ListChecks, adminOnly: true, requiresOpenViking: true },
+    { key: "mine-knowledge-base", label: "知识库挖掘", icon: BookOpenText, adminOnly: true, requiresOpenViking: true },
   ] },
   { id: "settings", label: "设置与接入", items: [
     { key: "users", label: "平台用户", icon: Users, platformOnly: true },
@@ -132,7 +132,7 @@ function initialView(): ViewKey {
   const params = new URLSearchParams(window.location.search);
   const requested = params.get("view") as ViewKey | null;
   if (params.get("view") === "agent-assets") return "memory-library";
-  return requested && VIEW_KEYS.has(requested) ? requested : "dashboard";
+  return requested && VIEW_KEYS.has(requested) ? requested : "evolution-calendar";
 }
 
 // Operational views stay together under the evolution overview.
@@ -367,6 +367,20 @@ export default function App() {
   // mount is enough; there is no in-place mutation to track.
   const [activeTenantId, setCurrentTenant] = useState(() => getActiveTenantId());
   const [candidatePage, setCandidatePage] = useState<"review" | "history">("review");
+  const [calendarEvent, setCalendarEvent] = useState<CalendarEvent | null>(null);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const mainRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    if (mainRef.current) mainRef.current.scrollTop = 0;
+  }, [view, dashTab, candidatePage]);
+
+  function openCalendarEvent(event: CalendarEvent) {
+    setCalendarEvent(event);
+    setView("dashboard");
+    setDashTab(event.kind === "cycle" ? "audit" : "candidates");
+    setCandidatePage(event.kind === "replay" ? "history" : "review");
+  }
 
   useEffect(() => {
     const url = new URL(window.location.href);
@@ -551,21 +565,32 @@ export default function App() {
     );
   }
 
+  const navSection = NAV_SECTIONS.find(({ items }) => items.some(item => item.key === view));
+  const navItem = navSection?.items.find(item => item.key === view);
+  const CurrentIcon = navItem?.icon;
+  const candidateId = calendarEvent?.kind === "candidate" || calendarEvent?.kind === "publication"
+    ? calendarEvent.id : undefined;
+  const replayId = calendarEvent?.kind === "replay" ? calendarEvent.id : undefined;
   return (
-    <div className="app-shell flex h-screen overflow-hidden">
-      <aside className="app-sidebar flex h-screen shrink-0 flex-col border-r">
+    <div className="app-shell flex overflow-hidden" data-sidebar-collapsed={sidebarCollapsed}>
+      <aside className="app-sidebar flex shrink-0 flex-col" id="console-sidebar">
         <div className="sidebar-brand flex h-[60px] items-center gap-2.5 border-b border-sidebar-border px-[18px]">
           <div
-            className="grid size-[31px] shrink-0 place-items-center rounded-[10px] bg-accent text-[12px] font-extrabold tracking-tighter text-white shadow-[0_7px_16px_rgba(15,118,110,0.18)]"
+            className="sidebar-brand-mark grid size-[31px] shrink-0 place-items-center rounded-[10px] bg-primary text-primary-foreground"
             aria-label="teamEvolver"
             title="teamEvolver"
           >
-            TE
+            <Layers aria-hidden="true" size={18} />
           </div>
           <div className="sidebar-brand-copy">
             <div className="text-[14px] font-[800] leading-tight">teamEvolver</div>
             <div className="mt-0.5 text-[9.5px] font-[600] text-muted-soft">团队能力进化平台</div>
           </div>
+          <Button variant="ghost" size="icon-sm" className="sidebar-toggle ml-auto shrink-0"
+            aria-label={sidebarCollapsed ? "展开侧栏" : "折叠侧栏"} aria-expanded={!sidebarCollapsed}
+            aria-controls="console-sidebar" onClick={() => setSidebarCollapsed(value => !value)}>
+            <PanelLeft aria-hidden="true" className="size-4" />
+          </Button>
         </div>
         {tenants.length > 0 && (
           <TenantSwitcher
@@ -597,17 +622,18 @@ export default function App() {
                       key={key}
                       type="button"
                       aria-current={view === key ? "page" : undefined}
-                      aria-label={notConfigured ? `${itemLabel}（未配置 OpenViking）` : undefined}
+                      aria-label={notConfigured ? `${itemLabel}（未配置 OpenViking）` : itemLabel}
                       onClick={() => {
+                        setCalendarEvent(null);
                         setView(key);
                         setUserMenuOpen(false);
                       }}
                       title={notConfigured ? `${itemLabel}：需先在运行状态中配置 OpenViking` : itemLabel}
                       className={cn(
-                        "sidebar-nav-item flex w-full items-center gap-2.5 rounded-[10px] px-3 py-2.5 text-[13px] font-[700] transition-[background-color,color,transform,box-shadow]",
+                        "sidebar-nav-item flex w-full items-center gap-2.5 rounded-full px-3 py-2 text-[13px] font-semibold",
                         view === key
-                          ? "bg-sidebar-primary text-sidebar-primary-foreground shadow-[0_7px_18px_rgba(24,24,26,0.12)]"
-                          : "text-sidebar-foreground hover:translate-x-[3px] hover:bg-sidebar-accent hover:text-foreground"
+                          ? "bg-sidebar-primary text-sidebar-primary-foreground"
+                          : "text-sidebar-foreground hover:bg-sidebar-accent hover:text-foreground"
                       )}
                     >
                       <Icon className="size-4 shrink-0 opacity-85" />
@@ -615,7 +641,7 @@ export default function App() {
                       {notConfigured && (
                         <span
                           aria-hidden="true"
-                          className="ml-auto shrink-0 rounded-full bg-amber-400/25 px-1.5 py-0.5 text-[9.5px] font-bold text-amber-700"
+                          className="sidebar-item-label ml-auto shrink-0 rounded-full bg-amber-400/25 px-1.5 py-0.5 text-[9.5px] font-bold text-amber-700"
                         >
                           未配置
                         </span>
@@ -639,7 +665,11 @@ export default function App() {
       </aside>
 
       {/* ---- Content ---- */}
-      <main className="app-main h-screen min-w-0 flex-1 overflow-auto">
+      <main ref={mainRef} className="app-main min-w-0 flex-1 overflow-auto">
+        {navItem && navSection && <div className="console-breadcrumb" aria-label="当前位置">
+          <span>{navSection.label}</span><ChevronRight aria-hidden="true" size={12} />
+          {CurrentIcon && <CurrentIcon aria-hidden="true" size={14} />}<strong>{navItem.label}</strong>
+        </div>}
         {!canView(view) && <div className="m-6 rounded-xl border p-6">
           <p className="font-semibold">{hasTenant ? "当前身份无权管理此页面" : "尚未进入可访问的租户"}</p>
           <p className="mt-2 text-sm text-muted-foreground">{hasTenant ? "请从左侧选择可用页面。" : "请从左侧选择所属租户；若没有可选租户，请联系租户管理员添加成员关系。你的账号 ID：" + auth.user?.id}</p>
@@ -672,6 +702,9 @@ export default function App() {
             ) : null}
           </div>
         ))}
+        {canView("evolution-calendar") && view === "evolution-calendar" && (
+          <EvolutionCalendarView key={activeTenantId} onOpen={openCalendarEvent} />
+        )}
         {canView("dashboard") && view === "dashboard" && <div>
           <PageHeader
             title={DASH_PAGE_META[dashTab].title}
@@ -689,10 +722,10 @@ export default function App() {
                   aria-selected={dashTab === key}
                   onClick={() => setDashTab(key)}
                   className={cn(
-                    "flex items-center gap-1.5 border-b-2 px-3 py-2 text-[12px] font-[700] transition-colors",
+                    "flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[12px] font-semibold transition-colors",
                     dashTab === key
-                      ? "border-accent text-foreground"
-                      : "border-transparent text-muted-foreground hover:text-foreground"
+                      ? "bg-primary text-primary-foreground"
+                      : "bg-surface-muted text-muted-foreground hover:text-foreground"
                   )}
                 >
                   <Icon className="size-4 opacity-80" />
@@ -723,10 +756,12 @@ export default function App() {
                 <button type="button" className="text-sm font-medium text-primary hover:underline"
                   onClick={() => setView("experience-library")}>查看独立待审经验</button>
               </div>
-              <CandidateReviewView active={view === "dashboard" && dashTab === "candidates" && candidatePage === "review"} canManage={isAdmin} />
+              <CandidateReviewView key={candidateId} initialCandidateId={candidateId}
+                initialScope={calendarEvent?.processed ? "processed" : "open"}
+                active={view === "dashboard" && dashTab === "candidates" && candidatePage === "review"} canManage={isAdmin} />
             </div>
             <div hidden={candidatePage !== "history"}>
-              <CandidateReplayHistory key={activeTenantId}
+              <CandidateReplayHistory key={`${activeTenantId}:${replayId ?? ""}`} initialRunId={replayId}
                 active={view === "dashboard" && dashTab === "candidates" && candidatePage === "history"} />
             </div>
           </div>

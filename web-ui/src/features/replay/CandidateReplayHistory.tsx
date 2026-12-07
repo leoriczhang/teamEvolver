@@ -9,7 +9,7 @@ import type { ReplaySide } from "@/features/replay/api/client";
 import { formatMetric } from "@/features/skills/dashboard/CandidateReplayEvidence";
 
 type Member = { skill_name: string; revision?: number | null; candidate_id?: string; tree_sha256?: string };
-type Run = {
+export type CandidateReplayRun = {
   run_id: string;
   title?: string;
   treatment?: string;
@@ -20,7 +20,7 @@ type Run = {
   verdict?: string;
   members: Member[];
 };
-type Detail = Run & {
+type Detail = CandidateReplayRun & {
   reason?: string;
   cases: { case_id: string; title?: string; query?: string; baseline?: ReplaySide; candidate?: ReplaySide }[];
 };
@@ -36,14 +36,19 @@ const timeFormat = new Intl.DateTimeFormat("zh-CN", {
   timeZone: "Asia/Shanghai", dateStyle: "medium", timeStyle: "medium", hour12: false,
 });
 
-function RunState({ run }: { run: Run }) {
-  if (run.status === "failed") return <Pill tone="red">运行失败</Pill>;
-  if (PENDING.includes(run.status)) return <Pill tone="blue">{run.status === "queued" ? "排队中" : "回放中"}</Pill>;
-  if (run.verdict === "accept") return <Pill tone="green">通过</Pill>;
-  if (run.verdict === "reject") return <Pill tone="red">未通过</Pill>;
-  if (run.verdict === "inconclusive") return <Pill tone="amber">无法确定</Pill>;
-  if (run.status === "cancelled") return <Pill tone="gray">已取消</Pill>;
-  return <Pill tone="gray">{run.finished_at ? "已结束" : "状态未记录"}</Pill>;
+export function replayHistoryState(run: CandidateReplayRun) {
+  if (run.status === "failed") return { label: "运行失败", tone: "red" } as const;
+  if (PENDING.includes(run.status)) return { label: run.status === "queued" ? "排队中" : "回放中", tone: "blue" } as const;
+  if (run.verdict === "accept") return { label: "通过", tone: "green" } as const;
+  if (run.verdict === "reject") return { label: "未通过", tone: "red" } as const;
+  if (run.verdict === "inconclusive") return { label: "无法确定", tone: "amber" } as const;
+  if (run.status === "cancelled") return { label: "已取消", tone: "gray" } as const;
+  return { label: run.finished_at ? "已结束" : "状态未记录", tone: "gray" } as const;
+}
+
+function RunState({ run }: { run: CandidateReplayRun }) {
+  const { label, tone } = replayHistoryState(run);
+  return <Pill tone={tone}>{label}</Pill>;
 }
 
 function SkillGroup({ members, detail = false }: { members: Member[]; detail?: boolean }) {
@@ -102,10 +107,10 @@ function Side({ side, baseline }: { side?: ReplaySide; baseline: boolean }) {
   </section>;
 }
 
-export default function CandidateReplayHistory({ active }: { active: boolean }) {
+export default function CandidateReplayHistory({ active, initialRunId }: { active: boolean; initialRunId?: string }) {
   const [page, setPage] = useState(0);
-  const [selected, setSelected] = useState<string | null>(null);
-  const [list, setList] = useState<{ runs: Run[]; has_more: boolean } | null>(null);
+  const [selected, setSelected] = useState<string | null>(initialRunId ?? null);
+  const [list, setList] = useState<{ runs: CandidateReplayRun[]; has_more: boolean } | null>(null);
   const [detail, setDetail] = useState<Detail | null>(null);
   const [error, setError] = useState("");
   const [refresh, setRefresh] = useState(0);
@@ -122,7 +127,7 @@ export default function CandidateReplayHistory({ active }: { active: boolean }) 
           setDetail(value);
           if (PENDING.includes(value.status)) timer = setTimeout(load, 15_000);
         } else {
-          const value = await api<{ runs: Run[]; has_more: boolean }>(
+          const value = await api<{ runs: CandidateReplayRun[]; has_more: boolean }>(
             `/api/replays/skill?limit=${PAGE_SIZE}&offset=${page * PAGE_SIZE}`, { signal: controller.signal });
           if (controller.signal.aborted) return;
           setList(value);
@@ -150,7 +155,7 @@ export default function CandidateReplayHistory({ active }: { active: boolean }) 
     {selected ? detail?.run_id === selected ? <>
       <section className="space-y-3 rounded-xl border border-border bg-surface p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-base font-semibold">{detail.cases[0]?.title || detail.treatment || detail.subject_id}</h2>
+          <h2 className="text-base font-semibold">{detail.cases[0]?.title || detail.title || detail.treatment || detail.subject_id}</h2>
           <RunState run={detail} />
         </div>
         <div className="break-all font-mono text-xs text-muted-foreground">{detail.run_id}</div>
