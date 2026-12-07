@@ -556,16 +556,20 @@ async def _cycle(task, services, p, config, planner, case_synthesizer, payloads,
         scoped = any((r["connection_id"], r["skill_id"]) == _native_identity(head)
                      for r in config.get("ma_evidence_ranges") or [])
         rules = config.get("ma_evidence_ranges") or []
+        connection_scope = p.get("connection_id")
         scoped_identities = {(r["connection_id"], r["skill_name"]) for r in rules}
 
         def allowed_history(item):
+            facts = item.get("_range_facts") or {}
             provenance = item.get("execution_provenance") or {}
-            connection = provenance.get("connection_id") or (item.get("runtime_context") or {}).get("connection_id")
+            connection = (facts.get("ma_connection_id") or provenance.get("connection_id")
+                          or (item.get("runtime_context") or {}).get("connection_id"))
+            if connection_scope and connection != connection_scope:
+                return False
             if not scoped:
                 return (connection, name) not in scoped_identities
             from team_skills.evolution.evidence_range import matches
             # Historical evidence lacking positive native identity/version proof stays excluded.
-            facts = item.get("_range_facts") or {}
             row = {"decision": facts.get("decision"), "business_time": item.get("business_time"), "meta": facts}
             item["_confirmed_ranges"] = [r for r in rules if matches(row, r)]
             return confirmed(item, head)
@@ -656,7 +660,7 @@ async def _cycle(task, services, p, config, planner, case_synthesizer, payloads,
         recurrence_pool = planning if target_skill else await add_historical_sources(
             task, services, repo, name, planning, batch, current_execution,
         )
-        if rules:
+        if rules or connection_scope:
             recurrence_pool = [s for s in recurrence_pool
                                if s.get("_evidence_window") != "historical" or allowed_history(s)]
         if leads := recurring_experiences(batch, working_bundle, recurrence_pool):

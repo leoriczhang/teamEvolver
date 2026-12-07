@@ -127,6 +127,19 @@ async def test_confirmed_native_range_can_propose_before_first_discovery(branch,
 
 
 @pytest.mark.asyncio
+async def test_explicit_ma_scope_also_filters_historical_planner_evidence(branch):
+    branch.services.extras = {}
+    branch.repo.evidence.return_value = [
+        {"session_id": sid, "content_hash": sid, "_evidence_window": "historical",
+         "execution_provenance": {"connection_id": connection}}
+        for sid, connection in (("same-ma", "ma-a"), ("other-ma", "ma-b"), ("no-provenance", ""))
+    ]
+    planner = AsyncMock(return_value={"action": "skip"})
+    await branch.run(planner, AsyncMock(return_value=[]), payload={"connection_id": "ma-a"})
+    assert {s["session_id"] for s in planner.await_args.kwargs["sessions"]} == {"s1", "s2", "same-ma"}
+
+
+@pytest.mark.asyncio
 async def test_planner_timeout_keeps_distilled_notes_and_finishes_cycle(branch, monkeypatch):
     name = "existing"
     monkeypatch.setattr(cycle, "groups", lambda sessions: {name: sessions})
