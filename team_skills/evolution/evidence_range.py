@@ -1,7 +1,9 @@
 """Confirmed MA evidence ranges, frozen in the accepted evolution command."""
+from collections import defaultdict
 from datetime import datetime, timezone
 
 from session_ingestion.queries import SessionQueries
+from team_skills.evolution.session_processing import evidence_user
 
 
 def validate_ranges(value):
@@ -65,18 +67,18 @@ async def range_inputs(conn, repo, tx, payload, *, scheduling=False, preview=Fal
     for rule in rules:
         by_connection.setdefault(rule["connection_id"], []).append(rule)
     configured_names = {r["skill_name"] for r in rules}
+    connection_scope = payload.get("connection_id")
     limit = min(200, max(1, int(payload["config"]["evolution_max_sessions"])))
     accepted = datetime.fromisoformat(payload["accepted_at"])
     ids = payload.get("session_ids") or None
     explicit = bool(ids and payload.get("reprocess"))
     selected, cursor, chosen = [], None, {}
     eligible = batch = 0
-    parents, users, anonymous = set(), set(), set()
-    min_sessions = max(1, int(payload["config"].get("min_group_sessions", 2)))
-    min_users = int(payload["config"].get("min_group_users", 2))
-    while scheduling or preview or len(selected) < limit:
+    groups = defaultdict(list)
+    while preview or len(selected) < limit:
         page = await SessionQueries(tx).evolution_page(
-            conn, session_ids=ids, after=cursor, limit=200, include_skipped=True, with_scope_meta=bool(rules),
+            conn, session_ids=ids, after=cursor, limit=200, include_skipped=True,
+            with_scope_meta=bool(rules or scheduling), connection_id=connection_scope or None,
         )
         if not page:
             break
@@ -89,8 +91,6 @@ async def range_inputs(conn, repo, tx, payload, *, scheduling=False, preview=Fal
             meta = row.get("meta") or {}
             key = row["session_id"], row["content_hash"]
             connection = meta.get("ma_connection_id")
-            if rules and payload.get("connection_id") and connection != payload["connection_id"]:
-                continue
             item = {k: v.isoformat() if isinstance(v, datetime) else v for k, v in row.items()
                     if k not in {"meta", "decision"}}
             if rules:
@@ -123,7 +123,7 @@ async def range_inputs(conn, repo, tx, payload, *, scheduling=False, preview=Fal
             eligible += 1
             if preview and batch >= limit:
                 continue
-            if not scheduling and any(chosen.get(name, connection) != connection for name in relevant):
+            if any(chosen.get(name, connection) != connection for name in relevant):
                 continue
             chosen.update(dict.fromkeys(relevant, connection))
             if preview:
@@ -132,18 +132,13 @@ async def range_inputs(conn, repo, tx, payload, *, scheduling=False, preview=Fal
             if connection and relevant:
                 item["range_connections"] = dict.fromkeys(sorted(relevant), connection)
             if scheduling:
-                parent = connection, item["ma_parent_session_id"]
-                if len(parents) < min_sessions:
-                    parents.add(parent if all(parent) else row["session_id"])
-                user = row["user_id"]
-                if user and not user.startswith("unknown.") and item["user_attribution"] != "connection_default":
-                    if len(users) < min_users:
-                        users.add(user)
-                elif all(parent) and len(anonymous) < max(2, min_sessions):
-                    anonymous.add(parent)
-                if len(parents) >= min_sessions and (len(users) >= min_users or len(anonymous) >= max(2, min_sessions)):
-                    return True
-                continue
+                # The Worker checks evidence per Skill, after selecting one
+                # source for each configured name and applying the batch limit.
+                parent = connection, meta.get("ma_parent_session_id")
+                identity = parent if all(parent) else key[0]
+                user = evidence_user(row["user_id"], {"meta": meta})
+                for name in names or {None}:
+                    groups[(connection, name)].append((identity, user, bool(all(parent))))
             selected.append(item)
             if len(selected) == limit:
                 break
@@ -153,4 +148,13 @@ async def range_inputs(conn, repo, tx, payload, *, scheduling=False, preview=Fal
     if preview:
         return {"eligible": eligible, "limit": limit, "batch": batch, "remaining": eligible - batch,
                 "mode": payload["config"].get("evolution_trigger_mode", "manual")}
-    return False if scheduling else selected
+    if scheduling:
+        min_sessions = max(1, int(payload["config"].get("min_group_sessions", 2)))
+        min_users = int(payload["config"].get("min_group_users", 2))
+        return any(
+            len({identity for identity, _, _ in group}) >= min_sessions
+            and (len({user for _, user, _ in group if user}) >= min_users
+                 or len({identity for identity, user, ma in group if ma and not user}) >= max(2, min_sessions))
+            for group in groups.values()
+        )
+    return selected

@@ -123,7 +123,8 @@ class SessionQueries:
 
     async def evolution_page(self, conn: Any, *, session_ids: list[str] | None = None,
                              after: tuple | None = None, limit: int = 100,
-                             include_skipped: bool = False, with_scope_meta: bool = False) -> list[dict]:
+                             include_skipped: bool = False, with_scope_meta: bool = False,
+                             connection_id: str | None = None) -> list[dict]:
         """Select archived evidence, including prior low-value decisions on request."""
         extra = (",decision,jsonb_build_object('ma_connection_id',meta->'ma_connection_id',"
                  "'ma_parent_session_id',meta->'ma_parent_session_id','user_attribution',meta->'user_attribution',"
@@ -136,9 +137,10 @@ class SessionQueries:
             "AND judge->>'source'='llm' AND filter_audit->>'mode'='merged')) "
             "AND ($1::text[] IS NULL OR session_id=ANY($1)) "
             "AND ($2::timestamptz IS NULL OR (ingested_at,session_id)>($2,$3)) "
+            "AND ($6::text IS NULL OR meta->>'ma_connection_id'=$6) "
             "ORDER BY ingested_at,session_id LIMIT $4",
             session_ids, after[0] if after else None, after[1] if after else "",
-            _clamp_limit(limit), include_skipped,
+            _clamp_limit(limit), include_skipped, connection_id,
         )
         return [{**dict(r), **({"meta": _loads(r["meta"])} if with_scope_meta else {})} for r in rows]
 

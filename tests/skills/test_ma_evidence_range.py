@@ -126,3 +126,46 @@ def test_automatic_tick_only_dispatches_for_matching_inputs(pg_env):
     assert dispatched["state"] == "enqueued"
     cmd = _run(pg_env, "alpha", lambda c: EvolutionRepository(pg_env.tx).command(c, dispatched["job_id"]))
     assert cmd["payload"]["config"]["ma_evidence_ranges"] == [RULE]
+
+
+@pytest.mark.postgres
+def test_preview_and_automatic_batches_respect_ma_connection(pg_env):
+    from teamEvolver.runtime.repository import WorkerTaskRepository
+
+    configs = ConfigRepository(pg_env.tx)
+    repo = EvolutionRepository(pg_env.tx)
+    services = SimpleNamespace(tx=pg_env.tx, extras={"config_repo": configs}, tasks=WorkerTaskRepository(pg_env.tx))
+    rules = [RULE, {**RULE, "connection_id": "ma-other", "skill_id": "other-film"}]
+
+    async def archive(conn, sid, rule, minute):
+        await conn.execute(
+            f"INSERT INTO {repo.schema}.sessions "
+            "(tenant_id,session_id,user_id,decision,business_time,ingested_at,content_hash,meta) "
+            "VALUES ('alpha',$1,$1,'valuable',$2,$2,'hash',$3::jsonb)",
+            sid, datetime(2026, 12, 4, 0, minute, tzinfo=timezone.utc),
+            json.dumps({"used_skills": ["film"], "ma_connection_id": rule["connection_id"],
+                        "used_skill_versions": [{"name": "film", "skill_id": rule["skill_id"], "version": 59}]}),
+        )
+
+    async def setup(conn):
+        await archive(conn, "a1", rules[0], 0)
+        await archive(conn, "b1", rules[1], 1)
+        selection = {"config": {"evolution_max_sessions": 100}, "connection_id": "ma-test",
+                     "accepted_at": "2027-01-01T00:00:00+00:00"}
+        assert (await range_inputs(conn, repo, pg_env.tx, selection, preview=True))["eligible"] == 1
+        assert [row["session_id"] for row in await range_inputs(conn, repo, pg_env.tx, selection)] == ["a1"]
+        current = await configs.read_tenant_module(conn, "skills")
+        await configs.write_tenant_module(
+            conn, module="skills", expected_revision=current.revision,
+            config={**current.config, "ma_evidence_ranges": rules, "evolution_trigger_mode": "automatic"},
+        )
+
+    _run(pg_env, "alpha", setup)
+    assert pg_env.tx.pool.run(evolution_tick(services, tenant_id="alpha"))["state"] == "insufficient_sessions"
+    _run(pg_env, "alpha", lambda conn: archive(conn, "b2", rules[1], 2))
+    dispatched = pg_env.tx.pool.run(evolution_tick(services, tenant_id="alpha"))
+    assert dispatched["state"] == "enqueued"
+    cmd = _run(pg_env, "alpha", lambda conn: repo.command(conn, dispatched["job_id"]))
+    assert cmd["payload"]["connection_id"] == "ma-other"
+    selected = _run(pg_env, "alpha", lambda conn: range_inputs(conn, repo, pg_env.tx, cmd["payload"]))
+    assert [row["session_id"] for row in selected] == ["b1", "b2"]

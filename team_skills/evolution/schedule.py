@@ -77,13 +77,20 @@ async def evolution_tick(services, *, tenant_id: str) -> dict:
         )
         if latest is not None and (now - latest).total_seconds() < interval:
             return {"state": "waiting"}
-        if config.get("ma_evidence_ranges"):
+        connection_id = ""
+        if ranges := config.get("ma_evidence_ranges"):
             from .evidence_range import range_inputs
-            eligible = await range_inputs(conn, EvolutionRepository(services.tx), services.tx, {
-                "config": config.config, "accepted_at": now.isoformat(),
-            }, scheduling=True)
-            if not eligible:
-                return {"state": "insufficient_sessions"}
+            repo = EvolutionRepository(services.tx)
+            selection = {"config": config.config, "accepted_at": now.isoformat()}
+            if not await range_inputs(conn, repo, services.tx, selection, scheduling=True):
+                # A single older Session must not keep a different connection's
+                # ready batch for a same-name Skill from ever being selected.
+                for connection_id in dict.fromkeys(rule["connection_id"] for rule in ranges):
+                    if await range_inputs(conn, repo, services.tx, {**selection, "connection_id": connection_id},
+                                          scheduling=True):
+                        break
+                else:
+                    return {"state": "insufficient_sessions"}
         else:
             counts = await _legacy_counts(conn, services.tx.pool.schema)
             min_sessions = max(0, int(config.get("min_group_sessions") or 0))
@@ -103,6 +110,7 @@ async def evolution_tick(services, *, tenant_id: str) -> dict:
             payload={
                 "session_ids": [], "actor": "scheduler", "config": config.config,
                 "config_revision": config.revision, "accepted_at": now.isoformat(),
+                **({"connection_id": connection_id} if connection_id else {}),
             },
         )
         return {"state": "enqueued", "job_id": command["command_id"]}
