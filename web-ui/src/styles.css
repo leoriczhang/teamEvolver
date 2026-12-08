@@ -195,19 +195,15 @@ select,
 .app-shell {
   isolation: isolate;
   min-width: 0;
-  height: calc(100dvh - 36px);
-  max-width: 1760px;
-  margin: 18px auto;
-  width: calc(100% - 42px);
-  padding: 8px;
-  border: 1px solid #ffffffc9;
-  border-radius: 24px;
-  background: linear-gradient(155deg, #efecf2, #eae9ec 63%, #eeedf0);
-  box-shadow: 0 18px 58px #34303b24;
+  height: 100dvh;
+  width: 100%;
+  background: var(--surface);
 }
 
 .app-sidebar {
   width: 219px;
+  border-inline-end: 1px solid var(--sidebar-border);
+  background: linear-gradient(155deg, #efecf2, #eae9ec 63%, #eeedf0);
 }
 
 .sidebar-nav-section + .sidebar-nav-section {
@@ -233,7 +229,6 @@ select,
 
 .app-main {
   min-width: 0;
-  border-radius: 18px;
   background: var(--surface);
   scrollbar-gutter: stable;
 }
@@ -416,21 +411,8 @@ select,
 }
 
 @media (max-width: 760px) {
-  .app-shell {
-    height: 100dvh;
-    width: 100%;
-    margin: 0;
-    padding: 0;
-    border: 0;
-    border-radius: 0;
-  }
-
   .app-sidebar {
     width: 54px;
-  }
-
-  .app-main {
-    border-radius: 0;
   }
 
   .app-shell[data-sidebar-collapsed="true"] .sidebar-brand-mark {
