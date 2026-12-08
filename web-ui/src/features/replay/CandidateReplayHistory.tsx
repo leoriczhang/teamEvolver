@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 
 import { api } from "@/api/client";
 import { Pill } from "@/components/common";
+import { WorkspaceHero, WorkspacePanelHeading } from "@/components/WorkspaceSections";
 import { maSessionUrl } from "@/components/maSessionLink";
 import { Button } from "@/components/ui/button";
 import type { ReplaySide } from "@/features/replay/api/client";
@@ -71,7 +72,7 @@ function Side({ side, baseline }: { side?: ReplaySide; baseline: boolean }) {
   const checklist = side?.checklist_report;
   const title = baseline ? (side?.source === "original_session" ? "原会话" : "基线") : "候选回放";
   return <section aria-label={title} className={`min-w-0 rounded-lg border border-border border-t-2 p-4 ${baseline
-    ? "border-t-muted-foreground bg-surface-subtle" : "border-t-accent bg-surface"}`}>
+    ? "replay-compare-base" : "replay-compare-candidate"}`}>
     <h4 className="font-semibold">{title}</h4>
     <div className="mt-2 min-h-12 text-xs">
       {link ? <a href={link} target="_blank" rel="noreferrer"
@@ -113,9 +114,30 @@ export default function CandidateReplayHistory({ active, initialRunId }: { activ
   const [list, setList] = useState<{ runs: CandidateReplayRun[]; has_more: boolean } | null>(null);
   const [detail, setDetail] = useState<Detail | null>(null);
   const [error, setError] = useState("");
+  const [listError, setListError] = useState("");
   const [refresh, setRefresh] = useState(0);
   useEffect(() => {
     if (!active) return;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    setListError("");
+    async function load() {
+      try {
+        const value = await api<{ runs: CandidateReplayRun[]; has_more: boolean }>(
+          `/api/replays/skill?limit=${PAGE_SIZE}&offset=${page * PAGE_SIZE}`, { signal: controller.signal });
+        if (controller.signal.aborted) return;
+        setList(value);
+        setListError("");
+        if (value.runs.some(run => PENDING.includes(run.status))) timer = setTimeout(load, 15_000);
+      } catch (e) {
+        if (!controller.signal.aborted) setListError(e instanceof Error ? e.message : "读取回放记录失败");
+      }
+    }
+    void load();
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [active, page, refresh]);
+  useEffect(() => {
+    if (!active || !selected) return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     setError("");
@@ -126,12 +148,6 @@ export default function CandidateReplayHistory({ active, initialRunId }: { activ
           if (controller.signal.aborted) return;
           setDetail(value);
           if (PENDING.includes(value.status)) timer = setTimeout(load, 15_000);
-        } else {
-          const value = await api<{ runs: CandidateReplayRun[]; has_more: boolean }>(
-            `/api/replays/skill?limit=${PAGE_SIZE}&offset=${page * PAGE_SIZE}`, { signal: controller.signal });
-          if (controller.signal.aborted) return;
-          setList(value);
-          if (value.runs.some(run => PENDING.includes(run.status))) timer = setTimeout(load, 15_000);
         }
         setError("");
       } catch (e) {
@@ -140,33 +156,61 @@ export default function CandidateReplayHistory({ active, initialRunId }: { activ
     }
     void load();
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [active, page, selected, refresh]);
+  }, [active, selected, refresh]);
 
-  return <div className="mx-auto max-w-[1200px] space-y-4 px-[22px] py-[22px]">
-    <div className="content-toolbar">
-      <div>
-        {selected ? <Button variant="outline" size="sm" onClick={() => setSelected(null)}>
-          <ArrowLeft className="mr-1 size-4" />返回回放记录</Button>
-          : <div className="flex items-center gap-2 font-semibold"><History className="size-4 text-accent" />候选回放记录</div>}
-      </div>
-      <Button variant="outline" size="sm" onClick={() => setRefresh(n => n + 1)}>刷新</Button>
-    </div>
-    {error && <p role="alert" className="rounded-lg border border-border bg-surface p-3 text-sm text-destructive">{error}</p>}
+  return <div className="workspace-page">
+    <WorkspaceHero icon={History} label="REPLAY HISTORY" title="候选回放记录"
+      description="每条记录保留当时提交的候选组合和结果，后续更新不会覆盖历史。"
+      actions={<Button variant="outline" size="sm" onClick={() => setRefresh(n => n + 1)}>刷新</Button>} />
+    <div className="workspace-library">
+      <aside className="workspace-panel workspace-directory" aria-label="回放目录">
+        <WorkspacePanelHeading title="回放目录" actions={<span className="workspace-caption">第 {page + 1} 页</span>} />
+        {listError && <p role="alert" className="workspace-directory-notice text-destructive">{listError}</p>}
+        <ul className="workspace-directory-list">
+          {list?.runs.map(run => <li key={run.run_id}><button type="button" aria-pressed={run.run_id === selected}
+            onClick={() => { if (run.run_id !== selected) { setError(""); setDetail(null); setSelected(run.run_id); } }}
+            className="workspace-directory-item">
+            <span className="workspace-icon workspace-lavender"><History aria-hidden="true" size={16} /></span>
+            <span className="workspace-directory-copy">
+              <strong>{run.title || run.subject_id}</strong>
+              <small>{timeFormat.format(new Date(run.created_at))}</small>
+              <small>{replayHistoryState(run).label}</small>
+            </span>
+            <ChevronRight className="size-4 text-muted-foreground" aria-hidden="true" />
+          </button></li>)}
+        </ul>
+        {!listError && !list && <p className="p-4 text-sm text-muted-foreground">正在读取回放记录…</p>}
+        {list?.runs.length === 0 && <p className="p-4 text-sm text-muted-foreground">暂无回放记录。</p>}
+        {(page > 0 || list?.has_more) && <div className="workspace-panel-heading">
+          <Button size="sm" variant="outline" disabled={page === 0} onClick={() => { setList(null); setPage(n => n - 1); }}>上一页</Button>
+          <Button size="sm" variant="outline" disabled={!list?.has_more} onClick={() => { setList(null); setPage(n => n + 1); }}>下一页</Button>
+        </div>}
+      </aside>
+      <div className="dataset-detail-stack" aria-label="回放详情">
+        {selected && <div className="workspace-tools"><Button variant="outline" size="sm" onClick={() => { setSelected(null); setError(""); }}>
+          <ArrowLeft aria-hidden="true" className="size-4" />返回回放记录
+        </Button></div>}
+        {error && <p role="alert" className="workspace-panel p-3 text-sm text-destructive">{error}</p>}
     {selected ? detail?.run_id === selected ? <>
-      <section className="space-y-3 rounded-xl border border-border bg-surface p-4">
+      <section className="workspace-panel overflow-hidden">
+        <header className="workspace-detail-heading">
+        <div className="workspace-kicker">REPLAY / {detail.run_id}</div>
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-base font-semibold">{detail.cases[0]?.title || detail.title || detail.treatment || detail.subject_id}</h2>
+          <h2>{detail.cases[0]?.title || detail.title || detail.treatment || detail.subject_id}</h2>
           <RunState run={detail} />
         </div>
-        <div className="break-all font-mono text-xs text-muted-foreground">{detail.run_id}</div>
         <p className="text-xs text-muted-foreground">开始 {timeFormat.format(new Date(detail.created_at))}
           {detail.finished_at && ` · 结束 ${timeFormat.format(new Date(detail.finished_at))}`} · 北京时间</p>
+        </header>
+        <div className="space-y-2 p-4">
         <h3 className="text-sm font-semibold">本次回放固定的候选技能 · {detail.members.length} 个</h3>
         <SkillGroup members={detail.members} detail />
         {detail.reason && detail.reason !== "completed" && <p className="break-words text-xs text-muted-foreground">{detail.reason}</p>}
+        </div>
       </section>
-      {detail.cases.map((item, index) => <article key={item.case_id} className="space-y-3 rounded-xl border border-border bg-surface p-4">
-        <h3 className="text-sm font-semibold">用例 {index + 1}{item.title && ` · ${item.title}`}</h3>
+      {detail.cases.map((item, index) => <article key={item.case_id} className="workspace-panel overflow-hidden">
+        <div className="workspace-panel-heading"><h3>用例 {index + 1}{item.title && ` · ${item.title}`}</h3></div>
+        <div className="space-y-3 p-4">
         {item.query && <details className="text-xs text-muted-foreground">
           <summary className="cursor-pointer">查看回放任务</summary>
           <p className="mt-2 whitespace-pre-wrap break-words">{item.query}</p>
@@ -175,30 +219,14 @@ export default function CandidateReplayHistory({ active, initialRunId }: { activ
           原会话按实际交互统计，回放可能合并原任务；轮次和用量供对照。
         </p>}
         <div className="grid gap-3 md:grid-cols-2"><Side side={item.baseline} baseline /><Side side={item.candidate} baseline={false} /></div>
+        </div>
       </article>)}
       {!detail.cases.length && <p className="text-sm text-muted-foreground">这次评估没有执行回放用例。</p>}
-    </> : !error && <p className="text-sm text-muted-foreground">正在读取回放详情…</p> : <>
-      <p className="text-sm text-muted-foreground">每条记录保留当时提交的候选组合和结果。候选更新后，历史回放仍可查看。</p>
-      <section className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-surface">
-        {list?.runs.map(run => <button type="button" key={run.run_id}
-          onClick={() => { setDetail(null); setSelected(run.run_id); }}
-          className="grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-4 py-3 text-left hover:bg-surface-subtle">
-          <div className="min-w-0 space-y-2">
-            <div className="flex flex-wrap items-center gap-2"><span className="font-semibold">{run.title || run.subject_id}</span><RunState run={run} /></div>
-            <SkillGroup members={run.members} />
-            <p className="break-words text-xs text-muted-foreground">{timeFormat.format(new Date(run.created_at))} · 北京时间</p>
-            <p className="break-all font-mono text-[11px] text-muted-foreground">{run.run_id}</p>
-          </div>
-          <ChevronRight className="size-4 text-muted-foreground" />
-        </button>)}
-        {!error && !list && <p className="p-4 text-sm text-muted-foreground">正在读取回放记录…</p>}
-        {list?.runs.length === 0 && <p className="p-4 text-sm text-muted-foreground">暂无回放记录。</p>}
-      </section>
-      {(page > 0 || list?.has_more) && <div className="flex items-center justify-end gap-2">
-        <Button size="sm" variant="outline" disabled={page === 0} onClick={() => { setList(null); setPage(n => n - 1); }}>上一页</Button>
-        <span className="text-xs text-muted-foreground">第 {page + 1} 页</span>
-        <Button size="sm" variant="outline" disabled={!list?.has_more} onClick={() => { setList(null); setPage(n => n + 1); }}>下一页</Button>
+    </> : !error && <p className="workspace-panel p-4 text-sm text-muted-foreground">正在读取回放详情…</p> :
+      <div className="workspace-panel workspace-placeholder"><History size={26} aria-hidden="true" />
+        <h2>原会话与候选对照</h2><p>选择一条回放，查看用例、验收结果和原始会话。</p>
       </div>}
-    </>}
+      </div>
+    </div>
   </div>;
 }

@@ -6,9 +6,10 @@ ListViewport,
 PaginationControls,
 Panel,
 Pill,
-StatCard,
 usePagedItems,
 } from "@/components/common";
+import { WorkspaceHero, WorkspaceMetrics } from "@/components/WorkspaceSections";
+import { Activity, FileDiff, Layers, MessagesSquare } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { type EvolveHistoryCycle } from "@/features/skills/api/client";
@@ -89,8 +90,12 @@ export default function AuditView({ active }: { active: boolean }) {
   const cyclePager = usePagedItems(cycles);
 
   return (
-    <div className="mx-auto max-w-[1200px] px-[22px] py-[22px]">
-      <div className="mb-5 flex flex-wrap items-center justify-end gap-2">
+    <div className="workspace-page audit-page">
+      <WorkspaceHero icon={Activity} tone="rose" label="EVOLUTION AUDIT" title="追踪每一轮进化"
+        description="从来源会话追到候选、上传结果和周期事件。未完成任务每 5 秒自动刷新。" />
+      <div className="workspace-tools">
+        <span className="workspace-caption">仅展示 Skill 进化周期</span>
+        <div className="flex flex-wrap items-center gap-2">
         <Input
             value={sessionId}
             placeholder="按 session_id 过滤"
@@ -110,17 +115,14 @@ export default function AuditView({ active }: { active: boolean }) {
             ))}
         </select>
         <Button variant="outline" size="sm" onClick={search} disabled={loading}>查询</Button>
+        </div>
       </div>
-      <p className="mb-4 text-xs text-muted-foreground">
-        仅展示 Skill 进化周期，目录检查和模型测试等辅助任务不计入。未完成任务每 5 秒自动刷新。
-      </p>
-
-      <div className="mb-5 grid grid-cols-[repeat(auto-fit,minmax(160px,1fr))] gap-3.5">
-        <StatCard label="周期数" value={cycles.length} />
-        <StatCard label="涉及会话" value={sessions} />
-        <StatCard label="上传技能" value={uploaded} />
-        <StatCard label="排队候选" value={queued} />
-      </div>
+      <WorkspaceMetrics label="进化审计统计" items={[
+        { label: "周期数", value: cycles.length, Icon: Activity },
+        { label: "涉及会话", value: sessions, Icon: MessagesSquare },
+        { label: "上传技能", value: uploaded, Icon: Layers },
+        { label: "排队候选", value: queued, Icon: FileDiff },
+      ]} />
 
       <Panel title="审计时间线" count={`${cycles.length} 个周期`}>
         {!cycles.length ? (

@@ -2,13 +2,12 @@ import { api } from "@/api/client";
 import { EntityReferences } from "@/components/EntityReferences";
 import {
 Empty,
-ListViewport,
 PaginationControls,
 Panel,
 Pill,
-StatCard,
 usePagedItems,
 } from "@/components/common";
+import { WorkspaceHero, WorkspaceMetrics } from "@/components/WorkspaceSections";
 import { Button } from "@/components/ui/button";
 import { type EvalResult } from "@/features/replay/api/client";
 import { hydrateCandidates,mergeCandidateFeedback,type Candidate,type CandidateFeedback } from "@/features/skills/api/client";
@@ -19,6 +18,7 @@ import CandidateModal from "@/features/skills/dashboard/CandidateModal";
 import { candidateExperiencePaths } from "@/features/skills/experiencePaths";
 import { toastErr,toastOk } from "@/lib/toast";
 import { useCallback,useEffect,useRef,useState,type ReactNode } from "react";
+import { ArrowUpRight, CheckCircle2, ClipboardCheck, FileDiff, FlaskConical, RefreshCw } from "lucide-react";
 
 function candidateName(c: Candidate): string {
   return c.skill_name || c.candidate_skill_name || c.candidate_skill?.name || c.job_id;
@@ -290,56 +290,32 @@ export default function CandidateReviewView({ active, canManage = false, initial
   const candPager = usePagedItems(cands);
 
   return (
-    <div className="mx-auto max-w-[1200px] px-[22px] py-[22px]">
-      <div className="content-toolbar">
-        <div className="text-[12px] font-[700] text-[#464c5e]">
-          {isHistory ? "正在查看已处理候选" : "正在查看待处理候选"}
+    <div className="workspace-page candidate-review-page">
+      <WorkspaceHero icon={ClipboardCheck} tone="honey" label="SKILL REVIEW"
+        title="核对改动与回放证据" description="打开候选对照版本，查看评估结果和发布记录。"
+        actions={<Button variant="outline" size="sm" onClick={refresh} disabled={loading}>
+          <RefreshCw aria-hidden="true" className="size-4" />刷新
+        </Button>} />
+      <div className="workspace-tools">
+        <div className="workspace-switch" role="group" aria-label="候选状态">
+          <button type="button" aria-pressed={scope === "open"} onClick={() => setScope("open")}>待处理</button>
+          <button type="button" aria-pressed={scope === "processed"} onClick={() => setScope("processed")}>已处理/历史</button>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            variant={scope === "open" ? "default" : "outline"}
-            size="sm"
-            onClick={() => setScope("open")}
-          >
-            待处理
-          </Button>
-          <Button
-            variant={scope === "processed" ? "default" : "outline"}
-            size="sm"
-            onClick={() => setScope("processed")}
-          >
-            已处理/历史
-          </Button>
-          <Button variant="outline" size="sm" onClick={refresh} disabled={loading}>
-            刷新
-          </Button>
-        </div>
+        <a className="workspace-related-link" href="?view=datasets&dataset_purpose=candidate_source">候选来源数据集<ArrowUpRight size={14} aria-hidden="true" /></a>
       </div>
-
-      <div className="mb-[18px] grid grid-cols-[repeat(auto-fit,minmax(160px,1fr))] gap-3.5">
-        <StatCard label={isHistory ? "历史候选" : "待评审候选"} value={cands.length} />
-        <StatCard label={isHistory ? "已发布" : "已完成评估"} value={isHistory ? published : evaluated} />
-        <StatCard label={isHistory ? "已驳回" : "可采纳"} value={isHistory ? rejected : recommended} />
-        <StatCard label={isHistory ? "带验证证据" : "待改善或证据不足"} value={isHistory ? evaluated : risky} />
-      </div>
+      <WorkspaceMetrics label="候选评审统计" items={[
+        { label: isHistory ? "历史候选" : "待评审候选", value: cands.length, Icon: FileDiff },
+        { label: isHistory ? "已发布" : "已完成评估", value: isHistory ? published : evaluated, Icon: FlaskConical },
+        { label: isHistory ? "已驳回" : "可采纳", value: isHistory ? rejected : recommended, Icon: CheckCircle2 },
+        { label: isHistory ? "带验证证据" : "待改善或证据不足", value: isHistory ? evaluated : risky, Icon: ClipboardCheck },
+      ].map(item => ({ ...item, value: loading && !cands.length ? "—" : item.value }))} />
 
       <Panel title={isHistory ? "已处理/历史候选" : "评审队列"} count={`${cands.length} 个`}>
         {!cands.length ? (
-          <Empty>{isHistory ? "暂无已处理候选。" : "暂无待发布候选。"}</Empty>
+          <Empty>{loading ? "正在读取候选…" : isHistory ? "暂无已处理候选。" : "暂无待发布候选。"}</Empty>
         ) : (
           <>
-            <ListViewport>
-              <Table
-                headers={[
-                  "技能",
-                  "动作",
-                  "状态",
-                  "回放状态",
-                  "客观结论",
-                  "用户标记",
-                  "操作",
-                ]}
-              >
+            <ul className="candidate-review-grid">
                 {candPager.items.map((c) => {
                   const ev = evalCache[c.job_id] || c.evaluation;
                   const busy = !!evaluating[c.job_id] || c.review_status === "validating";
@@ -349,24 +325,25 @@ export default function CandidateReviewView({ active, canManage = false, initial
                   const decisionReason = c.decision_reason || c.decision?.reason || "";
                   const decidedAt = shortTime(c.decided_at || c.decision?.decided_at);
                   return (
-                    <tr key={c.job_id}>
-                      <td className="link border-b border-line px-4 py-2.5 align-top" onClick={() => openCandidate(c.job_id)}>
-                        <div className="font-semibold">{candidateName(c)}</div>
-                        {candidateExperiencePaths(c).length > 0 && <Pill tone="blue">经验 Markdown</Pill>}
-                        <div className="mt-1 text-xs text-muted-foreground">{candidateBaseline(c)}</div>
-                        {(c.bundle_diff?.changed_count || 0) > 0 && (
-                          <div className="mt-1">
-                            <Pill tone="blue">变更 {c.bundle_diff?.changed_count} 个文件</Pill>
-                          </div>
-                        )}
-                        <div className="mt-1 max-w-[320px] truncate text-xs text-muted-foreground" title={c.rationale || c.job_id}>
-                          <EntityReferences text={c.rationale || c.job_id} connectionId={c.baseline?.connection_id} />
+                    <li key={c.job_id} className="candidate-review-card">
+                      <header>
+                        <span className="workspace-icon workspace-honey"><FileDiff size={16} aria-hidden="true" /></span>
+                        <div className="min-w-0">
+                          <button type="button" className="candidate-card-title" onClick={() => openCandidate(c.job_id)}>{candidateName(c)}</button>
+                          <p className="workspace-caption">{candidateBaseline(c)}</p>
                         </div>
-                      </td>
-                      <Td><Pill tone="blue">{c.proposed_action || "-"}</Pill></Td>
-                      <Td>
+                        <div className="candidate-card-status">{candidateStatusBadge(c)}</div>
+                      </header>
+                      <p className="candidate-card-rationale" title={c.rationale || c.job_id}>
+                        <EntityReferences text={c.rationale || c.job_id} connectionId={c.baseline?.connection_id} />
+                      </p>
+                      <div className="candidate-card-meta">
+                        {c.proposed_action && <Pill tone="blue">{c.proposed_action}</Pill>}
+                        {candidateExperiencePaths(c).length > 0 && <Pill tone="blue">经验 Markdown</Pill>}
+                        {!!c.bundle_diff?.changed_count && <Pill tone="blue">变更 {c.bundle_diff.changed_count} 个文件</Pill>}
+                      </div>
+                      <div className="candidate-card-evidence">
                         <div className="flex flex-col items-start gap-1">
-                          {candidateStatusBadge(c)}
                           {c.operation_error && <Pill tone="red">
                             {c.operation_error.phase === "publish" ? "发布失败" : "评估任务失败"}
                           </Pill>}
@@ -377,8 +354,7 @@ export default function CandidateReviewView({ active, canManage = false, initial
                             </span>
                           )}
                         </div>
-                      </Td>
-                      <Td>
+                        <div className="flex flex-wrap gap-1.5">
                         {busy ? (
                           <Pill tone="amber">
                             {c.publication_pending ? "发布中…" : `评估中${c.replay_progress ? ` ${c.replay_progress.completed}/${c.replay_progress.total}` : "…"}`}
@@ -387,34 +363,30 @@ export default function CandidateReviewView({ active, canManage = false, initial
                           {ev.status === "blocked" ? "评估受阻" : issue ? "回放失败" : "评估结束"}
                         </Pill> : <Pill tone="gray">待评估</Pill>}
                         {(ev?.static_validation || c.static_validation) && (
-                          <div className="mt-1">
+                          <div>
                             <Pill tone={(ev?.static_validation || c.static_validation)?.passed ? "green" : "red"}>
                               静态检查{(ev?.static_validation || c.static_validation)?.passed ? "通过" : "失败"}
                             </Pill>
                           </div>
                         )}
                         {!busy && issue && <div className="mt-1 max-w-[220px] truncate text-[11px] text-destructive" title={issue}>{issue}</div>}
-                      </Td>
-                      <Td>
                         {!busy && ev ? (
                           verdict === "accept" || ev.recommended_publish ? <Pill tone="green">验证通过</Pill>
                             : verdict === "inconclusive" ? <Pill tone="amber">无法确定</Pill>
                             : verdict === "reject" ? <Pill tone="red">未通过</Pill>
                             : <Pill tone="amber">无法确定</Pill>
-                        ) : (
-                          <span className="text-xs text-muted-foreground">—</span>
-                        )}
-                      </Td>
-                      <Td>
+                        ) : null}
+                        </div>
+                      </div>
+                      <div className="candidate-card-feedback">
                         <CandidateFeedbackControls
                           jobId={c.job_id}
                           feedback={c.feedback}
                           readOnly={processed || !canManage}
                           onSaved={handleFeedbackSaved}
                         />
-                      </Td>
-                      <Td>
-                        <div className="flex flex-wrap gap-1.5">
+                      </div>
+                        <footer className="candidate-card-actions">
                           {processed || !canManage ? (
                             <Button variant="outline" size="sm" onClick={() => openCandidate(c.job_id)}>
                               查看详情
@@ -425,16 +397,14 @@ export default function CandidateReviewView({ active, canManage = false, initial
                                 {busy ? "评估中…" : "重新评估"}
                               </Button>
                               <Button size="sm" disabled={busy} onClick={() => openCandidate(c.job_id)}>查看回放并发布</Button>
-                              <Button variant="destructive" size="sm" onClick={() => rejectCandidate(c.job_id)}>驳回</Button>
+                              <Button variant="ghost" className="text-destructive" size="sm" onClick={() => rejectCandidate(c.job_id)}>驳回</Button>
                             </>
                           )}
-                        </div>
-                      </Td>
-                    </tr>
+                        </footer>
+                    </li>
                   );
                 })}
-              </Table>
-            </ListViewport>
+            </ul>
             <PaginationControls {...candPager} onPageChange={candPager.setPage} />
           </>
         )}
@@ -461,25 +431,4 @@ export default function CandidateReviewView({ active, canManage = false, initial
       />
     </div>
   );
-}
-
-function Table({ headers, children }: { headers: string[]; children: ReactNode }) {
-  return (
-    <table className="w-full border-collapse">
-      <thead>
-        <tr>
-          {headers.map((h) => (
-            <th key={h} className="border-b border-line px-4 py-2.5 text-left text-xs font-semibold text-muted-foreground">
-              {h}
-            </th>
-          ))}
-        </tr>
-      </thead>
-      <tbody>{children}</tbody>
-    </table>
-  );
-}
-
-function Td({ children }: { children: ReactNode }) {
-  return <td className="border-b border-line px-4 py-2.5 align-top">{children}</td>;
 }

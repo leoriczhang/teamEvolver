@@ -1,5 +1,7 @@
 import { api } from "@/api/client";
-import { PaginationControls,Panel,StatCard } from "@/components/common";
+import { PaginationControls,Panel } from "@/components/common";
+import { WorkspaceHero, WorkspaceMetrics } from "@/components/WorkspaceSections";
+import { CircleCheck, Filter, MessagesSquare, SlidersHorizontal } from "lucide-react";
 import { type SessionFilterAuditResp } from "@/features/sessions/api/client";
 import SessionFiltersBar from "@/features/sessions/components/SessionFilters";
 import SessionTable from "@/features/sessions/components/SessionTable";
@@ -36,13 +38,15 @@ export default function SessionFilterView({ active }: { active: boolean }) {
   const heuristicMode = stats?.modes?.heuristic || 0;
 
   return (
-    <div className="mx-auto max-w-[1200px] px-[22px] py-[22px]">
-      <div className="mb-5 grid grid-cols-[repeat(auto-fit,minmax(160px,1fr))] gap-3.5">
-        <StatCard label="总判别数" value={stats?.total ?? "—"} />
-        <StatCard label="进入进化" value={valuable} />
-        <StatCard label="过滤闲聊" value={chitchat} />
-        <StatCard label="模型 / 规则" value={`${modelMode} / ${heuristicMode}`} />
-      </div>
+    <div className="workspace-page">
+      <WorkspaceHero icon={Filter} tone="rose" label="SESSION SCREENING" title="查看会话判别结果"
+        description="按状态、价值和时间定位记录，核对哪些会话进入了进化。" />
+      <WorkspaceMetrics label="会话判别统计" items={[
+        { label: "总判别数", value: stats?.total ?? "—", Icon: MessagesSquare },
+        { label: "进入进化", value: stats ? valuable : "—", Icon: CircleCheck },
+        { label: "过滤闲聊", value: stats ? chitchat : "—", Icon: Filter },
+        { label: "模型 / 规则", value: stats ? `${modelMode} / ${heuristicMode}` : "—", Icon: SlidersHorizontal },
+      ]} />
 
       <Panel
         title="判别明细"
@@ -50,6 +54,7 @@ export default function SessionFilterView({ active }: { active: boolean }) {
       >
         <SessionFiltersBar value={filters} onApply={setFilters} showCase={false} />
         <SessionTable
+          compact
           rows={sessions.rows}
           emptyText={sessions.error ? "加载失败：" + sessions.error : "暂无判别记录"}
         />

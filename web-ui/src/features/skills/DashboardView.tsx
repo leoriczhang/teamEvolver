@@ -6,7 +6,6 @@ ListViewport,
 PaginationControls,
 Panel,
 Pill,
-StatCard,
 usePagedItems,
 } from "@/components/common";
 import { Button } from "@/components/ui/button";
@@ -20,14 +19,13 @@ import SessionTable from "@/features/sessions/components/SessionTable";
 import { useSessionList,type SessionListFilters } from "@/features/sessions/hooks/useSessionList";
 import { hydrateCandidates,mergeCandidateFeedback,type Candidate,type CandidateFeedback,type SkillListResp,type StatusResp } from "@/features/skills/api/client";
 import { runSkillCommand } from "@/features/skills/api/skillJobs";
-import { candidateBaseline } from "@/features/skills/provenance";
 import { bindingStatus } from "@/features/skills/bindingStatus";
 import CandidateModal from "@/features/skills/dashboard/CandidateModal";
+import { OverviewAnalysis, OverviewMetrics, OverviewQueue } from "@/features/skills/dashboard/OverviewPanels";
 import SessionModal,{ type SessTab } from "@/features/skills/dashboard/SessionModal";
 import SetupChecklist from "@/features/skills/dashboard/SetupChecklist";
 import SkillVersionModal from "@/features/skills/dashboard/SkillVersionModal";
 import SkillEditModal from "@/features/skills/skills/SkillEditModal";
-import { candidateExperiencePaths, EXPERIENCE_PREFIX } from "@/features/skills/experiencePaths";
 import { toastErr,toastOk } from "@/lib/toast";
 import { useCallback,useEffect,useRef,useState,type ReactNode } from "react";
 
@@ -392,12 +390,13 @@ export default function DashboardView({
   const skillPager = usePagedItems(skillNames);
   const candPager = serverPager(candidatePage, candidateTotal, cands.length);
   const sessPager = serverPager(sessions.page, sessions.total, sessions.rows?.length || 0);
+  const sessionFiltered = Object.entries(sessFilters).some(([key, value]) =>
+    !!value && key !== "sort_by" && key !== "order");
 
   return (
-    <div className="mx-auto max-w-[1200px] px-[22px] py-[22px]">
-      {/* header */}
-      <div className="content-toolbar">
-        <div className="flex items-center gap-2 text-[12px] font-[700] text-[#464c5e]">
+    <div className="workspace-page overview-page">
+      <div className="workspace-tools">
+        <div className="flex items-center gap-2 text-sm font-semibold">
           <Dot state={status ? (running ? "run" : "on") : "err"} />
           {status ? (running ? "进化任务运行中" : "进化服务空闲") : "进化服务不可达"}
         </div>
@@ -417,16 +416,9 @@ export default function DashboardView({
         </div>
       </div>
 
-      {/* stats */}
-      <div className="mb-[18px] grid grid-cols-[repeat(auto-fit,minmax(160px,1fr))] gap-3.5">
-        <StatCard label="运行状态" value={status ? (running ? "进化中" : "空闲") : "不可达"} />
-        <StatCard label="已入库会话" value={sessions.total} />
-        <StatCard label="已注册技能" value={skillList?.skills.length ?? "—"} />
-        <StatCard
-          label="存储连接"
-          value={storage ? (storage.reachable ? "正常" : "异常") : "—"}
-        />
-      </div>
+      <OverviewMetrics filtered={sessionFiltered} sessions={sessions.rows ? sessions.total : undefined}
+        skills={skillList?.skills.length} candidates={candidateTotal}
+        running={status ? (running ? "进化中" : "空闲") : "不可达"} />
 
       {/* first-run setup guidance (hidden once every step is done) */}
       <SetupChecklist active={active} onNavigate={onNavigate} />
@@ -436,9 +428,12 @@ export default function DashboardView({
         onClose={() => setDatasetSelection(null)}
         onSaved={() => { setDatasetSelection(null); onNavigate("datasets"); }}
       />}
-      {/* sessions (unified list) */}
+      <div className="overview-columns">
+        <div className="overview-main">
+        <OverviewAnalysis sessions={sessions} />
       <Panel
         title="会话"
+        className="overview-sessions"
         count={
           sessions.rows
             ? `${sessions.total} 条`
@@ -453,8 +448,10 @@ export default function DashboardView({
           value={sessFilters}
           onApply={setSessFilters}
           skillOptions={sessions.skillCounts}
-          actions={
-            <div className="flex items-center gap-2">
+        />
+        <details className="overview-batch">
+          <summary>批量操作与导出{selectedSessIds.length > 0 && ` · 已选 ${selectedSessIds.length} 条`}</summary>
+          <div className="flex flex-wrap items-center gap-2">
               <Button variant="outline" size="sm" disabled={!selectedSessIds.length}
                 onClick={() => setDatasetSelection({ selection: { session_ids: [...selectedSessIds] }, count: selectedSessIds.length })}>
                 选中存为数据集
@@ -499,22 +496,10 @@ export default function DashboardView({
                   清空勾选
                 </Button>
               )}
-            </div>
-          }
-        />
+          </div>
+        </details>
         {sessions.stats && (
-          <div className="mb-2 flex flex-wrap items-center gap-x-4 gap-y-1 rounded-md border border-border bg-background/60 px-3 py-1.5 text-xs text-muted-foreground">
-            <span>
-              共 <span className="font-semibold text-foreground">{sessions.stats.total}</span> 条
-            </span>
-            <span>
-              Good <span className="font-semibold text-green-600">{sessions.stats.good}</span> ·
-              Bad <span className="font-semibold text-red-600">{sessions.stats.bad}</span>
-            </span>
-            <span>
-              有价值 <span className="font-semibold text-foreground">{sessions.stats.valuable}</span>{" "}
-              · 闲聊 <span className="font-semibold text-foreground">{sessions.stats.chitchat}</span>
-            </span>
+          <div className="border-b border-line px-4 py-2 text-xs text-muted-foreground">
             <span>
               平均分{" "}
               <span className="font-mono font-semibold text-foreground">
@@ -524,6 +509,7 @@ export default function DashboardView({
           </div>
         )}
         <SessionTable
+          compact
           rows={sessions.rows}
           emptyText={
             sessions.loading
@@ -553,113 +539,11 @@ export default function DashboardView({
         />
         <PaginationControls {...sessPager} onPageChange={sessions.setPage} />
       </Panel>
-
-      {/* candidates */}
-      <Panel title="待发布候选" count={candidateTotal ? `${candidateTotal} 个` : ""}>
-        {!cands.length ? (
-          <Empty>暂无待发布候选</Empty>
-        ) : (
-          <>
-            <ListViewport>
-              <Table
-                headers={[
-                  "技能",
-                  "动作",
-                  "回放状态",
-                  "客观结论",
-                  "操作",
-                ]}
-              >
-                {cands.map((c) => {
-              const ev = evalCache[c.job_id] || c.evaluation;
-              const busy = evaluating[c.job_id] || c.review_status === "validating";
-              const verdict = ev?.replay?.verdict;
-              const experiencePaths = candidateExperiencePaths(c);
-              const open = () => openCandidate(c.job_id);
-              return (
-                <tr key={c.job_id}>
-                  <td className="link border-b border-line px-4 py-2.5 align-top" onClick={open}>
-                    {c.skill_name}
-                    <div className="mt-1 text-xs text-muted-foreground">{candidateBaseline(c)}</div>
-                    {experiencePaths.length > 0 && <div className="mt-1">
-                      <Pill tone="blue">经验 Markdown · {experiencePaths.length}</Pill>
-                      <div className="mt-1 break-all text-xs text-muted-foreground">
-                        {experiencePaths.map(path => path.slice(EXPERIENCE_PREFIX.length)).join("、")}
-                      </div>
-                    </div>}
-                  </td>
-                  <Td>
-                    <Pill tone="blue">{c.proposed_action || "-"}</Pill>
-                  </Td>
-                  <td className="link border-b border-line px-4 py-2.5 align-top" onClick={open}>
-                    {busy ? (
-                      <Pill tone="amber">
-                        {c.publication_pending ? "发布中…" : `评估中${c.replay_progress ? ` ${c.replay_progress.completed}/${c.replay_progress.total}` : "…"}`}
-                      </Pill>
-                    ) : c.operation_error ? (
-                      <Pill tone="red">{c.operation_error.phase === "publish" ? "发布失败" : "评估任务失败"}</Pill>
-                    ) : ev ? (
-                      <Pill tone={ev.replay?.error ? "amber" : "blue"}>
-                        {ev.replay?.error
-                          ? ev.replay.validation_method === "candidate_execution" ? "候选执行失败" : "回放失败"
-                          : "评估结束"}
-                      </Pill>
-                    ) : (
-                      <Pill tone="gray">待评估</Pill>
-                    )}
-                  </td>
-                  <td className="link border-b border-line px-4 py-2.5 align-top" onClick={open}>
-                    {!busy && ev ? (
-                      ev.replay?.validation_method === "experience_review" ? (
-                        <Pill tone="amber">历史结果 · 未回放</Pill>
-                      ) : ev.replay?.validation_method === "experience_only" ? (
-                        <Pill tone={ev.recommended_publish ? "green" : "red"}>{ev.recommended_publish ? "经验检查通过" : "经验检查未通过"}</Pill>
-                      ) : ev.replay?.validation_method === "candidate_execution" ? (
-                        <Pill tone="blue">候选执行验证 · 未对比</Pill>
-                      ) : ev.replay?.ab_verdict === "accept" && (ev.replay?.ab_completed ?? 0) > 0 ? (
-                        <Pill tone="green">指标改善</Pill>
-                      ) : verdict === "inconclusive" ? (
-                        <Pill tone="amber">无法确定</Pill>
-                      ) : verdict === "reject" ? (
-                        <Pill tone="red">未通过</Pill>
-                      ) : (
-                        <Pill tone="amber">未形成 A/B 结论</Pill>
-                      )
-                    ) : (
-                      <span className="text-xs text-muted-foreground">—</span>
-                    )}
-                  </td>
-                  <td className="border-b border-line px-4 py-2.5 align-top">
-                    <div className="flex flex-wrap gap-1.5">
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        disabled={busy}
-                        onClick={() => evaluate(c.job_id, true)}
-                      >
-                        重新评估
-                      </Button>
-                      <Button size="sm" disabled={busy} onClick={open}>
-                        查看回放并发布
-                      </Button>
-                      <Button
-                        variant="destructive"
-                        size="sm"
-                        onClick={() => rejectCandidate(c.job_id)}
-                      >
-                        驳回
-                      </Button>
-                    </div>
-                  </td>
-                </tr>
-              );
-                })}
-              </Table>
-            </ListViewport>
-            <PaginationControls {...candPager} onPageChange={setCandidatePage} />
-          </>
-        )}
-      </Panel>
+        </div>
+        <OverviewQueue candidates={cands} evaluations={evalCache} evaluating={evaluating} pager={candPager}
+          canManage={canManage} onPage={setCandidatePage} onOpen={openCandidate}
+          onEvaluate={id => void evaluate(id, true)} onReject={id => void rejectCandidate(id)} />
+      </div>
 
       {/* skill versions */}
       <Panel

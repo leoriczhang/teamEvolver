@@ -1,8 +1,9 @@
-import { ArrowLeft, ArrowRight, Download, RefreshCw } from "lucide-react";
+import { ArrowLeft, ArrowRight, CalendarDays, Download, RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { api } from "@/api/client";
 import { maSessionUrl } from "@/components/maSessionLink";
+import { WorkspaceHero } from "@/components/WorkspaceSections";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { ReplaySide } from "@/features/replay/api/client";
@@ -389,8 +390,10 @@ export default function DailyEvolutionReportView({ tenantId }: { tenantId: strin
       setTimeout(() => URL.revokeObjectURL(href), 1000);
     } catch { setExportError("HTML 导出失败，请重试。"); }
   }
-  return <div className="space-y-4">
-    <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-card px-4 py-3">
+  return <div className="workspace-page report-page">
+    <WorkspaceHero icon={CalendarDays} tone="sage" label="EVOLUTION BRIEF" title="今日改动与验证"
+      description="按日期核对 Skill 改动、验收结论和来源证据。" />
+    <div className="workspace-tools workspace-panel px-4 py-3">
       <div className="flex flex-wrap items-center gap-2">
         <label htmlFor="evolution-report-day" className="text-sm font-medium">日报日期</label>
         <Button variant="outline" size="icon" aria-label="前一天" disabled={day <= MIN_DAY} onClick={() => selectDay(shiftDay(day, -1))}><ArrowLeft /></Button>

@@ -1,20 +1,36 @@
 import { Empty,Pill } from "@/components/common";
+import { WorkspaceHero, WorkspacePanelHeading } from "@/components/WorkspaceSections";
 import { Button } from "@/components/ui/button";
 import { Dialog,DialogContent,DialogDescription,DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import {
-api,datasetPath,downloadDataset,isActiveRun,jsonBody,
-type DatasetCase,type DatasetDetail,type DatasetRun,type SessionDataset,
+api,datasetPath,datasetPurpose,downloadDataset,isActiveRun,jsonBody,listDatasetDirectory,
+type DatasetCase,type DatasetDetail,type DatasetPurpose,type DatasetRun,type SessionDataset,
 } from "@/features/replay/api/datasets";
 import DatasetSelectionDialog from "@/features/replay/datasets/DatasetSelectionDialog";
 import ReplayRunView from "@/features/replay/ReplayRunView";
 import { fmtTime } from "@/lib/format";
 import { toastErr,toastOk } from "@/lib/toast";
-import { ArrowLeft,Download,Eye,FolderOpen,Pencil,Plus,RefreshCw,Repeat2,Search,Square,Trash2 } from "lucide-react";
-import { useEffect,useState,type ReactNode } from "react";
+import { ArrowLeft,ChevronRight,Database,Download,Eye,Pencil,Plus,RefreshCw,Repeat2,Search,Square,Trash2 } from "lucide-react";
+import { useEffect,useRef,useState,type ReactNode } from "react";
 
 const SIZE = 20;
+const PURPOSES = [
+  ["candidate_source", "候选来源数据集"],
+  ["historical_regression", "历史回归数据集"],
+] as const;
+const SOURCE_MISSING: Record<string, string> = {
+  source_archive_unavailable: "来源会话归档不可用",
+  original_attachments_unavailable: "缺少可核验的原始附件",
+  requires_materials: "原始材料或共享工作区输入无法核实",
+  no_self_contained_task: "原会话不能独立执行，或证据不足",
+  source_or_checklist_unverified: "原会话或验收项引用未通过核验",
+  source_preparation_unavailable: "本次未能完成用例准备",
+  duplicate_source_input: "与本组另一条来源使用同一任务和素材，已合并计数",
+  historical_regression_overlap: "与历史回归使用同一原题，本次只执行一次",
+  material_arrived_after_task: "原始附件在后续轮次出现，当前首轮回放不能原样还原",
+};
 const th = "border-b border-line bg-muted/40 px-4 py-3 text-left text-xs font-semibold text-muted-foreground whitespace-nowrap";
 const td = "border-b border-line px-4 py-3 align-top text-sm";
 
@@ -45,43 +61,72 @@ function useDebounced(value: string) {
   return debounced;
 }
 
-export default function DatasetsView({ active }: { active: boolean }) {
-  const [replayId, setReplayId] = useState(() => new URLSearchParams(window.location.search).get("replay") || "");
-  const [datasetId, setDatasetId] = useState(() => new URLSearchParams(window.location.search).get("dataset") || "");
+function useDirectory(purpose: DatasetPurpose, active: boolean, tick: number) {
   const [datasets, setDatasets] = useState<SessionDataset[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState("");
   const debounced = useDebounced(search);
-  const [tick, setTick] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [incomplete, setIncomplete] = useState(false);
+  useEffect(() => {
+    if (!active) return;
+    const controller = new AbortController();
+    setLoading(true);
+    listDatasetDirectory(purpose, debounced, SIZE, (page - 1) * SIZE, controller.signal)
+      .then(data => { if (!controller.signal.aborted) { setDatasets(data.datasets); setTotal(data.total); setIncomplete(!!data.incomplete); setError(""); if (page > 1 && !data.datasets.length) setPage(page - 1); } })
+      .catch(e => { if (!controller.signal.aborted) setError(e.message); })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [active, debounced, page, tick, purpose]);
+  return { datasets, total, page, search, loading, error, incomplete, setPage,
+    changeSearch: (value: string) => { setSearch(value); setPage(1); } };
+}
+
+export default function DatasetsView({ active }: { active: boolean }) {
+  const [replayId, setReplayId] = useState(() => new URLSearchParams(window.location.search).get("replay") || "");
+  const [datasetId, setDatasetId] = useState(() => new URLSearchParams(window.location.search).get("dataset") || "");
+  const [showFirst, setShowFirst] = useState(() => !new URLSearchParams(window.location.search).has("dataset"));
+  const [purpose, setPurpose] = useState<DatasetPurpose>(() =>
+    new URLSearchParams(window.location.search).get("dataset_purpose") === "candidate_source"
+      ? "candidate_source" : "historical_regression");
+  const [tick, setTick] = useState(0);
+  const candidate = useDirectory("candidate_source", active && !replayId, tick);
+  const historical = useDirectory("historical_regression", active && !replayId, tick);
+  const directories = { candidate_source: candidate, historical_regression: historical };
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState<SessionDataset | null>(null);
   const [busy, setBusy] = useState("");
+  const detailRef = useRef<HTMLDivElement>(null);
+  const preferred = directories[purpose];
+  const first = preferred.datasets[0] || (!preferred.loading
+    ? (purpose === "candidate_source" ? historical : candidate).datasets[0] : undefined);
+  const selected = datasetId || (showFirst ? first?.dataset_id : "") || "";
+  const loading = candidate.loading || historical.loading;
+
+  function openDataset(id: string, next: DatasetPurpose) {
+    setDatasetId(id); setPurpose(next);
+    if (window.innerWidth <= 760) window.requestAnimationFrame(() => detailRef.current?.scrollIntoView?.({ block: "start" }));
+  }
 
   useEffect(() => {
     if (!active) return;
     const url = new URL(window.location.href);
     url.searchParams.set("view", "datasets");
+    url.searchParams.set("dataset_purpose", purpose);
     if (datasetId) url.searchParams.set("dataset", datasetId); else url.searchParams.delete("dataset");
     window.history.replaceState(null, "", url.toString());
-  }, [active, datasetId]);
-  useEffect(() => {
-    if (!active || datasetId || replayId) return;
-    const controller = new AbortController();
-    setLoading(true);
-    api<{ datasets: SessionDataset[]; total: number }>(`/api/datasets?search=${encodeURIComponent(debounced)}&limit=${SIZE}&offset=${(page - 1) * SIZE}`, { signal: controller.signal })
-      .then(data => { if (!controller.signal.aborted) { setDatasets(data.datasets); setTotal(data.total); setError(""); if (page > 1 && !data.datasets.length) setPage(page - 1); } })
-      .catch(e => { if (!controller.signal.aborted) setError(e.message); })
-      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
-    return () => controller.abort();
-  }, [active, datasetId, replayId, debounced, page, tick]);
+  }, [active, datasetId, purpose]);
 
   async function remove(dataset: SessionDataset) {
     if (!window.confirm(`删除数据集「${dataset.name}」及其重回放记录？来源 Session 会保留。`)) return;
     setBusy(dataset.dataset_id);
-    try { await api(datasetPath(dataset.dataset_id), { method: "DELETE" }); toastOk("数据集已删除"); setTick(t => t + 1); }
+    try {
+      await api(datasetPath(dataset.dataset_id), { method: "DELETE" });
+      if (datasetId === dataset.dataset_id) setDatasetId("");
+      toastOk("数据集已删除"); setTick(t => t + 1);
+    }
     catch (e: any) { toastErr("删除失败", e.message); }
     finally { setBusy(""); }
   }
@@ -98,41 +143,74 @@ export default function DatasetsView({ active }: { active: boolean }) {
     window.history.replaceState(null, "", url.toString());
     setReplayId("");
   }} />;
-  if (datasetId) return <DatasetContents key={datasetId} datasetId={datasetId} active={active} onBack={() => { setDatasetId(""); setTick(t => t + 1); }} />;
-  return <div className="space-y-4 px-[22px] pb-8 pt-4">
-    <div className="flex flex-wrap items-center justify-between gap-3">
-      <SearchBox value={search} onChange={value => { setSearch(value); setPage(1); }} placeholder="搜索数据集名称或描述" />
-      <div className="flex gap-2"><Button variant="outline" onClick={() => setTick(t => t + 1)} disabled={loading}><RefreshCw className="size-4" />刷新</Button>
-        <Button onClick={() => setCreating(true)}><Plus className="size-4" />从会话创建</Button></div>
+  return <div className="workspace-page dataset-page">
+    <WorkspaceHero icon={Database} tone="sage" label="REPLAY COLLECTIONS" title="可重复验证的用例"
+      description="用候选来源验证这次改动，用历史回归检查已有能力。"
+      actions={<>
+        <Button size="sm" variant="outline" onClick={() => setTick(t => t + 1)} disabled={loading}><RefreshCw className="size-4" />刷新</Button>
+        <Button size="sm" onClick={() => setCreating(true)}><Plus className="size-4" />从会话创建</Button>
+      </>} />
+    <div className="workspace-library">
+      <aside className="workspace-panel workspace-directory" aria-label="数据集目录">
+        {PURPOSES.map(([key, label]) => {
+          const { datasets, total, page, search, loading, error, incomplete, setPage, changeSearch } = directories[key];
+          return <section key={key} aria-label={label} className="dataset-directory-group">
+        <WorkspacePanelHeading title={label} actions={<span className="workspace-caption">{error || loading ? "—" : `${total} 个`}</span>} />
+        <div className="workspace-directory-search"><SearchBox value={search}
+          onChange={changeSearch} placeholder={`搜索${label}`} /></div>
+        {error && <p role="alert" className="workspace-directory-notice text-destructive">{error}</p>}
+        {incomplete && <p role="status" className="workspace-directory-notice">当前只显示已确认用途的数据集，可搜索名称继续查找。</p>}
+        <ul className="workspace-directory-list">
+          {datasets.map(dataset => <li key={dataset.dataset_id} className="dataset-directory-entry">
+            <button type="button" className="workspace-directory-item" aria-label={dataset.name}
+              aria-pressed={selected === dataset.dataset_id} onClick={() => openDataset(dataset.dataset_id, key)}>
+              <span className="workspace-icon workspace-sage"><Database size={16} aria-hidden="true" /></span>
+              <span className="workspace-directory-copy"><strong>{dataset.name}</strong>
+                <small>{dataset.case_count} 条用例{!!dataset.archived_case_count && ` · 归档 ${dataset.archived_case_count} 条`}
+                  {dataset.source_kind === "candidate_source" && " · 自动生成"}</small></span>
+              <ChevronRight size={14} aria-hidden="true" />
+            </button>
+            {!!dataset.description && <p className="dataset-directory-description">{dataset.description}</p>}
+            <div className="dataset-directory-actions">
+              {key === "historical_regression" && <Button variant="ghost" size="icon-sm"
+                aria-label={`编辑 ${dataset.name}`} onClick={() => setEditing(dataset)}><Pencil className="size-4" /></Button>}
+              <Button variant="ghost" size="icon-sm" aria-label={`导出 ${dataset.name}`} disabled={busy === dataset.dataset_id} onClick={() => download(dataset)}><Download className="size-4" /></Button>
+              {key === "historical_regression" && <Button variant="ghost" size="icon-sm"
+                className="text-destructive" aria-label={`删除 ${dataset.name}`} disabled={busy === dataset.dataset_id}
+                onClick={() => remove(dataset)}><Trash2 className="size-4" /></Button>}
+            </div>
+          </li>)}
+        </ul>
+        {!datasets.length && <Empty>{loading ? "加载数据集中…" : error ? "数据集暂不可用，请重试"
+          : incomplete ? "已确认用途的记录中没有匹配项。" : search ? "没有匹配的数据集"
+          : key === "candidate_source" ? "暂无候选来源数据集。含真实来源的候选会在后台自动准备。"
+            : "暂无历史回归数据集。从会话中创建可重复验证的集合。"}</Empty>}
+        {total > SIZE && <Pager page={page} total={total} onChange={setPage} />}
+          </section>;
+        })}
+      </aside>
+      <div ref={detailRef} className="workspace-detail">
+        {selected ? <DatasetContents key={selected} datasetId={selected} active={active} directoryRevision={tick}
+          onPurposeResolved={datasetId ? setPurpose : undefined}
+          onChanged={() => setTick(value => value + 1)}
+          onBack={() => { setShowFirst(false); setDatasetId(""); }} />
+          : <div className="workspace-panel workspace-placeholder">
+            <Database aria-hidden="true" size={26} /><h2>数据集详情</h2>
+            <p>{loading ? "正在加载数据集目录…" : "选择一个数据集，查看用例和历史回放。"}</p>
+          </div>}
+      </div>
     </div>
-    {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-    <Box>
-      <div className="overflow-auto"><table className="w-full min-w-[960px] border-collapse">
-        <thead><tr>{["名称", "描述", "数据量", "创建时间", "操作"].map(text => <th className={th} key={text}>{text}</th>)}</tr></thead>
-        <tbody>{datasets.map(dataset => <tr key={dataset.dataset_id} className="hover:bg-muted/20">
-          <td className={td}><button className="flex items-center gap-2 font-semibold text-accent hover:underline" onClick={() => setDatasetId(dataset.dataset_id)}><FolderOpen className="size-4" />{dataset.name}</button></td>
-          <td className={`${td} max-w-[400px] text-muted-foreground`}><p className="line-clamp-2">{dataset.description || "—"}</p></td>
-          <td className={td}><Pill tone="blue">{dataset.case_count} 条</Pill>
-            {!!dataset.archived_case_count && <div className="mt-1"><Pill tone="gray">历史归档 {dataset.archived_case_count} 条</Pill></div>}
-          </td>
-          <td className={`${td} whitespace-nowrap text-muted-foreground`}>{fmtTime(dataset.created_at)}</td>
-          <td className={td}><div className="flex gap-1">
-            <Button variant="ghost" size="icon-sm" aria-label={`查看 ${dataset.name}`} onClick={() => setDatasetId(dataset.dataset_id)}><Eye className="size-4" /></Button>
-            <Button variant="ghost" size="icon-sm" aria-label={`编辑 ${dataset.name}`} onClick={() => setEditing(dataset)}><Pencil className="size-4" /></Button>
-            <Button variant="ghost" size="icon-sm" aria-label={`导出 ${dataset.name}`} disabled={busy === dataset.dataset_id} onClick={() => download(dataset)}><Download className="size-4" /></Button>
-            <Button variant="ghost" size="icon-sm" className="text-destructive" aria-label={`删除 ${dataset.name}`} disabled={busy === dataset.dataset_id} onClick={() => remove(dataset)}><Trash2 className="size-4" /></Button>
-          </div></td>
-        </tr>)}</tbody>
-      </table></div>
-      {!datasets.length && <Empty>{loading ? "加载数据集中…" : error ? "数据集暂不可用，请重试" : search ? "没有匹配的数据集" : "暂无数据集。从会话中选取 Session，建立可重复验证的集合。"}</Empty>}
-      <Pager page={page} total={total} onChange={setPage} />
-    </Box>
-    {creating && <DatasetSelectionDialog onClose={() => setCreating(false)} onSaved={dataset => { setCreating(false); setDatasetId(dataset.dataset_id); }} />}
+    {creating && <DatasetSelectionDialog onClose={() => setCreating(false)} onSaved={dataset => {
+      setCreating(false); openDataset(dataset.dataset_id, "historical_regression"); setTick(t => t + 1);
+    }} />}
     {editing && <MetadataDialog dataset={editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); setTick(t => t + 1); }} />}
   </div>;
 }
 
-function DatasetContents({ datasetId, active, onBack }: { datasetId: string; active: boolean; onBack: () => void }) {
+function DatasetContents({ datasetId, active, directoryRevision, onBack, onChanged, onPurposeResolved }: {
+  datasetId: string; active: boolean; directoryRevision: number; onBack: () => void; onChanged: () => void;
+  onPurposeResolved?: (purpose: DatasetPurpose) => void;
+}) {
   const path = datasetPath(datasetId);
   const [data, setData] = useState<DatasetDetail | null>(null);
   const [page, setPage] = useState(1);
@@ -151,7 +229,7 @@ function DatasetContents({ datasetId, active, onBack }: { datasetId: string; act
   const [busyCase, setBusyCase] = useState("");
   const [runs, setRuns] = useState<DatasetRun[]>([]);
   const [runListPage, setRunListPage] = useState(1);
-  const [runTotal, setRunTotal] = useState(0);
+  const [runTotal, setRunTotal] = useState<number | null>(null);
   const [runId, setRunId] = useState("");
   const [run, setRun] = useState<DatasetRun | null>(null);
   const [runPage, setRunPage] = useState(1);
@@ -161,6 +239,14 @@ function DatasetContents({ datasetId, active, onBack }: { datasetId: string; act
   const [stopping, setStopping] = useState(false);
   const hasActive = runs.some(r => isActiveRun(r.status)) || !!run && isActiveRun(run.status);
   const datasetAvailable = !!data && !notFound;
+  const generated = data?.source?.kind === "candidate_source";
+  const candidateLink = data?.source?.candidate_id
+    ? `?view=dashboard&tab=candidates&candidate=${encodeURIComponent(data.source.candidate_id)}`
+    : "?view=dashboard&tab=candidates";
+  const forReview = generated || data?.source?.kind === "candidate_change_source";
+  useEffect(() => {
+    if (data) onPurposeResolved?.(datasetPurpose(data));
+  }, [data, onPurposeResolved]);
 
   useEffect(() => {
     if (!active) return;
@@ -176,10 +262,10 @@ function DatasetContents({ datasetId, active, onBack }: { datasetId: string; act
       } })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [active, path, page, debounced, tick]);
+  }, [active, path, page, debounced, tick, directoryRevision]);
 
   useEffect(() => {
-    if (!active || !datasetAvailable) return;
+    if (!active || !datasetAvailable || forReview) return;
     const controller = new AbortController();
     api<{ runs: DatasetRun[]; total: number }>(`${path}/runs?limit=${SIZE}&offset=${(runListPage - 1) * SIZE}`, { signal: controller.signal })
       .then(value => { if (!controller.signal.aborted) {
@@ -188,7 +274,7 @@ function DatasetContents({ datasetId, active, onBack }: { datasetId: string; act
       } })
       .catch(e => { if (!controller.signal.aborted) setRunError(e.message); });
     return () => controller.abort();
-  }, [active, datasetAvailable, path, runListPage, runTick]);
+  }, [active, datasetAvailable, forReview, path, runListPage, runTick]);
   useEffect(() => {
     if (!active || !datasetAvailable || !runId) return;
     const controller = new AbortController();
@@ -206,7 +292,7 @@ function DatasetContents({ datasetId, active, onBack }: { datasetId: string; act
   async function removeCase(row: DatasetCase) {
     if (!window.confirm("从数据集移除此条 Session？来源 Session 会保留。")) return;
     setBusyCase(row.case_id);
-    try { await api(`${path}/cases/${row.case_id}`, jsonBody({ expected_revision: data?.revision }, "DELETE")); setTick(t => t + 1); toastOk("Case 已移除"); }
+    try { await api(`${path}/cases/${row.case_id}`, jsonBody({ expected_revision: data?.revision }, "DELETE")); onChanged(); toastOk("Case 已移除"); }
     catch (e: any) { toastErr("移除失败", e.message); }
     finally { setBusyCase(""); }
   }
@@ -239,8 +325,7 @@ function DatasetContents({ datasetId, active, onBack }: { datasetId: string; act
     catch (e: any) { toastErr("导出失败", e.message); }
     finally { setDownloadBusy(false); }
   }
-  if (!loading && !data && error) return <div className="space-y-4 px-[22px] pb-8 pt-4">
-    <div className="text-sm text-muted-foreground">数据集 / 详情</div>
+  if (!loading && !data && error) return <div className="dataset-detail-stack">
     <Box><div className="space-y-4 p-5">
       <h2 className="text-xl font-bold">{notFound ? "数据集不可用" : "数据集加载失败"}</h2>
       <p role="alert" className="text-sm text-muted-foreground">{notFound
@@ -252,36 +337,64 @@ function DatasetContents({ datasetId, active, onBack }: { datasetId: string; act
       </div>
     </div></Box>
   </div>;
-  return <div className="space-y-4 px-[22px] pb-8 pt-4">
-    <div className="flex items-center gap-2 text-sm text-muted-foreground"><button className="hover:text-accent" onClick={onBack}>数据集</button><span>/</span><span>{data?.name || "详情"}</span></div>
-    <div className="flex flex-wrap items-start justify-between gap-4">
-      <div><h2 className="text-xl font-bold">{data?.name || "加载中…"}</h2><p className="mt-1 text-xs text-muted-foreground">创建于 {fmtTime(data?.created_at)} · {data?.case_count ?? "—"} 条 Session</p>{data?.description && <p className="mt-2 max-w-[640px] text-sm text-muted-foreground">{data.description}</p>}</div>
-      <div className="flex flex-wrap gap-2">
-        <Button variant="outline" onClick={onBack}><ArrowLeft className="size-4" />返回</Button>
-        <Button variant="outline" disabled={!data || hasActive} onClick={() => setEditing(true)}><Pencil className="size-4" />编辑</Button>
-        <Button variant="outline" disabled={!data || hasActive} onClick={() => setAdding(true)}><Plus className="size-4" />添加 Session</Button>
-        <Button variant="outline" disabled={!data?.case_count || hasActive} onClick={() => setRunning(true)}><Repeat2 className="size-4" />批量重回放</Button>
-        <Button disabled={!data || downloadBusy} onClick={download}><Download className="size-4" />{downloadBusy ? "导出中…" : "导出 ZIP"}</Button>
-      </div>
-    </div>
+  return <div className="dataset-detail-stack">
+    <section className="workspace-panel dataset-summary">
+      <header className="dataset-detail-heading">
+        <div className="workspace-kicker">{forReview ? "CANDIDATE SOURCE" : "REPLAY DATASET"} / {datasetId}</div>
+        <h2>{data?.name || "正在读取数据集…"}</h2>
+        {data?.description && <p>{data.description}</p>}
+        {forReview && <div className="workspace-tags"><span>候选来源快照</span>{data?.source?.revision != null && <span>r{data.source.revision}</span>}</div>}
+        <div className="dataset-actions">
+          {forReview ? <Button size="sm" asChild><a href={candidateLink}>前往候选评审</a></Button>
+            : <Button size="sm" disabled={!data?.case_count || hasActive}
+                onClick={() => setRunning(true)}><Repeat2 className="size-4" />批量重回放</Button>}
+          {!generated && <Button size="sm" variant="outline" disabled={!data || hasActive}
+            onClick={() => setAdding(true)}><Plus className="size-4" />添加 Session</Button>}
+          <Button size="sm" variant="outline" disabled={!data || downloadBusy} onClick={download}><Download className="size-4" />{downloadBusy ? "导出中…" : "导出 ZIP"}</Button>
+          {!generated && <Button size="sm" variant="ghost" disabled={!data || hasActive}
+            onClick={() => setEditing(true)}><Pencil className="size-4" />编辑</Button>}
+        </div>
+      </header>
+      <dl className="dataset-facts">
+        <div><dt>用例数量</dt><dd>{data ? `${data.case_count} 条` : "—"}</dd></div>
+        {generated ? <div><dt>候选修订</dt><dd>{data.source?.revision != null ? `r${data.source.revision}` : "—"}</dd></div>
+          : <div><dt>历史回放</dt><dd>{runTotal == null ? "—" : `${runTotal} 批`}</dd></div>}
+        <div><dt>历史归档</dt><dd>{data ? `${data.archived_case_count ?? 0} 条` : "—"}</dd></div>
+        <div><dt>创建时间</dt><dd>{fmtTime(data?.created_at)}</dd></div>
+      </dl>
+    </section>
+    {!!data?.source?.missing?.length && <details className="workspace-panel dataset-coverage" open>
+      <summary>未覆盖来源 · {data.source.missing.length}</summary>
+      <ul>
+        {data.source.missing.map((item, i) => <li key={item.session_id || i}>
+          {SOURCE_MISSING[item.reason] || item.reason}{item.native_session_id && ` · ${item.native_session_id}`}
+        </li>)}
+      </ul>
+    </details>}
     {error && <p role="alert" className="text-destructive">{error}<Button variant="ghost" size="sm" onClick={() => setTick(t => t + 1)}>重试</Button></p>}
-    <SearchBox value={search} onChange={value => { setSearch(value); setPage(1); }} placeholder="搜索 Trace ID、Session ID 或用户问题" />
-    <Box><div className="overflow-auto"><table className="w-full min-w-[960px] border-collapse"><thead><tr>{["业务时间 / 拉取入库", "来源 Trace / Session", "用户问题", "Skill", "操作"].map(text => <th key={text} className={th}>{text}</th>)}</tr></thead>
+    <Box>
+      <div className="workspace-panel-heading dataset-case-heading">
+        <h3>数据集用例</h3>
+        <SearchBox value={search} onChange={value => { setSearch(value); setPage(1); }} placeholder="搜索 Trace ID、Session ID 或用户问题" />
+      </div>
+      <div className="overflow-auto"><table className="w-full min-w-[680px] border-collapse"><thead><tr>{["用例 / 用户问题", "来源 Trace / Session", "业务时间 / 拉取入库", "Skill", "操作"].map(text => <th key={text} className={th}>{text}</th>)}</tr></thead>
       <tbody>{data?.cases.map(row => <tr key={row.case_id}>
-        <td className={`${td} whitespace-nowrap text-xs`}><div>{fmtTime(row.provenance.timestamp)}</div><div className="mt-1 text-muted-foreground">拉取 {fmtTime(row.provenance.ingested_at)}</div></td>
+        <td className={td}><button className="line-clamp-2 max-w-[420px] text-left font-medium hover:text-accent" title={row.query} onClick={() => openCase(row.case_id)}>{row.query || row.metadata.title || "缺少 Query，请编辑补齐"}</button><span className="mt-1 block text-xs text-muted-foreground">{row.checks.length} 条 Checklist</span></td>
         <td className={td}><button className="block max-w-[180px] truncate font-mono text-xs text-accent" title={row.provenance.trace_id || row.provenance.session_id} onClick={() => openCase(row.case_id)}>{row.provenance.trace_id || row.provenance.session_id}</button><div className="mt-1 text-xs text-muted-foreground">{row.metadata.user_alias || "—"}</div></td>
-        <td className={td}><button className="line-clamp-2 max-w-[560px] text-left hover:text-accent" title={row.query} onClick={() => openCase(row.case_id)}>{row.query || row.metadata.title || "缺少 Query，请编辑补齐"}</button><span className="mt-1 block text-xs text-muted-foreground">{row.checks.length} 条 Checklist</span></td>
+        <td className={`${td} whitespace-nowrap text-xs`}><div>{fmtTime(row.provenance.timestamp)}</div><div className="mt-1 text-muted-foreground">拉取 {fmtTime(row.provenance.ingested_at)}</div></td>
         <td className={td}><div className="flex max-w-[200px] flex-wrap gap-1">{row.skill_ids.length ? row.skill_ids.map(skill => <Pill key={skill} tone="blue">{skill}</Pill>) : "—"}</div></td>
-        <td className={td}><div className="flex gap-1"><Button variant="ghost" size="icon-sm" disabled={busyCase === row.case_id} aria-label={`查看 Case ${row.provenance.session_id}`} onClick={() => openCase(row.case_id)}><Eye className="size-4" /></Button><Button variant="ghost" size="icon-sm" className="text-destructive" disabled={hasActive || busyCase === row.case_id} aria-label={`移除 Case ${row.provenance.session_id}`} onClick={() => removeCase(row)}><Trash2 className="size-4" /></Button></div></td>
+        <td className={td}><div className="flex gap-1"><Button variant="ghost" size="icon-sm" disabled={busyCase === row.case_id} aria-label={`查看 Case ${row.provenance.session_id}`} onClick={() => openCase(row.case_id)}><Eye className="size-4" /></Button>{!generated && <Button variant="ghost" size="icon-sm" className="text-destructive" disabled={hasActive || busyCase === row.case_id} aria-label={`移除 Case ${row.provenance.session_id}`} onClick={() => removeCase(row)}><Trash2 className="size-4" /></Button>}</div></td>
       </tr>)}</tbody></table></div>
-      {!data?.cases.length && <Empty>{!data ? "加载 Case 中…" : search ? "没有匹配的 Case" : "数据集为空，可添加 Session"}</Empty>}
+      {!data?.cases.length && <Empty>{!data ? "加载 Case 中…" : search ? "没有匹配的 Case"
+        : generated ? "没有可回放的来源，请查看未覆盖原因。" : "数据集为空，可添加 Session"}</Empty>}
       <Pager page={page} total={data?.total || 0} onChange={setPage} />
     </Box>
-    <Box>
-      <div className="flex items-center justify-between border-b border-line px-4 py-3"><h3 className="font-semibold">批量重回放验证</h3><Button variant="outline" size="sm" onClick={() => setRunTick(t => t + 1)}><RefreshCw className="size-3.5" />刷新</Button></div>
+    {!forReview && <Box>
+      <div className="workspace-panel-heading dataset-history-heading"><h3>批量重回放验证</h3><Button variant="outline" size="sm" onClick={() => setRunTick(t => t + 1)}><RefreshCw className="size-3.5" />刷新</Button></div>
       {runError && <p role="alert" className="px-4 pt-3 text-sm text-destructive">{runError}</p>}
-      {!runs.length && !run ? <Empty>暂无重回放记录。点击“批量重回放”开始验证。</Empty> : <>
-        <div className="flex flex-wrap items-center gap-3 px-4 py-3 text-sm">
+      {!runs.length && !run ? <Empty>{runError ? "回放记录暂时不可用。" : runTotal == null
+        ? "正在读取回放记录…" : "暂无重回放记录。点击“批量重回放”开始验证。"}</Empty> : <>
+        <div className="dataset-history-toolbar">
           <select className="h-9 max-w-[380px] rounded-lg border bg-background px-2 text-xs" aria-label="选择重回放批次" value={runId} onChange={e => { setRunId(e.target.value); setRunPage(1); setRun(null); }}>
             {runId && !runs.some(r => r.run_id === runId) && <option value={runId}>{runId}</option>}
             {runs.map(r => <option key={r.run_id} value={r.run_id}>{fmtTime(r.created_at)} · {r.run_id.slice(-8)}</option>)}
@@ -291,7 +404,7 @@ function DatasetContents({ datasetId, active, onBack }: { datasetId: string; act
             {isActiveRun(run.status) && <Button size="sm" variant="outline" disabled={stopping || run.status === "cancelling"} onClick={stop}><Square className="size-3" />停止</Button>}
           </>}
         </div>
-        {runTotal > SIZE && <Pager page={runListPage} total={runTotal} onChange={setRunListPage} />}
+        {runTotal != null && runTotal > SIZE && <Pager page={runListPage} total={runTotal} onChange={setRunListPage} />}
         {run?.error && <p className="px-4 pb-3 text-sm text-destructive">{run.error}</p>}
         {run && <><div className="mx-4 mb-3 h-1.5 overflow-hidden rounded bg-muted" role="progressbar" aria-label="重回放进度" aria-valuemin={0} aria-valuemax={run.total} aria-valuenow={run.completed}><div className="h-full bg-accent transition-all" style={{ width: `${100 * run.completed / Math.max(1, run.total)}%` }} /></div>
           <div className="overflow-auto"><table className="w-full min-w-[960px] border-collapse"><thead><tr>{["#", "用户问题", "执行状态", "是否成功", "重回放 Trace", "来源 Trace", "操作"].map(text => <th className={th} key={text}>{text}</th>)}</tr></thead>
@@ -303,10 +416,10 @@ function DatasetContents({ datasetId, active, onBack }: { datasetId: string; act
               <td className={td}><Button variant="ghost" size="sm" disabled={busyCase === row.case_id || !["completed", "failed", "skipped"].includes(row.status)} onClick={() => openResult(row.case_id)}>结果</Button></td>
             </tr>)}</tbody></table></div><Pager page={runPage} total={run.total} onChange={setRunPage} /></>}
       </>}
-    </Box>
-    {adding && data && <DatasetSelectionDialog appendTo={data} onClose={() => setAdding(false)} onSaved={() => { setAdding(false); setTick(t => t + 1); }} />}
-    {editing && data && <MetadataDialog dataset={data} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); setTick(t => t + 1); }} />}
-    {selectedCase && <CaseDialog datasetCase={selectedCase} revision={data?.revision} path={path} readOnly={hasActive || historicalItem} onClose={() => setSelectedCase(null)} onSaved={() => { setSelectedCase(null); setTick(t => t + 1); }} />}
+    </Box>}
+    {adding && data && <DatasetSelectionDialog appendTo={data} onClose={() => setAdding(false)} onSaved={() => { setAdding(false); onChanged(); }} />}
+    {editing && data && <MetadataDialog dataset={data} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); onChanged(); }} />}
+    {selectedCase && <CaseDialog datasetCase={selectedCase} revision={data?.revision} path={path} readOnly={generated || hasActive || historicalItem} onClose={() => setSelectedCase(null)} onSaved={() => { setSelectedCase(null); setTick(t => t + 1); }} />}
     {running && <RunDialog path={path} count={data?.case_count || 0} onClose={() => setRunning(false)} onStarted={value => { setRunning(false); setRunId(value.run_id); setRunPage(1); setRunListPage(1); setRun(value); setRunTick(t => t + 1); }} />}
     {result && <ResultDialog result={result} onClose={() => setResult(null)} />}
   </div>;

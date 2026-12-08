@@ -36,7 +36,7 @@ export default function EvolutionWorkspaceView({
   return (
     <div>
       <div className="section-tabs pt-2.5">
-        <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="进化链路">
+        <div className="workspace-switch" role="tablist" aria-label="进化链路">
           {visibleTabs.map(({ key, label, icon: Icon }) => (
             <button
               key={key}
@@ -44,12 +44,6 @@ export default function EvolutionWorkspaceView({
               role="tab"
               aria-selected={tab === key}
               onClick={() => setTab(key)}
-              className={cn(
-                "flex items-center gap-1.5 border-b-2 px-3 py-2 text-[12px] font-[700]",
-                tab === key
-                  ? "border-accent text-foreground"
-                  : "border-transparent text-muted-foreground hover:text-foreground",
-              )}
             >
               <Icon className="size-4" />
               {label}

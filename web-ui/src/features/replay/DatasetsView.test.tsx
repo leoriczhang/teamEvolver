@@ -8,7 +8,7 @@ import { afterEach,beforeEach,describe,expect,it,vi } from "vitest";
 
 vi.mock("@/api/client", () => ({ api: vi.fn(), tenantHeaders: () => new Headers() }));
 vi.mock("@/lib/toast", () => ({ toastOk: vi.fn(), toastErr: vi.fn() }));
-const dataset = { dataset_id: "ds_test", name: "测试数据集", description: "失败案例", case_count: 1, created_at: "2026-09-18T10:00:00Z" };
+const dataset = { dataset_id: "ds_test", purpose: "historical_regression", name: "测试数据集", description: "失败案例", case_count: 1, created_at: "2026-09-18T10:00:00Z" };
 const datasetCase = {
   case_id: "case_test",
   query: "整理客户报告",
@@ -34,13 +34,58 @@ beforeEach(() => {
     if (path.startsWith("/api/datasets/ds_test/runs/batch_test")) return batch;
     if (path.startsWith("/api/datasets/ds_test/runs?")) return { runs: [batch], total: 1 };
     if (path.startsWith("/api/datasets/ds_test?")) return { ...dataset, cases: [datasetCase], total: 1 };
-    if (path.startsWith("/api/datasets?")) return { datasets: [dataset], total: 1 };
+    if (path.startsWith("/api/datasets?")) return path.includes("purpose=candidate_source")
+      ? { datasets: [], total: 0 } : { datasets: [dataset], total: 1 };
     return {};
   });
 });
 afterEach(cleanup);
 
 describe("dataset console", () => {
+  it("separates historical regression from automatic candidate source datasets and shows missing evidence", async () => {
+    const source = { ...dataset, dataset_id: "source_r3", purpose: "candidate_source", name: "生成镜头 · 候选来源 r3", source_kind: "candidate_source",
+      source: { kind: "candidate_source", candidate_id: "draft:video", revision: 3, missing: [{ reason: "requires_materials" }] } };
+    const original = vi.mocked(api).getMockImplementation()!;
+    vi.mocked(api).mockImplementation(async (path, options) => {
+      if (path.startsWith("/api/datasets?") && path.includes("purpose=candidate_source")) return { datasets: [source], total: 1 };
+      if (path.startsWith("/api/datasets/source_r3?")) return { ...source, cases: [datasetCase], total: 1 };
+      return original(path, options);
+    });
+    render(<DatasetsView active />);
+    await screen.findByRole("heading", { name: "测试数据集" });
+    const upper = screen.getByRole("region", { name: "候选来源数据集" });
+    const lower = screen.getByRole("region", { name: "历史回归数据集" });
+    expect(upper.compareDocumentPosition(lower) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.click(await within(upper).findByRole("button", { name: source.name }));
+    expect(await screen.findByRole("heading", { name: source.name })).toBeVisible();
+    expect(screen.getByText(/原始材料或共享工作区输入无法核实/)).toBeVisible();
+    expect(screen.getByRole("link", { name: "前往候选评审" })).toHaveAttribute("href",
+      "?view=dashboard&tab=candidates&candidate=draft%3Avideo");
+    expect(screen.queryByRole("button", { name: "批量重回放" })).not.toBeInTheDocument();
+    expect(within(lower).getByRole("button", { name: "测试数据集" })).toBeVisible();
+    expect(within(upper).queryByRole("button", { name: "测试数据集" })).not.toBeInTheDocument();
+  });
+
+  it("uses stored source metadata to separate legacy lists that ignore purpose", async () => {
+    const { purpose: _purpose, ...legacy } = dataset;
+    const candidate = { ...legacy, dataset_id: "legacy-candidate", name: "旧来源快照" };
+    const original = vi.mocked(api).getMockImplementation()!;
+    vi.mocked(api).mockImplementation(async (path, options) => {
+      if (path.startsWith("/api/datasets?")) return { datasets: [legacy, candidate], total: 2 };
+      if (path.startsWith("/api/datasets/legacy-candidate?")) {
+        return { ...candidate, source: { kind: "candidate_change_source" }, cases: [], total: 0 };
+      }
+      return original(path, options);
+    });
+    render(<DatasetsView active />);
+    const candidates = within(screen.getByRole("region", { name: "候选来源数据集" }));
+    const history = within(screen.getByRole("region", { name: "历史回归数据集" }));
+    expect(await candidates.findByRole("button", { name: candidate.name })).toBeVisible();
+    expect(await history.findByRole("button", { name: legacy.name })).toBeVisible();
+    expect(history.queryByRole("button", { name: candidate.name })).not.toBeInTheDocument();
+    expect(candidates.queryByRole("button", { name: legacy.name })).not.toBeInTheDocument();
+  });
+
   it("shows an unavailable state instead of loading forever when a dataset link returns 404", async () => {
     window.history.replaceState(null, "", "/?view=datasets&dataset=missing");
     vi.mocked(api).mockRejectedValue(Object.assign(new Error("Dataset not found"), { status: 404 }));
@@ -80,6 +125,44 @@ describe("dataset console", () => {
     expect(await screen.findByText("未能生成报告")).toBeInTheDocument();
     expect(screen.getByText("Checklist 未通过")).toBeInTheDocument();
     expect(new URLSearchParams(window.location.search).get("dataset")).toBe("ds_test");
+  });
+  it("switches collections next to their detail without losing the directory", async () => {
+    const other = { ...dataset, name: "另一个数据集", dataset_id: "ds_other", case_count: 0 };
+    const original = vi.mocked(api).getMockImplementation()!;
+    vi.mocked(api).mockImplementation(async (path, options) => {
+      if (path.startsWith("/api/datasets?") && path.includes("purpose=historical_regression")) return { datasets: [dataset, other], total: 2 };
+      if (path.startsWith("/api/datasets/ds_other?")) return { ...other, cases: [], total: 0 };
+      if (path.startsWith("/api/datasets/ds_other/runs?")) return { runs: [], total: 0 };
+      return original(path, options);
+    });
+    render(<DatasetsView active />);
+    expect(await screen.findByRole("heading", { name: "测试数据集" })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "另一个数据集" }));
+    expect(await screen.findByRole("heading", { name: "另一个数据集" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "测试数据集" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "整理客户报告" })).not.toBeInTheDocument();
+    expect(new URLSearchParams(window.location.search).get("dataset")).toBe("ds_other");
+  });
+  it("updates the open detail when a dataset is renamed from its directory", async () => {
+    let item = dataset;
+    const original = vi.mocked(api).getMockImplementation()!;
+    vi.mocked(api).mockImplementation(async (path, options) => {
+      if (path === "/api/datasets/ds_test" && options?.method === "PATCH") {
+        item = { ...item, ...JSON.parse(String(options.body)) };
+        return item;
+      }
+      if (path.startsWith("/api/datasets?") && path.includes("purpose=historical_regression")) return { datasets: [item], total: 1 };
+      if (path.startsWith("/api/datasets/ds_test?")) return { ...item, cases: [datasetCase], total: 1 };
+      return original(path, options);
+    });
+    render(<DatasetsView active />);
+    await screen.findByRole("heading", { name: "测试数据集" });
+    fireEvent.click(screen.getByRole("button", { name: "编辑 测试数据集" }));
+    const dialog = screen.getByRole("dialog");
+    fireEvent.change(within(dialog).getByDisplayValue("测试数据集"), { target: { value: "新名称" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "保存" }));
+    expect(await screen.findByRole("heading", { name: "新名称" })).toBeVisible();
+    expect(screen.getByRole("button", { name: /^新名称$/ })).toBeVisible();
   });
 
   it("submits a background batch and prevents repeat starts while it runs", async () => {

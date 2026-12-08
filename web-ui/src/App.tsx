@@ -1,5 +1,6 @@
 import { api,getActiveTenantId,setActiveTenantId,setTenantHeaderAllowed } from "@/api/client";
 import { PageHeader,Term } from "@/components/common";
+import { WorkspaceHero } from "@/components/WorkspaceSections";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Toaster } from "@/components/ui/sonner";
@@ -173,10 +174,22 @@ const STANDALONE_PAGES: StandalonePageConfig[] = [
     render: ({ active, user }) => <ManagedAgentsView active={active} canManage={user?.role === "admin"} />,
   },
   {key: "review-center", title: "审查与发布", description: "按资产类型进入现有审查入口，保留各自的发布规则。", scope: "tenant", badge: "治理",
-   render: ({user}) => <div className="space-y-4 rounded border p-5"><p>已发布 Skill 与团队 Memory 各自保留维护入口。</p>
-     {user?.role === "admin" ? <a className="block underline" href="?view=dashboard&tab=candidates">Skill Candidate 与 True Replay</a>
-     : <p>当前为普通读者，可读取授权版本。</p>}
-     <a className="block underline" href="?view=agent-assets">团队 Skill / Memory</a></div>},
+   render: ({user}) => <div className="workspace-page">
+     <WorkspaceHero icon={ClipboardCheck} tone="honey" label="REVIEW & RELEASE" title="选择要核对的资产"
+       description={user?.role === "admin" ? "查看 Skill 候选和验证记录，或浏览团队资产。" : "当前为普通读者，可读取授权版本。"} />
+     <div className="review-entry-grid">
+       {user?.role === "admin" && <a className="workspace-panel workspace-directory-item" href="?view=dashboard&tab=candidates">
+         <span className="workspace-icon workspace-honey"><ClipboardCheck size={16} aria-hidden="true" /></span>
+         <span className="workspace-directory-copy"><strong>Skill Candidate 与 True Replay</strong><small>候选评审、回放与发布历史</small></span>
+         <ChevronRight size={14} aria-hidden="true" />
+       </a>}
+       <a className="workspace-panel workspace-directory-item" href="?view=agent-assets">
+         <span className="workspace-icon workspace-sage"><Layers size={16} aria-hidden="true" /></span>
+         <span className="workspace-directory-copy"><strong>团队 Skill / Memory</strong><small>浏览已发布和可读取的版本</small></span>
+         <ChevronRight size={14} aria-hidden="true" />
+       </a>
+     </div>
+   </div>},
   {
     key: "members", title: "成员与接入", description: "管理当前租户的成员角色和 Agent 接入凭证。",
     badge: "租户治理", scope: "tenant",
@@ -263,7 +276,7 @@ const STANDALONE_PAGES: StandalonePageConfig[] = [
   {
     key: "experience-library",
     title: "经验库",
-    description: "独立审核新经验，或按 Skill 阅读已发布的参考笔记。",
+    description: "按 Skill 阅读已发布的经验，或查看将随 Skill 候选一起发布的内容。",
     badge: "Skill 参考",
     scope: "tenant",
     render: ({ active, activeTenantId, user }) => <ExperienceLibraryView key={activeTenantId}
@@ -367,6 +380,8 @@ export default function App() {
   // mount is enough; there is no in-place mutation to track.
   const [activeTenantId, setCurrentTenant] = useState(() => getActiveTenantId());
   const [candidatePage, setCandidatePage] = useState<"review" | "history">("review");
+  const [linkedCandidate, setLinkedCandidate] = useState(() =>
+    view === "dashboard" && dashTab === "candidates" ? new URLSearchParams(window.location.search).get("candidate") : null);
   const [calendarEvent, setCalendarEvent] = useState<CalendarEvent | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const mainRef = useRef<HTMLElement>(null);
@@ -376,6 +391,7 @@ export default function App() {
   }, [view, dashTab, candidatePage]);
 
   function openCalendarEvent(event: CalendarEvent) {
+    setLinkedCandidate(null);
     setCalendarEvent(event);
     setView("dashboard");
     setDashTab(event.kind === "cycle" ? "audit" : "candidates");
@@ -387,10 +403,11 @@ export default function App() {
     url.searchParams.set("view", view);
     if (view === "dashboard" && dashTab !== "overview") url.searchParams.set("tab", dashTab);
     else url.searchParams.delete("tab");
+    if (!linkedCandidate || view !== "dashboard" || dashTab !== "candidates") url.searchParams.delete("candidate");
     if (url.href !== window.location.href) {
       window.history.replaceState(window.history.state, "", url);
     }
-  }, [view, dashTab]);
+  }, [view, dashTab, linkedCandidate]);
 
   const refreshAuth = useCallback(async (silent = false) => {
     setCheckingAuth(true);
@@ -567,9 +584,13 @@ export default function App() {
 
   const navSection = NAV_SECTIONS.find(({ items }) => items.some(item => item.key === view));
   const navItem = navSection?.items.find(item => item.key === view);
-  const CurrentIcon = navItem?.icon;
+  const replayHistoryActive = view === "dashboard" && dashTab === "candidates" && candidatePage === "history";
+  const CurrentIcon = replayHistoryActive ? History
+    : view === "dashboard" ? DASH_TABS.find(item => item.key === dashTab)?.icon : navItem?.icon;
+  const currentLabel = replayHistoryActive ? "回放记录"
+    : view === "dashboard" ? DASH_PAGE_META[dashTab].title : navItem?.label;
   const candidateId = calendarEvent?.kind === "candidate" || calendarEvent?.kind === "publication"
-    ? calendarEvent.id : undefined;
+    ? calendarEvent.id : linkedCandidate ?? undefined;
   const replayId = calendarEvent?.kind === "replay" ? calendarEvent.id : undefined;
   return (
     <div className="app-shell flex overflow-hidden" data-sidebar-collapsed={sidebarCollapsed}>
@@ -625,6 +646,7 @@ export default function App() {
                       aria-label={notConfigured ? `${itemLabel}（未配置 OpenViking）` : itemLabel}
                       onClick={() => {
                         setCalendarEvent(null);
+                        setLinkedCandidate(null);
                         setView(key);
                         setUserMenuOpen(false);
                       }}
@@ -668,7 +690,7 @@ export default function App() {
       <main ref={mainRef} className="app-main min-w-0 flex-1 overflow-auto">
         {navItem && navSection && <div className="console-breadcrumb" aria-label="当前位置">
           <span>{navSection.label}</span><ChevronRight aria-hidden="true" size={12} />
-          {CurrentIcon && <CurrentIcon aria-hidden="true" size={14} />}<strong>{navItem.label}</strong>
+          {CurrentIcon && <CurrentIcon aria-hidden="true" size={14} />}<strong>{currentLabel}</strong>
         </div>}
         {!canView(view) && <div className="m-6 rounded-xl border p-6">
           <p className="font-semibold">{hasTenant ? "当前身份无权管理此页面" : "尚未进入可访问的租户"}</p>
@@ -713,7 +735,7 @@ export default function App() {
           />
           {/* Operational detail views for the evolution loop. */}
           <div className="section-tabs pt-2.5">
-            <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="进化运行页面">
+            <div className="workspace-switch" role="tablist" aria-label="进化运行页面">
               {DASH_TABS.map(({ key, label, icon: Icon }) => (
                 <button
                   key={key}
@@ -721,12 +743,6 @@ export default function App() {
                   role="tab"
                   aria-selected={dashTab === key}
                   onClick={() => setDashTab(key)}
-                  className={cn(
-                    "flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[12px] font-semibold transition-colors",
-                    dashTab === key
-                      ? "bg-primary text-primary-foreground"
-                      : "bg-surface-muted text-muted-foreground hover:text-foreground"
-                  )}
                 >
                   <Icon className="size-4 opacity-80" />
                   {label}
@@ -742,20 +758,15 @@ export default function App() {
             />
           </div>
           <div className={cn(dashTab !== "candidates" && "hidden")}>
-            <nav className="mx-auto flex max-w-[1200px] gap-2 px-[22px] pt-4" aria-label="候选评审子页面">
-              {([["review", "评审队列"], ["history", "回放记录"]] as const).map(([key, label]) => (
-                <button key={key} type="button" aria-current={candidatePage === key ? "page" : undefined}
-                  className={cn("rounded-md px-3 py-1.5 text-sm font-semibold", candidatePage === key
-                    ? "bg-foreground text-background" : "text-muted-foreground hover:bg-surface-subtle")}
-                  onClick={() => setCandidatePage(key)}>{label}</button>
-              ))}
-            </nav>
+            <div className="workspace-subnav">
+              <nav className="workspace-switch" aria-label="候选评审子页面">
+                {([["review", "评审队列"], ["history", "回放记录"]] as const).map(([key, label]) => (
+                  <button key={key} type="button" aria-pressed={candidatePage === key}
+                    onClick={() => setCandidatePage(key)}>{label}</button>
+                ))}
+              </nav>
+            </div>
             <div hidden={candidatePage !== "review"}>
-              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border px-4 py-3">
-                <span className="text-sm text-muted-foreground">经验笔记有独立待审列表，无需等待正式候选。</span>
-                <button type="button" className="text-sm font-medium text-primary hover:underline"
-                  onClick={() => setView("experience-library")}>查看独立待审经验</button>
-              </div>
               <CandidateReviewView key={candidateId} initialCandidateId={candidateId}
                 initialScope={calendarEvent?.processed ? "processed" : "open"}
                 active={view === "dashboard" && dashTab === "candidates" && candidatePage === "review"} canManage={isAdmin} />

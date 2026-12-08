@@ -93,6 +93,7 @@ export default function SessionTable({
   selectedIds,
   onToggleSelect,
   onSelectAll,
+  compact = false,
 }: {
   rows: LedgerRow[] | null;
   emptyText?: string;
@@ -102,6 +103,7 @@ export default function SessionTable({
   selectedIds?: string[];
   onToggleSelect?: (sid: string, checked: boolean) => void;
   onSelectAll?: (checked: boolean) => void;
+  compact?: boolean;
 }) {
   if (!rows?.length) return <Empty>{emptyText}</Empty>;
   const selectable = onToggleSelect != null && onSelectAll != null;
@@ -111,6 +113,24 @@ export default function SessionTable({
   const body = rows.map((r, i) => {
     const sid = r.session_id || "";
     const score = r.judge?.overall_score;
+    const started = <div title="业务发生时间（trace 时间）">{fmtTime(r.timestamp)}</div>;
+    const ingested = <div className="mt-1 text-[11px] opacity-75" title="拉取入库时间">
+      拉取 {fmtTime(r.ingested_at)}
+    </div>;
+    const status = <span
+      className={onOpen ? "link inline-flex" : "inline-flex"}
+      title={onOpen ? "点击查看进化过程明细" : undefined}
+      onClick={onOpen ? () => onOpen(sid, "process") : undefined}
+    ><StatusBadge status={r.status} /></span>;
+    const decision = <span
+      className={onOpen ? "inline-flex cursor-pointer" : "inline-flex"}
+      onClick={onOpen ? () => onOpen(sid, "detail") : undefined}
+    ><DecisionBadge value={r.value_judge} /></span>;
+    const rating = <span
+      title={judgeTooltip(r.judge) || (onOpen ? "点击查看评审详情" : undefined)}
+      className={onOpen && score != null ? "link inline-flex cursor-pointer" : "inline-flex cursor-help"}
+      onClick={onOpen && score != null ? () => onOpen(sid, "detail") : undefined}
+    ><CaseBadge score={score} /></span>;
     return (
       <tr key={`${sid}-${i}`}>
         {selectable && (
@@ -133,8 +153,15 @@ export default function SessionTable({
           <div className="mono mt-1 max-w-[360px] truncate text-[11px] text-muted-foreground">
             {sid}
           </div>
+          {compact && <div className="session-compact-meta" title={[
+            r.meta?.user_id ? `User ID：${r.meta.user_id}` : "",
+            r.meta?.trace_id ? `Trace ID：${r.meta.trace_id}` : "",
+          ].filter(Boolean).join("\n") || undefined}>
+            {r.user_alias || "anonymous"}{r.num_turns != null ? ` · ${r.num_turns} 轮` : ""}
+            {r.meta?.user_attribution === "connection_default" ? " · 默认归属" : ""}
+          </div>}
         </Td>
-        <Td>
+        {!compact && <><Td>
           <UserBadge name={r.user_alias || "anonymous"} />
           {r.meta?.user_attribution === "connection_default" && (
             <span className="ml-1 text-[10px] text-muted-foreground" title="原会话未提供提交人，按连接配置归属">默认归属</span>
@@ -160,55 +187,22 @@ export default function SessionTable({
           ) : (
             <span className="text-xs text-muted-foreground">—</span>
           )}
-        </Td>
+        </Td></>}
         <Td>
           <SessionSkillChips row={r} />
         </Td>
-        <Td>
-          <span
-            className={onOpen ? "link inline-flex" : "inline-flex"}
-            title={onOpen ? "点击查看进化过程明细" : undefined}
-            onClick={onOpen ? () => onOpen(sid, "process") : undefined}
-          >
-            <StatusBadge status={r.status} />
-          </span>
-        </Td>
-        <Td>
-          <span
-            className={onOpen ? "inline-flex cursor-pointer" : "inline-flex"}
-            onClick={onOpen ? () => onOpen(sid, "detail") : undefined}
-          >
-            <DecisionBadge value={r.value_judge} />
-          </span>
-        </Td>
-        <Td>
-          <span
-            title={judgeTooltip(r.judge) || (onOpen ? "点击查看评审详情" : undefined)}
-            className={
-              onOpen && r.judge?.overall_score != null
-                ? "link inline-flex cursor-pointer"
-                : "inline-flex cursor-help"
-            }
-            onClick={
-              onOpen && r.judge?.overall_score != null
-                ? () => onOpen(sid, "detail")
-                : undefined
-            }
-          >
-            <CaseBadge score={score} />
-          </span>
-        </Td>
-        <Td className="text-xs text-muted-foreground">
-          <div title="业务发生时间（trace 时间）">{fmtTime(r.timestamp)}</div>
-          <div className="mt-1 text-[11px] opacity-70" title="拉取入库时间">
-            拉取 {fmtTime(r.ingested_at)}
-          </div>
-        </Td>
+        {compact ? <>
+          <Td className="whitespace-nowrap text-xs text-muted-foreground">{started}{ingested}</Td>
+          <Td><div className="flex flex-wrap gap-1">{status}{r.value_judge && decision}{score != null && rating}</div></Td>
+        </> : <>
+          <Td>{status}</Td><Td>{decision}</Td><Td>{rating}</Td>
+          <Td className="text-xs text-muted-foreground">{started}{ingested}</Td>
+        </>}
       </tr>
     );
   });
   const table = (
-    <table className="w-full border-collapse">
+    <table className={`w-full border-collapse${compact ? " session-table-compact" : ""}`}>
       <thead>
         <tr>
           {selectable && (
@@ -222,14 +216,10 @@ export default function SessionTable({
             </Th>
           )}
           <Th>会话</Th>
-          <Th>提交人</Th>
-          <Th>轮数</Th>
-          <Th>Trace ID</Th>
+          {!compact && <><Th>提交人</Th><Th>轮数</Th><Th>Trace ID</Th></>}
           <Th>Skills / 版本</Th>
-          <Th>状态</Th>
-          <Th>价值判定</Th>
-          <Th>评审结论</Th>
-          <Th>时间 / 拉取</Th>
+          {compact ? <><Th>发生 / 拉取</Th><Th>状态与评审</Th></>
+            : <><Th>状态</Th><Th>价值判定</Th><Th>评审结论</Th><Th>时间 / 拉取</Th></>}
         </tr>
       </thead>
       <tbody>{body}</tbody>

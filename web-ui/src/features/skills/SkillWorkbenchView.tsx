@@ -341,7 +341,7 @@ export default function SkillWorkbenchView({ active, user }: {
     });
   }
 
-  return <div className="skill-workbench-shell">
+  return <div className="workspace-page skill-workbench-shell">
     <div ref={rootRef} className={cn("skill-workbench", !sidebar && "wb-no-sidebar", !debug && "wb-no-debug")}
       style={{ "--explorer-width": `${explorerWidth}px`, "--debug-width": `${debugWidth}px`, "--panel-height": `${panelHeight}px` } as CSSProperties}>
       <header className="wb-titlebar">

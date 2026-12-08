@@ -638,8 +638,9 @@ export default function CandidateModal({
 
   return (
     <Dialog open={open} onOpenChange={(v) => !v && onClose()}>
-      <DialogContent className="max-h-[92vh] w-[calc(100vw-24px)] min-w-0 !max-w-[1440px] overflow-x-hidden overflow-y-auto p-4 sm:p-5">
+      <DialogContent className="candidate-detail-modal max-h-[92vh] w-[calc(100vw-24px)] min-w-0 !max-w-[1440px] overflow-x-hidden overflow-y-auto p-4 sm:p-5">
         <DialogHeader>
+          <div className="workspace-kicker">SKILL REVIEW / EVIDENCE</div>
           <DialogTitle>评估详情 · {candidateName(activeCand, activeEv, jobId)}</DialogTitle>
         </DialogHeader>
         {showFeedback && jobId && (

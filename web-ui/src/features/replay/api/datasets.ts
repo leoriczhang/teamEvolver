@@ -1,5 +1,7 @@
 import { api,tenantHeaders } from "@/api/client";
 
+export type DatasetPurpose = "historical_regression" | "candidate_source";
+
 export interface SessionDataset {
   dataset_id: string;
   revision?: number;
@@ -9,7 +11,12 @@ export interface SessionDataset {
   archived_case_count?: number;
   created_at: string;
   updated_at: string;
-  source?: { filters?: Record<string, string> };
+  purpose?: DatasetPurpose;
+  source_kind?: string;
+  source?: { kind?: string; candidate_id?: string; revision?: number; filters?: Record<string, string>;
+    missing?: Array<{ session_id?: string; native_session_id?: string; reason: string }>;
+    linked_regressions?: Array<{ dataset_id: string; dataset_name: string; revision: number; case_id: string }>;
+    superseded_by?: string[]; };
 }
 export interface DatasetCase {
   case_id: string;
@@ -62,6 +69,46 @@ export interface DatasetRun {
   cases?: BatchCase[];
 }
 export const datasetPath = (id: string) => `/api/datasets/${encodeURIComponent(id)}`;
+const candidateSourceKinds = new Set(["candidate_source", "candidate_change_source", "evolution", "manual_evolution"]);
+export function datasetPurpose(item: { purpose?: DatasetPurpose; source_kind?: string; source?: { kind?: string } }): DatasetPurpose {
+  return item.purpose ?? (candidateSourceKinds.has(item.source?.kind ?? item.source_kind ?? "")
+    ? "candidate_source" : "historical_regression");
+}
+
+type DirectoryPage = { datasets: SessionDataset[]; total: number; incomplete?: boolean };
+const COMPAT_LIMIT = 40;
+
+// Older API instances ignore the purpose query, and only include source in the
+// detail response. Bound the fallback and never guess a purpose from a name.
+export async function listDatasetDirectory(purpose: DatasetPurpose, search: string, limit: number, offset: number, signal: AbortSignal): Promise<DirectoryPage> {
+  const read = (start: number, size: number) => api<DirectoryPage>(`/api/datasets?${new URLSearchParams({
+    search, purpose, limit: String(size), offset: String(start),
+  })}`, { signal });
+  const page = await read(offset, limit);
+  if (!page.datasets.length || page.datasets.every(row => row.purpose != null || "source_kind" in row)) return page;
+
+  const first = offset === 0 ? page : await read(0, limit);
+  const remaining = Math.min(first.total, COMPAT_LIMIT) - first.datasets.length;
+  const scan = remaining > 0
+    ? [...first.datasets, ...(await read(first.datasets.length, remaining)).datasets]
+    : first.datasets;
+  const classified: SessionDataset[] = [];
+  let incomplete = first.total > scan.length;
+  for (let i = 0; i < scan.length; i += 4) {
+    signal.throwIfAborted();
+    const batch = await Promise.allSettled(scan.slice(i, i + 4).map(async row => {
+      const data = await api<Pick<SessionDataset, "source" | "purpose">>(`${datasetPath(row.dataset_id)}?limit=1`, { signal });
+      return { ...row, source: data.source, source_kind: data.source?.kind, purpose: datasetPurpose(data) };
+    }));
+    signal.throwIfAborted();
+    for (const item of batch) {
+      if (item.status === "rejected") incomplete = true;
+      else if (item.value.purpose === purpose && !item.value.source?.superseded_by?.length) classified.push(item.value);
+    }
+  }
+  return { datasets: classified.slice(offset, offset + limit), total: classified.length, incomplete };
+}
+
 export const isActiveRun = (status: string) => ["queued", "running", "retry_wait", "waiting_external", "reconciling"].includes(status);
 export const jsonBody = (body: unknown, method = "POST"): RequestInit => ({
   method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),

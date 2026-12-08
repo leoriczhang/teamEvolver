@@ -85,6 +85,7 @@ it("starts candidate Topic consolidation without a Session ID", async () => {
 
 it("opens notes from the selected Skill's own MA connection and excludes other files", async () => {
   render(<ExperienceLibraryView active />);
+  expect(await screen.findByRole("heading", { name: "MA-A review.md" })).toBeVisible();
   const rows = await screen.findAllByRole("button", { name: /video-skill/ });
   expect(rows).toHaveLength(2);
   expect(screen.queryByText("no-notes")).not.toBeInTheDocument();
@@ -99,6 +100,7 @@ it("opens notes from the selected Skill's own MA connection and excludes other f
 
 it("shows related notes without a separate publication workflow", async () => {
   render(<ExperienceLibraryView active canManage />);
+  fireEvent.click(screen.getByRole("button", { name: "待发布经验" }));
   expect((await screen.findAllByText("分段检查效果")).length).toBeGreaterThan(0);
   expect(screen.queryByText("已发布的镜头检查")).not.toBeInTheDocument();
   expect(screen.getByText("经验随 Skill 候选一起发布")).toBeInTheDocument();

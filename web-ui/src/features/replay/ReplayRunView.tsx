@@ -1,9 +1,11 @@
 import { api } from "@/api/client";
 import { Pill } from "@/components/common";
+import { WorkspaceHero } from "@/components/WorkspaceSections";
 import { Button } from "@/components/ui/button";
 import { BranchEvidence,EfficiencyTable } from "@/features/skills/dashboard/CandidateReplayEvidence";
 import type { EvalResult,ReplayCase } from "./api/client";
 import { useEffect,useState } from "react";
+import { ArrowLeft, FlaskConical, RefreshCw } from "lucide-react";
 
 type Run = {
   status: string;
@@ -58,14 +60,16 @@ export default function ReplayRunView({ runId, active, onBack }: {
     void load();
     return () => { controller.abort(); clearTimeout(timer); };
   }, [active, runId, tick]);
-  return <div className="space-y-4 px-[22px] pb-8 pt-4">
-    <div className="flex flex-wrap items-center justify-between gap-3">
-      <Button variant="outline" onClick={onBack}>返回数据集</Button>
-      <Button variant="outline" onClick={() => setTick(t => t + 1)}>刷新回放</Button>
-    </div>
-    <section className="rounded-xl border border-border bg-surface p-4">
-      <h2 className="text-base font-semibold">{run?.result?.baseline_mode === "original_session"
-        ? "Skill 回放（原会话 vs 候选）" : "Skill A/B 回放"}</h2>
+  return <div className="workspace-page">
+    <WorkspaceHero icon={FlaskConical} label="REPLAY RUN" title={run?.result?.baseline_mode === "original_session"
+      ? "Skill 回放（原会话 vs 候选）" : "Skill A/B 回放"}
+      description="按用例比较基线和候选的执行结果、轨迹与验收。"
+      actions={<>
+        <Button variant="outline" size="sm" onClick={onBack}><ArrowLeft aria-hidden="true" className="size-4" />返回数据集</Button>
+        <Button variant="outline" size="sm" onClick={() => setTick(t => t + 1)}><RefreshCw aria-hidden="true" className="size-4" />刷新回放</Button>
+      </>} />
+    <section className="workspace-panel p-4">
+      <h3 className="text-sm font-semibold">运行摘要</h3>
       <p className="mt-1 break-all text-xs text-muted-foreground">{runId}</p>
       {run && <div className="mt-3 flex flex-wrap items-center gap-3 text-xs">
         <Pill tone={run.status === "succeeded" ? "green" : run.status === "failed" ? "red" : "blue"}>
@@ -83,12 +87,14 @@ export default function ReplayRunView({ runId, active, onBack }: {
       {!run && !error && <p className="mt-3 text-sm text-muted-foreground">正在读取回放记录…</p>}
     </section>
     {run?.result?.cases?.map((pair, index) => <section key={pair.case_id || index}
-      className="space-y-3 rounded-xl border border-border bg-surface p-3">
-      <h3 className="text-sm font-semibold">Case {index + 1}</h3>
+      className="workspace-panel overflow-hidden">
+      <div className="workspace-panel-heading"><h3>用例 {index + 1}</h3></div>
+      <div className="space-y-3 p-3">
       <EfficiencyTable efficiency={run.result?.efficiency} original={pair.baseline?.source === "original_session"} />
       <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
         <BranchEvidence title="A · 基线" branch={pair.baseline} />
         <BranchEvidence title="B · 候选" branch={pair.candidate} />
+      </div>
       </div>
     </section>)}
   </div>;
