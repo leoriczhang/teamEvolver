@@ -265,7 +265,7 @@ export default function PlatformAssetsView({ active }: { active: boolean }) {
             className={cn(
               "grid min-h-[92px] grid-cols-[40px_1fr_auto] items-start gap-3 rounded-lg border p-3 text-left transition-colors",
               sourceFilter === source.id
-                ? "border-sidebar-primary bg-accent-soft"
+                ? "border-accent/40 bg-accent-soft"
                 : "border-border bg-surface hover:bg-muted/40",
             )}
           >
@@ -504,7 +504,7 @@ function AssetTreeRow({
         onClick={() => void onOpen(node.entry)}
         className={cn(
           "group flex w-full items-center gap-1.5 py-1.5 pr-2 text-left text-xs hover:bg-muted/70",
-          selectedUri === node.entry.uri && "bg-muted font-semibold text-sidebar-primary",
+          selectedUri === node.entry.uri && "bg-muted font-semibold text-accent",
           isSource && "font-semibold",
         )}
         style={{ paddingLeft: `${10 + depth * 14}px` }}

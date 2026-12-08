@@ -209,7 +209,20 @@
 
 .workspace-switch { display: inline-flex; flex-wrap: wrap; gap: 3px; padding: 3px; border-radius: 18px; background: var(--surface-muted); }
 .workspace-switch button { display: flex; align-items: center; gap: 5px; border-radius: 999px; padding: 5px 10px; color: var(--muted-foreground); font-size: 12px; }
-.workspace-switch button[aria-pressed="true"], .workspace-switch button[aria-selected="true"] { background: var(--primary); color: var(--primary-foreground); }
+.workspace-switch button:hover { color: var(--foreground); }
+/* Switch contrasting color pairs together; interpolating both crosses a low-contrast midpoint. */
+:is(.selection-control, .workspace-switch button, .calendar-week-picker button[aria-pressed]) {
+  transition-property: box-shadow, transform;
+}
+:is(.selection-control, .workspace-switch button):is([aria-pressed="true"], [aria-selected="true"], [aria-current="page"]) {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--primary-foreground);
+}
+:is(.selection-control, .workspace-switch button):focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
 .workspace-switch button span { border-radius: 20px; padding: 0 5px; background: #81769423; font-size: 10px; }
 .workspace-search { position: relative; width: min(100%, 260px); }
 .workspace-search svg { position: absolute; inset-inline-start: 9px; top: 10px; color: var(--muted-foreground); }

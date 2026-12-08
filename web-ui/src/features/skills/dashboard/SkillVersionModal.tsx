@@ -118,14 +118,13 @@ export default function SkillVersionModal({
                   {versionPager.items.map((v) => (
                     <button
                       key={v}
+                      type="button"
+                      aria-pressed={v === version}
                       onClick={() => setVersion(v)}
                       title={v === data.current_version ? "当前线上版本" : ""}
                       className={cn(
-                        "rounded-md border px-2.5 py-0.5 text-xs transition-colors",
-                        v === version
-                          ? "border-sidebar-primary bg-sidebar-primary text-white"
-                          : "border-border bg-transparent hover:bg-muted",
-                        v === data.current_version && v !== version && "border-success"
+                        "selection-control rounded-md border px-2.5 py-0.5 text-xs hover:bg-muted",
+                        v === data.current_version && v !== version ? "border-success" : "border-border"
                       )}
                     >
                       v{v}

@@ -3,7 +3,6 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { type AuthStatus } from "@/features/admin/api/client";
 import { toastErr,toastOk } from "@/lib/toast";
-import { cn } from "@/lib/utils";
 import { Clock,Repeat2,ShieldCheck,Sparkles,TrendingUp,Zap } from "lucide-react";
 import { useEffect,useState,type ReactNode } from "react";
 
@@ -95,21 +94,17 @@ export function LoginGate({
                 <div className="grid grid-cols-2 rounded-lg border border-border bg-background p-1 text-xs font-semibold">
                   <button
                     type="button"
+                    aria-pressed={!isRegister}
                     onClick={() => setMode("login")}
-                    className={cn(
-                      "rounded-md px-3 py-2 transition-colors",
-                      !isRegister ? "bg-sidebar-primary text-white" : "text-muted-foreground hover:bg-muted"
-                    )}
+                    className="selection-control rounded-md px-3 py-2 text-muted-foreground hover:bg-muted"
                   >
                     账号登录
                   </button>
                   <button
                     type="button"
+                    aria-pressed={isRegister}
                     onClick={() => setMode("register")}
-                    className={cn(
-                      "rounded-md px-3 py-2 transition-colors",
-                      isRegister ? "bg-sidebar-primary text-white" : "text-muted-foreground hover:bg-muted"
-                    )}
+                    className="selection-control rounded-md px-3 py-2 text-muted-foreground hover:bg-muted"
                   >
                     新用户注册
                   </button>

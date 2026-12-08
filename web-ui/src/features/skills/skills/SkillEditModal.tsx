@@ -14,7 +14,6 @@ import { type SkillDetail } from "@/features/skills/api/client";
 import DropZone from "@/features/skills/skills/DropZone";
 import { fileToB64 } from "@/lib/file";
 import { toastErr,toastOk } from "@/lib/toast";
-import { cn } from "@/lib/utils";
 import { useEffect,useRef,useState,type ReactNode } from "react";
 
 type Tab = "form" | "raw" | "files";
@@ -286,13 +285,10 @@ function TabBtn({
 }) {
   return (
     <button
+      type="button"
+      aria-pressed={active}
       onClick={onClick}
-      className={cn(
-        "rounded-md border px-3.5 py-1 text-xs font-semibold transition-colors",
-        active
-          ? "border-sidebar-primary bg-sidebar-primary text-white"
-          : "border-border bg-transparent hover:bg-muted"
-      )}
+      className="selection-control rounded-md border border-border px-3.5 py-1 text-xs font-semibold hover:bg-muted"
     >
       {children}
     </button>

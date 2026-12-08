@@ -292,12 +292,9 @@ export function PaginationControls({
           <React.Fragment key={p}>
             {index > 0 && p - pages[index - 1] > 1 && <span className="px-1 text-muted-soft">…</span>}
             <button
-              className={cn(
-                "min-w-7 rounded-lg border px-2 py-1.5 font-semibold",
-                p === page
-                  ? "border-sidebar-primary bg-sidebar-primary text-white shadow-sm"
-                  : "border-border bg-surface hover:border-border-strong hover:bg-muted"
-              )}
+              type="button"
+              aria-current={p === page ? "page" : undefined}
+              className="selection-control min-w-7 rounded-lg border border-border bg-surface px-2 py-1.5 font-semibold hover:border-border-strong hover:bg-muted"
               onClick={() => onPageChange(p)}
             >
               {p}

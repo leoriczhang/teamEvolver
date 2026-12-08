@@ -229,7 +229,7 @@ export function TreeRow({
         className={cn(
           "group flex w-full items-center gap-1 py-1.5 pr-2 text-left text-xs hover:bg-muted/70",
           selectedUri === node.entry.uri && "bg-muted",
-          isCurrentDirectory && "font-semibold text-sidebar-primary",
+          isCurrentDirectory && "font-semibold text-accent",
         )}
         style={{ paddingLeft: `${8 + depth * 14}px` }}
         onClick={() => void onOpen(node.entry)}
@@ -386,7 +386,7 @@ export function FilePreview({
               <ol className="my-3 list-decimal space-y-1 pl-6 text-sm leading-6">{children}</ol>
             ),
             blockquote: ({ children }) => (
-              <blockquote className="my-3 border-l-4 border-sidebar-primary/40 bg-muted/50 px-4 py-2 text-sm text-muted-foreground">
+              <blockquote className="my-3 border-l-4 border-accent/40 bg-muted/50 px-4 py-2 text-sm text-muted-foreground">
                 {children}
               </blockquote>
             ),
@@ -414,7 +414,7 @@ export function FilePreview({
             ),
             a: ({ children, href }) => (
               <a
-                className="text-sidebar-primary underline underline-offset-2"
+                className="text-accent underline underline-offset-2"
                 href={href}
                 target="_blank"
                 rel="noreferrer"
@@ -629,7 +629,7 @@ export function OpenVikingTerminal({
             {records.map((record) => (
               <div key={record.id}>
                 <div className="flex items-start gap-2 font-mono text-[11px]">
-                  <span className="select-none text-sidebar-primary">❯</span>
+                  <span className="select-none text-accent">❯</span>
                   <span className="break-all">{record.command}</span>
                 </div>
                 {record.running ? (
@@ -668,8 +668,8 @@ export function OpenVikingTerminal({
         )}
       </div>
       <div className="shrink-0 border-t border-border bg-background p-2.5">
-        <div className="flex items-end gap-2 rounded-lg border border-border px-2.5 py-2 focus-within:border-sidebar-primary">
-          <span className="pb-0.5 font-mono text-xs text-sidebar-primary">❯</span>
+        <div className="flex items-end gap-2 rounded-lg border border-border px-2.5 py-2 focus-within:border-ring">
+          <span className="pb-0.5 font-mono text-xs text-accent">❯</span>
           <textarea
             value={command}
             rows={1}
@@ -731,7 +731,7 @@ export function CliUriLinks({
         <button
           key={uri}
           type="button"
-          className="max-w-full truncate rounded bg-muted px-2 py-1 font-mono text-[9px] text-sidebar-primary hover:bg-muted/70"
+          className="max-w-full truncate rounded bg-muted px-2 py-1 font-mono text-[9px] text-accent hover:bg-muted/70"
           title={uri}
           onClick={() => onOpen(uri)}
         >

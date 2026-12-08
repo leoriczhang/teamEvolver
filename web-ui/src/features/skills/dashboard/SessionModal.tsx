@@ -18,7 +18,6 @@ DialogTitle,
 import { type SessionDetail,type SessionJudgeDetail,type SessionJudgeReasons,type SessionProcess } from "@/features/sessions/api/client";
 import { type EvidenceClassification } from "@/features/skills/api/client";
 import { fmtTime } from "@/lib/format";
-import { cn } from "@/lib/utils";
 import { useEffect,useState } from "react";
 import SessionToolCalls from "./SessionToolCalls";
 import SessionStages from "./SessionStages";
@@ -247,13 +246,10 @@ export default function SessionModal({
           {(["detail", "process"] as SessTab[]).map((t) => (
             <button
               key={t}
+              type="button"
+              aria-pressed={t === tab}
               onClick={() => setTab(t)}
-              className={cn(
-                "rounded-md border px-3.5 py-1 text-xs font-semibold transition-colors",
-                t === tab
-                  ? "border-sidebar-primary bg-sidebar-primary text-white"
-                  : "border-border bg-transparent hover:bg-muted"
-              )}
+              className="selection-control rounded-md border border-border px-3.5 py-1 text-xs font-semibold hover:bg-muted"
             >
               {t === "detail" ? "会话内容" : "进化过程"}
             </button>
@@ -374,7 +370,7 @@ function DetailBody({ d, archiveId }: { d: SessionDetail | null; archiveId: stri
               >
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-sidebar-primary text-[11px] font-bold text-white">
+                    <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-accent-soft text-[11px] font-bold text-accent">
                       {t.turn_num != null ? t.turn_num : "?"}
                     </span>
                     <span className="text-xs font-semibold">第 {t.turn_num != null ? t.turn_num : "?"} 轮</span>

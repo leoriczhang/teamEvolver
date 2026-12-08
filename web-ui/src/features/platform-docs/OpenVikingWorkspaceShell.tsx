@@ -44,21 +44,19 @@ return (
     <div className="w-full px-4 pb-4">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-surface px-3 py-2">
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          <div className="workspace-switch" role="group" aria-label={library === "memory" ? "记忆范围" : "资源范围"}>
           {spaces.map((space) => (
               <button
                 key={space.key}
                 type="button"
+                aria-pressed={activeSpaceKey === space.key}
                 onClick={() => void chooseSpace(space)}
-                className={cn(
-                  "rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors",
-                  activeSpaceKey === space.key
-                    ? "bg-sidebar-primary text-white"
-                    : "text-muted-foreground hover:bg-muted hover:text-foreground",
-                )}
+                className="font-semibold"
               >
                 {space.label}
               </button>
           ))}
+          </div>
           <span className="mx-1 h-5 w-px bg-border" />
           <Pill tone={editing ? "amber" : "gray"}>
             {editing ? "编辑模式 · " + draftList.length + " 个改动" : "浏览模式 · 只读"}
