@@ -1,5 +1,5 @@
 import { api,getActiveTenantId,setActiveTenantId,setTenantHeaderAllowed } from "@/api/client";
-import { PageHeader,Term } from "@/components/common";
+import { PageHeader } from "@/components/common";
 import ConsoleSidebarNavigation from "@/components/ConsoleSidebarNavigation";
 import { navSections, useConsoleLocation, type ViewKey } from "@/consoleNavigation";
 import { Button } from "@/components/ui/button";
@@ -8,16 +8,13 @@ import { Toaster } from "@/components/ui/sonner";
 import { type AuthStatus,type UserProfile } from "@/features/admin/api/client";
 import IdentityAuditView from "@/features/admin/IdentityAuditView";
 import { LoginGate } from "@/features/admin/LoginGate";
-import ModelSettingsView from "@/features/admin/ModelSettingsView";
-import UsersView from "@/features/admin/UsersView";
-import ManagedAgentsView from "@/features/ma/ManagedAgentsView";
 import { type SharingConfig } from "@/features/operations/api/client";
 import HealthView from "@/features/operations/HealthView";
 import ObservabilityView from "@/features/operations/ObservabilityView";
+import TaskLogsView from "@/features/operations/TaskLogsView";
 import OpenVikingWorkspaceView from "@/features/platform-docs/OpenVikingWorkspaceShell";
 import PlatformAssetsView from "@/features/platform-docs/PlatformAssetsView";
 import DatasetsView from "@/features/replay/DatasetsView";
-import DataSourcesView from "@/features/sessions/DataSourcesView";
 import SessionFilterView from "@/features/sessions/SessionFilterView";
 import AuditView from "@/features/skills/AuditView";
 import CandidateReviewView from "@/features/skills/CandidateReviewView";
@@ -26,13 +23,12 @@ import ConsoleHome from "@/features/skills/ConsoleHome";
 import DashboardView from "@/features/skills/DashboardView";
 import DailyEvolutionReportView from "@/features/skills/DailyEvolutionReportView";
 import EvolutionCalendarView from "@/features/skills/EvolutionCalendarView";
-import EvolutionWorkspaceView from "@/features/skills/EvolutionWorkspaceView";
 import ExperienceLibraryView from "@/features/skills/ExperienceLibraryView";
 import SkillWorkbenchView from "@/features/skills/SkillWorkbenchView";
+import PromptEvolution from "@/features/skills/PromptEvolution";
 import type { CalendarEvent } from "@/features/skills/calendarEvents";
 import { type TenantsResp } from "@/features/tenants/api/client";
-import MembersView from "@/features/tenants/MembersView";
-import TenantsView from "@/features/tenants/TenantsView";
+import SettingsWorkspace from "@/features/settings/SettingsWorkspace";
 import { hasOpenVikingConfiguration } from "@/lib/sharing";
 import { toastErr,toastOk } from "@/lib/toast";
 import { cn } from "@/lib/utils";
@@ -43,7 +39,8 @@ import { useCallback,useEffect,useRef,useState,type ReactNode } from "react";
 
 type MiningViewKey = "mine-overview" | "mine-sources" | "mine-jobs";
 type StandaloneViewKey = Exclude<ViewKey, MiningViewKey | "home" | "dashboard" | "skills" | "evolution-calendar"
-  | "candidates" | "publications" | "replay-history" | "evolution-audit" | "filter-audit">;
+  | "candidates" | "publications" | "replay-history" | "evolution-audit" | "filter-audit"
+  | "session-settings" | "evolution-settings" | "tenant-settings" | "task-logs">;
 const MINE_PAGES: { key: MiningViewKey; page: MinePage }[] = [
   { key: "mine-overview", page: "overview" },
   { key: "mine-sources", page: "sources" },
@@ -70,19 +67,15 @@ type StandalonePageConfig = {
 
 const STANDALONE_PAGES: StandalonePageConfig[] = [
   {
+    key: "system-prompt-evolution", title: "System Prompt 进化",
+    description: "查看 Agent 职责与默认交付的改动，或在保留原有要求的前提下规范 Prompt。",
+    badge: "Agent 进化", scope: "tenant",
+    render: ({ active }) => <PromptEvolution active={active} />,
+  },
+  {
     key: "daily-evolution-report", title: "进化日报", description: "按天查看当前租户的有效轨迹、Skill Prompt 改动、验证和发布。",
     badge: "Skill Evolution", scope: "tenant",
     render: ({ activeTenantId }) => <DailyEvolutionReportView tenantId={activeTenantId || ""} />,
-  },
-  {
-    key: "managed-agents", title: "MA 接入", description: "采集真实会话、验证 Skill 进化并同步完整发布版本。",
-    badge: "Managed Agents", scope: "tenant",
-    render: ({ active, user }) => <ManagedAgentsView active={active} canManage={user?.role === "admin"} />,
-  },
-  {
-    key: "members", title: "成员与接入", description: "管理当前租户的成员角色和 Agent 接入凭证。",
-    badge: "租户治理", scope: "tenant",
-    render: ({ active, activeTenantId }) => <MembersView active={active} tenantId={activeTenantId || ""} />,
   },
   {
     key: "identity-audit", title: "权限审计", description: "查看平台访问、成员和身份变更记录。",
@@ -112,39 +105,12 @@ const STANDALONE_PAGES: StandalonePageConfig[] = [
     render: ({ active }) => <DatasetsView active={active} />,
   },
   {
-    key: "datasource",
-    title: "数据源接入",
-    description: "",
-    badge: "上游接入",
-    scope: "tenant",
-    render: ({ active, user }) => <DataSourcesView active={active} user={user} />,
-  },
-  {
     key: "observability",
     title: "链路观测",
     description: "",
     badge: "全局",
     scope: "global",
     render: ({ active, user }) => <ObservabilityView active={active} user={user} />,
-  },
-  {
-    key: "prompt-studio",
-    title: "进化规则",
-    description: (
-      <>
-        统一管理 Skills 自进化与团队 Memory 自进化（<Term term="memory-maintenance" />
-        ）的 Prompt、模型、参数和运行状态。
-      </>
-    ),
-    badge: "白盒配置",
-    scope: "tenant",
-    render: ({ active, user, openVikingConfigured }) => (
-      <EvolutionWorkspaceView
-        active={active}
-        user={user}
-        openVikingConfigured={openVikingConfigured}
-      />
-    ),
   },
   {
     key: "workspace",
@@ -188,30 +154,6 @@ const STANDALONE_PAGES: StandalonePageConfig[] = [
     render: ({ active }) => <PlatformAssetsView active={active} />,
   },
   {
-    key: "model",
-    title: "模型配置",
-    description: "配置当前租户的默认模型、Base URL 和 API Key；各阶段也可在「进化规则」里使用独立模型。",
-    badge: "租户配置",
-    scope: "tenant",
-    render: ({ active, user }) => <ModelSettingsView active={active} user={user} />,
-  },
-  {
-    key: "users",
-    title: "用户与权限",
-    description: "管理登录账号与平台身份；租户角色在「成员与接入」中分配。",
-    badge: "平台治理",
-    scope: "global",
-    render: ({ active, user }) => <UsersView active={active} user={user} />,
-  },
-  {
-    key: "tenants",
-    title: "租户管理",
-    description: "多租户模式下创建/禁用租户、轮换 agent 接入 token；单租户部署保持 default 一个租户。",
-    badge: "平台治理",
-    scope: "global",
-    render: ({ active, user }) => <TenantsView active={active} user={user} />,
-  },
-  {
     key: "health",
     title: "运行状态",
     description: "汇总服务、存储、模型、Agent、用户和技能状态，定位平台运行问题。",
@@ -229,7 +171,7 @@ const STANDALONE_PAGES: StandalonePageConfig[] = [
 ];
 
 export default function App() {
-  const [{ view, candidate: candidateId, replayRun, candidateScope }, navigate] = useConsoleLocation();
+  const [{ view, candidate: candidateId, replayRun, candidateScope, settingsTab, taskLogId }, navigate] = useConsoleLocation();
   const [mineInputDir, setMineInputDir] = useState("");
   const [auth, setAuth] = useState<AuthStatus | null>(null);
   const [checkingAuth, setCheckingAuth] = useState(true);
@@ -253,10 +195,9 @@ export default function App() {
   }, [view, candidateId, replayRun]);
 
   function openCalendarEvent(event: CalendarEvent) {
-    if (event.kind === "cycle") navigate("evolution-audit");
-    else if (event.kind === "replay") navigate("replay-history", { replayRun: event.id });
+    if (event.kind === "replay") navigate("replay-history", { replayRun: event.id });
     else if (event.kind === "publication") navigate("publications", { candidate: event.id });
-    else navigate("candidates", { candidate: event.id, candidateScope: event.processed ? "processed" : undefined });
+    else if (event.kind === "candidate") navigate("candidates", { candidate: event.id, candidateScope: event.processed ? "processed" : undefined });
   }
 
   const refreshAuth = useCallback(async (silent = false) => {
@@ -348,6 +289,7 @@ export default function App() {
   const tenants = auth?.available_tenants || [];
   const canView = (key: ViewKey) => {
     const item = navSections.flatMap(s => s.items).find(i => i.key === key);
+    if (key === "tenant-settings") return isPlatform || (hasTenant && isAdmin);
     if (item?.platformOnly) return isPlatform;
     if (key.startsWith("mine-")) return hasTenant && canManageMining;
     return hasTenant && (!item?.adminOnly || isAdmin);
@@ -538,8 +480,24 @@ export default function App() {
           <div className="console-page-shortcut"><Button size="sm" variant="outline" onClick={() => navigate("candidates")}>返回候选</Button></div>
           <CandidateReplayHistory key={`${activeTenantId}:${replayRun ?? ""}`} initialRunId={replayRun} active />
         </>}
-        {canView(view) && view === "evolution-audit" && <AuditView key={activeTenantId} active canManage={isAdmin} />}
+        {canView(view) && view === "evolution-audit" && <AuditView key={activeTenantId} active
+          onOpenTaskLogs={canView("task-logs") ? id => navigate("task-logs", { taskLogId: id }) : undefined} />}
+        {canView(view) && view === "task-logs" && <>
+          <PageHeader title="日志查询" description="查询当前租户的任务执行、重试和模型校验记录。" badge="运行与审计" scope="tenant" />
+          <TaskLogsView key={`${activeTenantId}:${taskLogId ?? ""}`} initialTaskId={taskLogId} />
+        </>}
         {canView(view) && view === "filter-audit" && <SessionFilterView key={activeTenantId} active />}
+        {canView(view) && (view === "session-settings" || view === "evolution-settings" || view === "tenant-settings") && <>
+          <PageHeader title={navItem?.label || "设置"} description={
+            view === "session-settings" ? "选择会话来源，在本页完成连接和入库核对。" :
+              view === "evolution-settings" ? "管理当前租户的进化策略、链路、模型和回放。" :
+                "管理当前租户的成员和执行容量。平台管理员还可管理平台账号与租户。"
+          } />
+          <SettingsWorkspace key={`${view}:${activeTenantId}:${auth.user?.id}`} workspace={
+            view === "session-settings" ? "session" : view === "evolution-settings" ? "evolution" : "tenant"
+          } tab={settingsTab} onTab={tab => navigate(view, { settingsTab: tab })}
+            user={auth.user} tenantId={activeTenantId} openVikingConfigured={openVikingConfigured} />
+        </>}
         {STANDALONE_PAGES.filter(({ key }) => canView(key) && view === key).map(({ key, title, description, badge, scope, render }) => {
           const active = view === key;
           return (

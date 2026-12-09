@@ -1,126 +1,39 @@
-# Configuration Reference
+# Configure teamEvolver
 
-TeamEvolver configuration has two layers:
+## Startup settings
 
-| Layer | Source | How to change | Takes effect |
-| --- | --- | --- | --- |
-| Bootstrap configuration | Environment variables + optional read-only YAML | Edit and restart the process | Per process |
-| Online configuration | PostgreSQL: `teamevolver_config` (global), `tenant_configs` (5 modules per tenant), `tenants.config` (tenant overrides) | Console or API, with revision optimistic locking | Newly accepted tasks pin the revision current at acceptance |
+The API and Worker read environment variables at startup. `TEAMEVOLVER_CONFIG_FILE` can point to a read-only YAML file. Environment variables take precedence. Restart the affected service after a change and use `teamEvolver config show` to inspect redacted settings.
 
-Bootstrap configuration is read-only; the CLI has no write command. Write endpoints for online configuration are listed on each API page.
-
-MA connections use separate revision tables without adding a tenant configuration module. Generic `scripts/connect_managed_agent.py` reads `TEAMEVOLVER_URL`, a service Root Key or `TEAMEVOLVER_CONSOLE_USERNAME` / `TEAMEVOLVER_CONSOLE_PASSWORD`; business keys use the example's environment mapping. Formal [MA and Replay settings APIs](../api/24-managed-agents.md) maintain Replay limits and text extensions.
-
-## Bootstrap Configuration
-
-### Load Order
-
-`teamEvolver/bootstrap.py:load_bootstrap`:
-
-1. The YAML named by `TEAMEVOLVER_CONFIG_FILE` (optional). Top-level keys must be flat field names of `teamEvolver/config.py:TeamEvolverConfig`; unknown keys or the old sectioned / dotted-path layout make startup fail.
-2. The environment variables below override their fields.
-3. When `TEAMEVOLVER_PG_DSN` is not set, the DSN is assembled from `TEAMEVOLVER_PG_HOST` and related variables.
-4. When a DSN is present, `storage_pg_enabled` becomes true automatically.
-
-Show the effective result (credentials redacted):
-
-```bash
-teamEvolver config show
-```
-
-### Environment Variables
-
-| Variable | Field | Description |
-| --- | --- | --- |
-| `TEAMEVOLVER_PG_DSN` | `storage_pg_dsn` | PostgreSQL DSN, required |
-| `TEAMEVOLVER_PG_HOST`, `TEAMEVOLVER_PG_PORT`, `TEAMEVOLVER_PG_DATABASE`, `TEAMEVOLVER_PG_USERNAME`, `TEAMEVOLVER_PG_PASSWORD` | — | Used to assemble the DSN when it is not set; defaults: port 5432, database and user `teamevolver` |
-| `TEAMEVOLVER_PG_SCHEMA` | `storage_pg_schema` | Default `teamevolver` |
-| `TEAMEVOLVER_OV_ENDPOINT` | `sharing_viking_endpoint` | OpenViking address |
-| `TEAMEVOLVER_OV_API_KEY` | `sharing_viking_api_key` | OpenViking Root Key |
-| `TEAMEVOLVER_LLM_BASE_URL` | `llm_api_base` | OpenAI-compatible endpoint |
-| `TEAMEVOLVER_LLM_API_KEY` | `llm_api_key` | Model key |
-| `TEAMEVOLVER_LLM_MODEL` | `llm_model_id` | Model ID |
-| `TEAMEVOLVER_TENANT_TOKEN` | `tenant_machine_token` | Tenant Key of the `default` tenant; must start with `tevt_` |
-| `TEAMEVOLVER_SELF_REGISTRATION_ENABLED` | `self_registration_enabled` | Whether anonymous registration is allowed, default true |
-| `TEAMEVOLVER_API_HOST` / `TEAMEVOLVER_API_PORT` | `proxy_host` / `proxy_port` | API listen address, default `0.0.0.0:52010` |
-
-Variables read directly by code without a configuration field:
-
-| Variable | Description |
+| Setting | Purpose |
 | --- | --- |
-| `TEAMEVOLVER_CONFIG_FILE` | Bootstrap YAML path |
-| `TEAMEVOLVER_ROLE` | `api`, `worker` or `all`; used by `teamEvolver start` when `--role` is not passed, default `api` |
-| `TEAMEVOLVER_ENV` | Environment label; the `all` role may only run under `local` (the default) |
-| `TEAMEVOLVER_ROOT_API_KEY` | Service Root Key, see [API Overview](../api/01-overview.md#service-root-key) |
-| `TEAMEVOLVER_SECRET_MASTER_KEY` | Master key for Secret Ref encryption; falls back to the Root Key when unset |
-| `TEAMEVOLVER_MAX_SESSION_BODY_BYTES` | Session upload body limit, default 32 MiB |
-| `TEAMEVOLVER_LOG_*` | Logging parameters, see [Service Logging Status](../api/15-logging-status.md#logging-parameters) |
-| `TEAMEVOLVER_MULTI_REPLICA`, `TEAMEVOLVER_INSTANCE_ID` | Separate log directories per instance in multi-replica deployments |
-| `TEAMEVOLVER_CUSTOMER_MODE` | When `1`, `/api/auth/status` returns `customer_mode=true` and the console renders customer mode |
-| `TEAMEVOLVER_CONFIG_DIR` | YAML directory in the container (default `/app/deploy/config`), also the default directory of the local identity store |
-| `TEAMEVOLVER_AGENT_<PROFILE>_REPLAY_API_KEY` | Authentication key for the Replay transport |
-| `OPENVIKING_CLI_BIN` | OpenViking CLI path, used by the Workspace CLI |
-| `LANGFUSE_PULL_HOST`, `LANGFUSE_PULL_PUBLIC_KEY`, `LANGFUSE_PULL_SECRET_KEY` | Read by the Langfuse data source Adapter |
-| `APP_PORT`, `TEAMEVOLVER_PORT` | Passed as `--port` by the container entrypoint `container_start.sh` |
+| `TEAMEVOLVER_PG_DSN`, `TEAMEVOLVER_PG_SCHEMA` | PostgreSQL connection and application schema, which defaults to `teamevolver`. See the [environment template](../../../.env.example). |
+| `TEAMEVOLVER_ENV`, `TEAMEVOLVER_ROLE` | Deployment environment and runtime role; `all` is available only in `local`. |
+| `TEAMEVOLVER_API_HOST`, `TEAMEVOLVER_API_PORT` | API bind address and port; default `0.0.0.0:52010`. |
+| `TEAMEVOLVER_ROOT_API_KEY`, `TEAMEVOLVER_SECRET_MASTER_KEY` | The first authenticates service management calls. The second encrypts saved credentials and falls back to the Root Key if unset. |
+| `TEAMEVOLVER_LLM_BASE_URL`, `TEAMEVOLVER_LLM_MODEL`, `TEAMEVOLVER_LLM_API_KEY` | Service defaults for the analysis model. Tenants can override them. |
+| `TEAMEVOLVER_OV_ENDPOINT`, `TEAMEVOLVER_OV_API_KEY` | OpenViking endpoint and Root Key when using its features. |
+| `TEAMEVOLVER_SELF_REGISTRATION_ENABLED` | Controls self-registration in the console. Set it to match your access policy. |
 
-### Common Fields
+## Console settings
 
-The YAML example is `config/config.yaml` in the repository. Set PostgreSQL TLS through the YAML field `storage_pg_ssl`.
+- Use **Session Intake** for MA, data sources, and Runtime push. The first MA setup tests the model, discovers resources, and optionally enables automatic evolution on the same page.
+- Use **Evolution Settings** for run policy, the pipeline, stage models, Replay, and publication. Automatic evolution, validation, and publication are separate settings.
+- Use **Tenants and Users** for tenant members, concurrency, and quotas. Platform administrators can also manage platform accounts and tenants.
 
-| Field | Default | Description |
-| --- | --- | --- |
-| `team_display_name` | `Team` | Initial console display name (the online value is changed via `/api/team-settings`) |
-| `llm_api_base`, `llm_model_id`, `llm_max_tokens`, `llm_temperature` | `https://api.openai.com/v1`, `gpt-4o-mini`, 16384, 0.4 | Model defaults; tenants can override via `/api/model-settings` |
-| `sharing_viking_deployment` | `cloud` | `cloud` or `local` (`local` shows the OpenViking Studio link in the console) |
-| `sharing_viking_account` / `sharing_viking_user` | `default` / `team` | Account and team User of the `default` tenant |
-| `sharing_viking_root_prefix` | `team-skill-evolver` | Directory prefix for team Skills and personal Skills |
-| `storage_pg_schema` | `teamevolver` | Schema name |
-| `storage_pg_pool_min` / `storage_pg_pool_max` | 2 / 20 | Business connection pool |
-| `storage_pg_control_pool_max` | 5 | Control-plane connection pool |
-| `storage_pg_command_timeout_seconds` | 30 | Per-statement timeout |
-| `storage_pg_ssl` | `prefer` | PostgreSQL TLS mode |
-| `skills_runtime_cache_dir` | `~/.teamEvolver/runtime/skills` | Local cache of team Skills; can be deleted and rebuilt at any time |
-| `self_registration_enabled` | true | Anonymous registration switch |
-| `langfuse_tracing_*` | Off | Outbound tracing credentials; switch, sampling and other online values are changed via `/api/langfuse-tracing-config` |
-| `logging` | See logging parameters | Logging settings object |
+Keep the encryption key when deploying or restoring data. Saved credentials cannot be decrypted with a changed key. Give the tenant key only to the corresponding Agent; model and service Root Keys serve different purposes.
 
-## Online Configuration
+## Frequently asked questions
 
-### Global Configuration
+### How do the three experience distillation modes differ?
 
-`teamevolver_config` stores global settings, changed by platform administrators:
+Select the target tenant, then open **Settings → Evolution Settings → Run Policy**. Choose an experience distillation trigger mode and save the run policy.
 
-| Key | Endpoint |
+| Mode | When distillation starts |
 | --- | --- |
-| `sharing` (OpenViking address, Account, team User, Secret Ref of the key) | `PUT /api/sharing-config` |
-| `display_name` | `PUT /api/team-settings` |
-| `tracing` | `PUT /api/langfuse-tracing-config` |
+| Follow automatic evolution (default) | While **Automatic Skill Evolution** is on, the background scheduler checks archived Sessions on the distillation schedule. Turning off automatic evolution stops new automatic distillation runs. Distillation does not wait for a full evolution run to finish or use its interval. |
+| Manual only | The background scheduler does not start distillation. Open **Agent Context → Experience Library → Distill from Historical Sessions**, choose the target Skill and Sessions, and start a run. |
+| Independent schedule | The background scheduler checks archived Sessions on the distillation schedule even if **Automatic Skill Evolution** is off. It starts a run only if eligible Sessions are available. |
 
-Values in the global `sharing` key override the bootstrap `sharing_viking_*` fields.
+Both automatic modes use the experience distillation interval and start a run only when eligible archived Sessions are available. To keep collecting experience while starting full evolution runs manually, turn off **Automatic Skill Evolution** and choose **Independent schedule**.
 
-### Tenant Module Configuration
-
-Each tenant has 5 module rows in `tenant_configs`; default rows are written when the tenant is created or when `teamEvolver schema apply` runs. When a module row is missing the related endpoints return 503 and do not fall back to YAML.
-
-| Module | Content | Write endpoint |
-| --- | --- | --- |
-| `session` | `datasource_schedule` and related | `PUT /api/datasource/schedule` |
-| `skills` | Bundle limits, evolution parameters, `model`, `prompt_overrides`, `stage_settings` | `/api/skill-evolution/settings`, `/api/skill-evolution/prompts/*`, `/api/model-settings` |
-| `replay` | Case concurrency, branch deadline, and interaction cap; all default to 0 (unlimited) | `/api/replay/settings` |
-| `runtime` | Task and model concurrency, model queue and request deadline, evolution group concurrency and stage deadline; `null` means unlimited | `/api/tenants/{tenant_id}/runtime-config` |
-| `memory` | `aggregation` object | `POST /api/aggregation/settings` |
-| `miner` | Knowledge base mining roots and Skill | No dedicated endpoint |
-
-For modules without a dedicated endpoint, operators update the `config` of the corresponding `tenant_configs` row and increment `revision`.
-
-### Tenant Overrides
-
-`tenants.config` stores a tenant's overrides of bootstrap fields (flat field names). It is changed via `PUT /api/tenants/{tenant_id}/config` and merged with the bootstrap configuration per request. `sharing_viking_account` is written automatically when the tenant is created. Writable fields are listed in [Console Identity and Tenant Permissions](../api/20-console-rbac.md#tenants-and-members).
-
-### Credentials
-
-Credentials in online configuration (model key, OpenViking key, Langfuse secret, Git / marketplace token) are stored as Secret Refs (`sref_<32 hex>`); the plaintext is encrypted with `TEAMEVOLVER_SECRET_MASTER_KEY` and kept in `secret_refs`. Endpoints only return whether a value is configured. After the master key changes, old Secret Refs can no longer be decrypted and the credentials must be entered again.
-
-## Console Self-Registration
-
-`self_registration_enabled` (`TEAMEVOLVER_SELF_REGISTRATION_ENABLED`) is bootstrap configuration and takes effect after restart. When it is off, only the Root Key can call `POST /api/auth/register`; see [Self-Registration](../api/20-console-rbac.md#self-registration).
+TE adds useful notes to the target Skill's pending Candidate. Validation and publication follow their own policies.

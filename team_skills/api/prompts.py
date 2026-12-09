@@ -52,6 +52,9 @@ def create_router(services):
     async def update(stage_id, request, reset=False):
         actor(request)
         raw = await read_json(request)
+        prompt_only = raw.pop("prompt_only", False) if reset else False
+        if type(prompt_only) is not bool:
+            raise HTTPException(400, "prompt_only must be boolean")
         if stage_id not in studio._STAGE_CATALOG:
             raise HTTPException(404, "unknown Prompt stage")
         if set(raw) - {
@@ -72,7 +75,8 @@ def create_router(services):
             settings = value.setdefault("stage_settings", {})
             if reset:
                 overrides.pop(stage_id, None)
-                settings.pop(stage_id, None)
+                if not prompt_only:
+                    settings.pop(stage_id, None)
             else:
                 if "prompt" in raw:
                     if not isinstance(raw["prompt"], str) or not raw["prompt"].strip():

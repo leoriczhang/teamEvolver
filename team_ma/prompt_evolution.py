@@ -8,7 +8,11 @@ from openai import APIStatusError
 from session_ingestion.schemas import session_payload_hash
 from teamEvolver.managed_agents import MAError
 from teamEvolver.observability.langfuse import private_trace_content
-from teamEvolver.prompts.ma.evolution import SYSTEM_PROMPT_EVOLUTION
+from teamEvolver.prompts.ma.evolution import (
+    SYSTEM_PROMPT_EVOLUTION,
+    SYSTEM_PROMPT_NORMALIZATION,
+    SYSTEM_PROMPT_NORMALIZATION_REVIEW,
+)
 from teamEvolver.runtime import HandlerResult
 
 from .commands import enqueue
@@ -42,8 +46,10 @@ async def schedule_prompt(conn, services, connection, config, now):
         f"SELECT o.created_at,o.input->'request'->>'source_hash' AS source_hash,t.status "
         f"FROM {repo.schema}.ma_operations o JOIN {repo.schema}.worker_tasks t "
         "ON t.tenant_id=o.tenant_id AND t.task_id=o.operation_id "
-        "WHERE o.connection_id=$1 AND o.kind=$2 ORDER BY o.created_at DESC LIMIT 1",
-        ident, KIND,
+        "WHERE o.connection_id=$1 AND o.kind=$2 "
+        "AND (coalesce(o.input->'request'->>'mode','evolve')='evolve' OR t.status=ANY($3::text[])) "
+        "ORDER BY o.created_at DESC LIMIT 1",
+        ident, KIND, sorted(ACTIVE),
     )
     interval = max(60, min(604800, int(config.get("evolution_interval_seconds") or 600)))
     if previous and (previous["status"] in ACTIVE or (now - previous["created_at"]).total_seconds() < interval):
@@ -98,13 +104,14 @@ async def evidence_for(payloads, sources, connection_id, baseline):
     return cases
 
 
-def validate_proposal(text, cases, proposal):
+def validate_proposal(text, cases, proposal, *, mode="evolve"):
     source_lines = {case["session_id"]: [line["text"] for line in case["lines"]] for case in cases}
     source_prompts = {case["session_id"]: case["effective_system"] for case in cases}
     if not isinstance(proposal, dict) or not isinstance(proposal.get("summary"), str):
         raise ValueError("invalid_prompt_proposal")
     edits = proposal.get("edits")
-    if not isinstance(edits, list) or len(edits) > 3 or not proposal["summary"].strip():
+    normalize = mode == "normalize"
+    if not isinstance(edits, list) or len(edits) > (12 if normalize else 3) or not proposal["summary"].strip():
         raise ValueError("invalid_prompt_proposal")
     checked, spans = [], []
     for edit in edits:
@@ -112,7 +119,8 @@ def validate_proposal(text, cases, proposal):
             raise ValueError("invalid_prompt_edit")
         before, after, reason = (edit.get(k) for k in ("before", "after", "reason"))
         if (not all(isinstance(v, str) for v in (before, after, reason)) or not before.strip()
-                or before == after or len(before) > 2500 or len(after) > 3500 or not reason.strip()
+                or before == after or len(before) > (6000 if normalize else 2500)
+                or len(after) > (7000 if normalize else 3500) or not reason.strip()
                 or text.count(before) != 1):
             raise ValueError("invalid_prompt_edit")
         start = text.index(before)
@@ -121,6 +129,11 @@ def validate_proposal(text, cases, proposal):
             raise ValueError("overlapping_prompt_edits")
         spans.append((start, end))
         citations = edit.get("evidence")
+        if normalize and citations == []:
+            checked.append({"before": before, "after": after, "reason": reason[:600], "evidence": []})
+            continue
+        if normalize:
+            raise ValueError("invalid_normalization_evidence")
         if not isinstance(citations, list) or not 2 <= len(citations) <= 8:
             raise ValueError("invalid_prompt_citations")
         exact = []
@@ -138,6 +151,26 @@ def validate_proposal(text, cases, proposal):
             raise ValueError("insufficient_independent_prompt_evidence")
         checked.append({"before": before, "after": after, "reason": reason[:600], "evidence": exact})
     return {"summary": proposal["summary"][:600], "edits": checked}
+
+
+def apply_prompt_edits(text, edits):
+    """Apply only to original offsets, so a replacement cannot change a later anchor."""
+    patches = []
+    for edit in edits:
+        before, after = edit["before"], edit["after"]
+        start = text.find(before)
+        if not before.strip() or start < 0 or start != text.rfind(before):
+            raise ValueError("invalid_prompt_anchor")
+        patches.append((start, start + len(before), after))
+    right = len(text)
+    for start, end, after in sorted(patches, reverse=True):
+        if end > right:
+            raise ValueError("overlapping_prompt_edits")
+        text = text[:start] + after + text[end:]
+        right = start
+    if not text.strip():
+        raise ValueError("empty_revised_prompt")
+    return text
 
 
 async def handle_prompt(task, services):
@@ -159,9 +192,12 @@ async def handle_prompt(task, services):
         if (not connection or not connection["enabled"] or connection["revision"] != payload["revision"]
                 or connection["config_hash"] != payload["config_hash"]):
             return HandlerResult.cancelled()
+        mode = payload["request"].get("mode", "evolve")
         fixed = operation["checkpoint"]
         sources = fixed.get("sources", payload["request"].get("sources"))
-        if sources is None:
+        if mode == "normalize":
+            sources = []
+        elif sources is None:
             sources = await evidence_sources(conn, repo, ident)
         agent_id = connection["config"]["entry_agent_id"]
     try:
@@ -179,12 +215,12 @@ async def handle_prompt(task, services):
                 await services.tasks.require_current(conn, task)
                 await repo.checkpoint(conn, task.task_id, fixed)
         cases = await evidence_for(services.extras["session_payloads"], sources, ident, baseline) if baseline else []
-        result = {"agent_id": agent_id, "base_version": fixed["version"], "base_sha256": fixed["sha256"],
+        result = {"agent_id": agent_id, "mode": mode, "base_version": fixed["version"], "base_sha256": fixed["sha256"],
                   "sources": [{k: case[k] for k in ("session_id", "agent_version", "prompt_sha256")}
                               for case in cases]}
         if not baseline or not baseline["system"].strip():
             result.update(status="no_baseline")
-        elif len(cases) < 2:
+        elif mode == "evolve" and len(cases) < 2:
             result.update(status="insufficient_evidence")
         else:
             factory = services.extras.get("ma_prompt_model")
@@ -201,13 +237,37 @@ async def handle_prompt(task, services):
                 options = ({"extra_body": {"thinking": {"type": "disabled"}}}
                            if str(getattr(llm, "model", "")).startswith("deepseek-v4-") else {})
                 response = await llm.chat(
-                    [{"role": "system", "content": SYSTEM_PROMPT_EVOLUTION},
+                    [{"role": "system", "content": (SYSTEM_PROMPT_NORMALIZATION if mode == "normalize"
+                                                    else SYSTEM_PROMPT_EVOLUTION)},
                      {"role": "user", "content": canonical(prompt_input)}],
                     response_format={"type": "json_object"}, max_tokens=6000,
                     trace_name="ma.prompt.evolution", **options,
                 )
-            proposal = validate_proposal(baseline["system"], cases, json.loads(response))
-            result.update(proposal, status="candidate" if proposal["edits"] else "no_change")
+            proposal = validate_proposal(baseline["system"], cases, json.loads(response), mode=mode)
+            if proposal["edits"]:
+                revised = apply_prompt_edits(baseline["system"], proposal["edits"])
+                if mode == "normalize":
+                    with private_trace_content():
+                        review = json.loads(await llm.chat(
+                            [{"role": "system", "content": SYSTEM_PROMPT_NORMALIZATION_REVIEW},
+                             {"role": "user", "content": canonical({"before": baseline["system"], "after": revised})}],
+                            response_format={"type": "json_object"}, max_tokens=1200,
+                            trace_name="ma.prompt.normalization_review", **options,
+                        ))
+                    reason = review.get("reason")
+                    if not isinstance(reason, str) or type(review.get("accepted")) is not bool:
+                        raise ValueError("invalid_normalization_review")
+                    if not review["accepted"]:
+                        proposal = {"summary": "规范化未通过等义检查：" + reason[:450], "edits": []}
+                        result["review"] = "normalization_rejected"
+                    else:
+                        result["review"] = "normalization_equivalent"
+                if proposal["edits"]:
+                    result["candidate_sha256"] = digest(revised)
+            status = ("candidate" if proposal["edits"]
+                      else "normalization_rejected" if result.get("review") == "normalization_rejected"
+                      else "no_change")
+            result.update(proposal, status=status)
         async with services.tx.tenant_tx(tenant) as conn:
             await services.tasks.require_current(conn, task)
             connection = await repo.connection(conn, ident)

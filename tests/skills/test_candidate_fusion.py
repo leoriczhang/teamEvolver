@@ -26,6 +26,50 @@ def test_fusion_preserves_disjoint_markdown_and_binary_changes():
 
 
 @pytest.mark.postgres
+def test_replacement_candidate_hides_old_drafts_but_keeps_later_manual_drafts(pg_env, tmp_path, monkeypatch):
+    tenant, name = "default", "demo"
+    library, history, candidates = (
+        SkillLibraryRepository(pg_env.tx), EvolutionRepository(pg_env.tx), CandidateRepository(pg_env.tx),
+    )
+    doc = _skill_md(name)
+    path = "references/experience/Current Topic.md"
+    body = "# Current Topic\n\nCheck the rendered preview."
+    topic_sources = [{"path": path, "sources": [{"session_id": "current", "turn": 1}]}]
+
+    async def seed(conn):
+        await library.commit_bundle(conn, tenant_id=tenant, name=name, bundle={"SKILL.md": doc},
+                                    mutation_id="baseline", limits=BundleLimits())
+        for label, title, when in [
+            ("previous", "Expired draft", "2026-12-01"),
+            ("manual", "Later manual draft", "2026-12-10"),
+        ]:
+            command = f"experience:{label}"
+            await history.accept(conn, tenant_id=tenant, command_id=command, kind="skill.experience",
+                                 request={}, payload={"target_skill": name})
+            await history.finish(conn, command, {"notes": [{
+                "path": f"references/experience/{title}.md", "markdown": f"# {title}\n\nVerify the timing.",
+                "sources": [{"session_id": label, "turn": 1}],
+            }]})
+            await conn.execute("UPDATE skill_commands SET created_at=$1::text::timestamptz WHERE command_id=$2",
+                               when, command)
+        return await candidates.create(
+            conn, tenant_id=tenant, skill_name=name, bundle={"SKILL.md": doc, path: body.encode()},
+            limits=BundleLimits(), base_version=1,
+            detail={"experience_batch": {"topic_paths": [path], "sources": topic_sources,
+                                         "candidate_draft_cutoff": "2026-12-09T00:00:00+00:00"}},
+        )
+
+    candidate = _run(pg_env, tenant, seed)
+    with _pod(pg_env, tmp_path, monkeypatch, pod="a") as client:
+        _login(client, bootstrap=True)
+        rows = client.get("/api/skill-evolution/experience/drafts", headers=H).json()["drafts"]
+    assert {row["title"]: row["status"] for row in rows} == {
+        "Current Topic": "candidate", "Later manual draft": "ready_for_review",
+    }
+    assert next(row for row in rows if row["status"] == "candidate")["target_candidate_id"] == candidate["candidate_id"]
+
+
+@pytest.mark.postgres
 @pytest.mark.parametrize("candidate_state", ["open", "validating", "none", "legacy"])
 def test_experience_batch_uses_one_publication(pg_env, tmp_path, monkeypatch, candidate_state):
     tenant, name = "default", "demo"

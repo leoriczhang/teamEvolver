@@ -34,6 +34,7 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Awaitable, Callable, Sequence
 
+from ..observability.task_logs import record_task_log, task_log_scope
 from ..tenants.registry import TenantContext, reset_current_tenant, set_current_tenant
 from .repository import ClaimedTask
 from .services import RuntimeServices
@@ -109,7 +110,13 @@ async def process_once(
 
 
 async def _process_claimed(services, claimed, owner_id, lease_seconds, max_attempts, stats, rand):
+    with task_log_scope(services.extras.get("task_logs"), claimed):
+        await _execute_claimed(services, claimed, owner_id, lease_seconds, max_attempts, stats, rand)
+
+
+async def _execute_claimed(services, claimed, owner_id, lease_seconds, max_attempts, stats, rand):
     stats.claimed += 1
+    await record_task_log("worker.task_started")
     reconcile_cancel = claimed.kind in services.registry and getattr(
         services.registry.get(claimed.kind), "reconcile_cancellation", False)
     if claimed.cancel_requested and not reconcile_cancel:
@@ -123,11 +130,26 @@ async def _process_claimed(services, claimed, owner_id, lease_seconds, max_attem
             finally:
                 reset_current_tenant(token)
             if result is None:
+                await record_task_log("worker.task_lease_lost", "warning")
                 return  # Lost lease: neither domain nor task state may be written.
         except Exception as exc:  # noqa: BLE001 - handler errors become task retries
             logger.exception("worker.handler_error", extra={"task_id": claimed.task_id, "kind": claimed.kind})
+            await record_task_log("worker.task_handler_error", "error", error_type=type(exc).__name__)
             result = HandlerResult.retry(error_code=f"handler_exception:{type(exc).__name__}")
-    await _write(services, claimed, result, owner_id=owner_id, max_attempts=max_attempts, stats=stats, rand=rand)
+    try:
+        status = await _write(services, claimed, result, owner_id=owner_id,
+                              max_attempts=max_attempts, stats=stats, rand=rand)
+    except Exception as exc:
+        await record_task_log("worker.task_result_write_failed", "error", error_type=type(exc).__name__)
+        raise
+    if not status:
+        await record_task_log("worker.task_lease_lost", "warning")
+        return
+    level = "error" if status == "failed" else "warning" if status == "retry_wait" else "info"
+    error_code = result.error_code
+    if status == "failed":
+        error_code = "retries_exhausted" if result.outcome == HandlerOutcome.RETRY else error_code or "handler_failed"
+    await record_task_log("worker.task_transition", level, status=status, error_code=error_code, reason=result.outcome)
 
 
 @dataclass
@@ -235,7 +257,7 @@ async def _write(
     max_attempts: int,
     stats: WorkerStats,
     rand: Callable[[], float],
-) -> None:
+) -> str | None:
     repo = services.tasks
     async with services.tx.tenant_tx(task.tenant_id) as conn:
         guard = {"task_id": task.task_id, "owner_id": owner_id, "fence": task.fence}
@@ -243,32 +265,41 @@ async def _write(
         if outcome == HandlerOutcome.SUCCEED:
             if await repo.succeed(conn, result_ref=result.result_ref, **guard):
                 stats.succeeded += 1
+                return "succeeded"
         elif outcome == HandlerOutcome.FAIL:
             if await repo.fail(conn, error_code=result.error_code or "handler_failed", **guard):
                 stats.failed += 1
+                return "failed"
         elif outcome == HandlerOutcome.CANCELLED:
             if await repo.mark_cancelled(conn, **guard):
                 stats.cancelled += 1
+                return "cancelled"
         elif outcome == HandlerOutcome.WAIT_EXTERNAL:
             if await repo.wait_external(conn, upstream_task_id=result.upstream_task_id, **guard):
                 stats.waiting_external += 1
+                return "waiting_external"
         elif outcome == HandlerOutcome.RECONCILE:
             if await repo.reconcile(conn, **guard):
                 stats.reconciling += 1
+                return "reconciling"
         elif outcome == HandlerOutcome.DEFER:
             if await repo.defer(conn, backoff_seconds=result.backoff_seconds,
                                 error_code=result.error_code, **guard):
                 stats.deferred += 1
+                return "retry_wait"
         elif outcome == HandlerOutcome.RETRY:
             if task.attempt >= max_attempts:
                 if await repo.fail(conn, error_code="retries_exhausted", **guard):
                     stats.failed += 1
+                    return "failed"
             else:
                 backoff = result.backoff_seconds or backoff_for_attempt(task.attempt, jitter=rand())
                 if await repo.retry(conn, backoff_seconds=backoff, error_code=result.error_code, **guard):
                     stats.retried += 1
+                    return "retry_wait"
         else:  # pragma: no cover
             raise ValueError(f"unknown handler outcome: {outcome!r}")
+    return None
 
 
 async def run_worker(

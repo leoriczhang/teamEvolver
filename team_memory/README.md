@@ -1,6 +1,6 @@
 # Team Memory
 
-团队 Memory 模块：把 Account 内各用户的个人 Memory 聚合为共享团队 Memory，用 DreamCycle 维护，并把每次变更记录为可 Replay 的 Memory Change。概念与配置见 [Memory 体系](../docs/zh/concepts/04-memory.md)，接口见 [团队 Memory API](../docs/zh/api/11-team-memory-aggregation.md)。
+团队 Memory 模块：把 Account 内各用户的个人 Memory 聚合为共享团队 Memory，用 DreamCycle 维护，并把每次变更记录为可 Replay 的 Memory Change。使用说明见 [团队 Memory](../docs/zh/concepts/03-memory.md)，管理路由见 [api/](./api/)。
 
 ## 文件
 

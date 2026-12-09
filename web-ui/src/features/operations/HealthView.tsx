@@ -298,7 +298,12 @@ export default function HealthView({
         <PaginationControls {...checksPager} onPageChange={checksPager.setPage} />
       </Panel>
 
-      <ReplayBindingPanel info={replay} isAdmin={isAdmin} onSaved={refresh} />
+      {replay && <Panel title="Replay 运行环境">
+        <div className="space-y-2 p-4 text-sm">
+          <p>{replay.configured && replay.enabled ? `已绑定：${replay.file}` : "尚未绑定可用的运行环境。"}</p>
+          <a className="text-xs text-accent underline" href="?view=evolution-settings&settings_tab=replay">在进化设置管理回放</a>
+        </div>
+      </Panel>}
 
       <DeploymentPanel
         sharing={sharing}
@@ -631,42 +636,5 @@ function ConfigInput({
         onChange={(event) => onChange(event.target.value)}
       />
     </div>
-  );
-}
-
-function ReplayBindingPanel({ info, isAdmin, onSaved }: {
-  info: ReplayAdapterInfo | null; isAdmin: boolean; onSaved: () => Promise<void>;
-}) {
-  const [file, setFile] = useState("");
-  const [saving, setSaving] = useState(false);
-  useEffect(() => { setFile(info?.file || ""); }, [info?.tenant_id, info?.file]);
-  if (!isAdmin) return null;
-  async function save() {
-    setSaving(true);
-    try {
-      await api("/api/replay-adapter", {
-        method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ file }),
-      });
-      toastOk("已保存 Replay 运行环境");
-      await onSaved();
-    } catch (error: any) { toastErr("保存失败", error.message); }
-    finally { setSaving(false); }
-  }
-  return (
-    <Panel title="Replay 运行环境">
-      <div className="space-y-3 p-4">
-        <p className="text-xs text-muted-foreground">为当前租户选择部署好的执行适配器。启用 True Replay 时需要配置；Session 和 Context 使用租户凭证与用户 ID 接入。</p>
-        <div className="flex items-center gap-3">
-          <select aria-label="Replay 适配器" className="h-9 min-w-0 flex-1 rounded-lg border border-border bg-background px-2 text-sm"
-            value={file} disabled={!info || saving} onChange={(event) => setFile(event.target.value)}>
-            <option value="">未绑定</option>
-            {info?.file && !info.available.some((item) => item.file === info.file) && <option value={info.file}>{info.file}（不可用）</option>}
-            {(info?.available || []).map((item) => <option key={item.file} value={item.file} disabled={!item.enabled}>{item.label || item.file}</option>)}
-          </select>
-          <Button disabled={!info || saving || file === info.file} onClick={save}>{saving ? "保存中…" : "保存"}</Button>
-        </div>
-        <p className="text-xs text-muted-foreground">{!info ? "无法读取运行环境配置" : info.configured && info.enabled ? "已绑定；真实执行结果以 Replay 记录为准。" : "尚未绑定可用的运行环境。"}</p>
-      </div>
-    </Panel>
   );
 }

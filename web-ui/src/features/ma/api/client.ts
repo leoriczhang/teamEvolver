@@ -34,17 +34,36 @@ export type MARelease = {
 };
 export type MATarget = { status: string; accepted: boolean; connection_revision?: number; binding_hash?: string };
 export type MAJob = { job_id: string; status_url: string; connection?: MAConnection };
-export type MAPromptRun = {
-  job_id: string; created_at: string; job_status: string; error_code?: string;
-  result?: { agent_id: string; base_version?: string; status: string; summary?: string;
-    sources: { session_id: string; agent_version: string }[];
-    edits?: { before: string; after: string; reason: string;
-      evidence: { session_id: string; quote: string }[] }[] };
+export type MAPromptActivity = {
+  job_id: string; created_at: string; status: string; error_code?: string;
+  mode?: "evolve" | "normalize";
+  result?: { status?: string; summary?: string; published_version?: string; base_version?: string;
+    publisher?: string; content_source?: string; validation_status?: string; error_code?: string;
+    selected_changes?: number };
+};
+export type MAPromptBaseline = { id: string; version: string; sha256: string; system: string };
+export type MAPromptChange = {
+  id: string; before: string; after: string; reason: string; start: number; end: number;
+  sources: { job_id: string; mode: string; base_version?: string | null }[];
+  evidence: { session_id: string; quote: string }[];
+};
+export type MAPromptGroup = {
+  start: number; end: number; first_line: number; last_line: number; edits: MAPromptChange[];
+};
+export type MAPromptWorkspace = {
+  baseline: MAPromptBaseline; groups: MAPromptGroup[]; normalization_template: string;
+  generation: MAPromptActivity | null; publications: MAPromptActivity[];
+};
+export type MAPromptRelease = {
+  base_version: string; base_sha256: string; selected_changes: string[];
+  manual_system: string | null; reviewed_system: string;
 };
 
 const root = "/api/ma/connections";
 const path = (id: string) => `${root}/${encodeURIComponent(id)}`;
-export const maConnections = () => api<{ connections: MAConnection[]; next_after?: string }>(root);
+export const maConnections = (after = "", signal?: AbortSignal) =>
+  api<{ connections: MAConnection[]; next_after?: string }>(
+    after ? `${root}?after=${encodeURIComponent(after)}` : root, { signal });
 export const maConnection = (id: string) => api<MAConnection>(path(id));
 export async function maResources(id: string) {
   const resources: MAResource[] = [];
@@ -62,8 +81,13 @@ export async function maResources(id: string) {
   return { resources };
 }
 export const maReleases = (id: string) => api<{ releases: MARelease[] }>(`${path(id)}/releases`);
-export const maPromptRuns = (id: string, signal?: AbortSignal) =>
-  api<{ runs: MAPromptRun[] }>(`${path(id)}/prompt-evolution`, { signal });
+export const maPromptWorkspace = (id: string, signal?: AbortSignal) =>
+  api<MAPromptWorkspace>(`${path(id)}/prompt-evolution/workspace`, { signal });
+export const publishMAPromptWorkspace = (id: string, body: MAPromptRelease) =>
+  api<MAJob>(`${path(id)}/prompt-evolution/publish`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
 export const saveConnection = (body: Record<string, unknown>, id?: string) =>
   api<MAJob | MAConnection>(id ? path(id) : root, {
     method: id ? "PUT" : "POST", headers: { "Content-Type": "application/json", "Idempotency-Key": createRequestId() },

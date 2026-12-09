@@ -55,6 +55,8 @@ async def _handle(task, services):
                 or digest(operation["input"]) != task.payload_hash):
             return HandlerResult.fail("ma_payload_mismatch")
         if operation["result"] is not None:
+            if task.kind == "ma.prompt_publish" and operation["result"].get("status") == "conflict":
+                return HandlerResult.fail(operation["result"]["error_code"])
             return HandlerResult.succeed(task.task_id)
         connection = await repo.connection(conn, task.subject_id, operation["input"]["revision"])
         if not connection or connection["config_hash"] != operation["input"]["config_hash"]:
@@ -68,7 +70,7 @@ async def _handle(task, services):
     factory = services.extras.get("ma_client_factory") or MAClient
     async with factory(connection["config"]["ma_base_url"], token) as client:
         try:
-            if task.kind != "ma.skill":
+            if task.kind not in {"ma.skill", "ma.prompt_publish"}:
                 changed = await refresh_environment(task, services, client, connection, operation)
                 if changed and task.kind != "ma.collect":
                     return HandlerResult.succeed(task.task_id)
@@ -85,6 +87,10 @@ async def _handle(task, services):
                     await repo.operation_status(conn, task.subject_id, task.kind)
             elif task.kind == "ma.collect":
                 await collect_connection(task, services, client, connection, operation)
+            elif task.kind == "ma.prompt_publish":
+                from .prompt_publish import publish_prompt
+
+                return await publish_prompt(task, services, client, connection, operation)
             else:
                 from .synchronization import reconcile_connection
                 await reconcile_connection(task, services, client, connection, operation)
@@ -112,6 +118,9 @@ async def _handle(task, services):
 
 
 async def _error(repo, services, task, code, *, retryable=True):
+    if task.kind == "ma.prompt_publish":
+        # Publication errors belong to this candidate, not connection health.
+        return
     async with services.tx.tenant_tx(task.tenant_id) as conn:
         await services.tasks.require_current(conn, task)
         await repo.operation_status(conn, task.subject_id, task.kind,
@@ -126,5 +135,5 @@ async def _error(repo, services, task, code, *, retryable=True):
 def register_handlers():
     from .prompt_evolution import KIND, handle_prompt
 
-    return {**{kind: handle for kind in ("ma.discover", "ma.collect", "ma.reconcile", "ma.skill")},
+    return {**{kind: handle for kind in ("ma.discover", "ma.collect", "ma.reconcile", "ma.skill", "ma.prompt_publish")},
             KIND: handle_prompt}

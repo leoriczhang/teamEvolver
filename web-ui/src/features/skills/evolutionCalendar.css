@@ -70,7 +70,8 @@
 .calendar-event-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 .calendar-replay { --event-bg: #e3e0f5; --event-outline: #8a81ab; }
 .calendar-candidate { --event-bg: #f5e9ca; --event-outline: #947b45; }
-.calendar-cycle { --event-bg: #f4deda; --event-outline: #a57e72; }
+.calendar-skill { --event-bg: #f4deda; --event-outline: #a57e72; }
+.calendar-experience { --event-bg: #f0e5f6; --event-outline: #8d729d; }
 .calendar-publication { --event-bg: #deeee6; --event-outline: #6a9786; }
 .calendar-event {
   display: grid;
@@ -110,6 +111,7 @@
 .calendar-notice, .calendar-loading { padding: 10px 14px; }
 .calendar-notice { border-bottom: 1px solid var(--line); background: #fcf8ed; }
 .calendar-footer { flex-wrap: wrap; border-top: 1px solid var(--line); }
+.calendar-more { display: flex; justify-content: center; padding: 8px 14px 13px; }
 .calendar-footer ul, .calendar-footer li { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .calendar-footer li { gap: 4px; }
 .calendar-footer i { width: 9px; height: 9px; border-radius: 3px; background: var(--event-bg); }

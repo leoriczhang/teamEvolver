@@ -47,6 +47,7 @@ from team_skills.library.bundle import (
 from team_skills.library.publication_policy import changed_paths, experience_directory, experience_only, experience_path
 from team_skills.library.repository import SkillLibraryRepository
 from teamEvolver.observability.langfuse import private_trace_content
+from teamEvolver.observability.task_logs import record_task_log
 from teamEvolver.prompts.replay.templates import RECURRENCE_REPLAY_GUIDANCE
 from teamEvolver.runtime import HandlerResult
 from teamEvolver.runtime.capacity import TenantCapacity, read_capacity
@@ -913,11 +914,15 @@ async def _cycle(task, services, p, config, planner, case_synthesizer, payloads,
             except (MethodologyOutputError, EvidenceStageTimeout) as exc:
                 # Successful groups and any earlier experience checkpoint remain
                 # usable; retain this group's inputs for a subsequent cycle.
+                await record_task_log("skill.group_failed", "warning", stage="evidence_extraction",
+                                      skill_group=name, session_count=len(group), error_type=type(exc).__name__)
                 return {
                     "skill_name": name, "session_ids": [s["session_id"] for s in group],
                     "action": "evidence_extraction_failed", "rationale": str(exc),
                 }
             except (PlanningDeferred, TimeoutError) as exc:
+                await record_task_log("skill.group_failed", "warning", stage="candidate_planning",
+                                      skill_group=name, session_count=len(group), error_type=type(exc).__name__)
                 return {
                     "skill_name": name, "session_ids": [s["session_id"] for s in group],
                     "action": "planning_deferred", "rationale": str(exc) or "Candidate preparation timed out",
@@ -984,4 +989,7 @@ async def _cycle(task, services, p, config, planner, case_synthesizer, payloads,
             "candidates_queued": sum(r["action"] == "candidate_created" for r in records),
             **({"retry_job_id": retry_job_id} if retry_job_id else {}),
         })
+    if failed:
+        await record_task_log("skill.evolution_partial", "warning", status="partial",
+                              group_count=len(records), failed_group_count=len(failed), retry_task_id=retry_job_id)
     return HandlerResult.succeed(task.task_id)

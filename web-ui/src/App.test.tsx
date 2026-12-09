@@ -14,6 +14,8 @@ const state = vi.hoisted(() => ({
   membership: true,
   calendarCandidate: null as Record<string, unknown> | null,
   openCandidates: [] as Array<Record<string, unknown>>,
+  activeJobs: [] as Array<Record<string, unknown>>,
+  calendarJobs: [] as Array<Record<string, unknown>>,
 }));
 vi.mock("@/api/client", () => ({
   api: vi.fn(async (path: string) => {
@@ -28,9 +30,23 @@ vi.mock("@/api/client", () => ({
     }
     if (path.startsWith("/api/skill-candidates?scope=open")) return { candidates: state.openCandidates, has_more: false };
     if (path.startsWith("/api/skill-candidates?scope=published")) return { candidates: [], has_more: false };
-    if (path === "/history?limit=8") return { cycles: [] };
+    if (path.startsWith("/api/jobs/active?")) return { jobs: state.activeJobs, has_more: false };
+    if (path.startsWith("/api/jobs/history?")) return { jobs: state.calendarJobs, has_more: false };
+    if (path === "/api/jobs/finished-experience/activity") return state.calendarJobs[0];
+    if (path === "/api/jobs/finished-experience/activity/checkpoints") return {
+      events: [{ id: "result:final", at: new Date().toISOString(), step: "最终结果", candidate: "generated-candidate" }],
+      truncated: false,
+    };
+    if (path === "/api/jobs/running-id/activity") return { ...state.activeJobs[0], subject: "film-production", completed: 2, total: 4 };
     if (path === "/api/replays/skill?limit=100") return { runs: [], has_more: false };
     if (path === "/history?limit=100") return { cycles: [] };
+    if (path.startsWith("/api/operations/task-logs?")) return {
+      items: [{
+        id: "1", occurred_at: "2026-12-09T10:00:00Z", task_id: "evolve:known", task_kind: "skill.evolve",
+        attempt: 1, level: "error", event: "model.output_invalid",
+        details: { reason: "output_truncated", model: "sample-model" },
+      }], next_cursor: null,
+    };
     if (path.startsWith("/api/skill-evolution/daily-report?")) {
       const params = new URL(path, "https://te.test").searchParams;
       return {
@@ -87,7 +103,11 @@ vi.mock("@/features/operations/HealthView", () => ({
     </>
   ),
 }));
-vi.mock("@/features/skills/AuditView", () => ({ default: () => <div>audit-body</div> }));
+vi.mock("@/features/skills/AuditView", () => ({
+  default: ({ onOpenTaskLogs }: { onOpenTaskLogs?: (id: string) => void }) => <div>
+    audit-body{onOpenTaskLogs && <button onClick={() => onOpenTaskLogs("evolve:known")}>查执行日志</button>}
+  </div>,
+}));
 vi.mock("@/features/sessions/SessionFilterView", () => ({ default: () => <div>filter-body</div> }));
 vi.mock("@/features/sessions/DataSourcesView", () => ({ default: () => <div>datasource-body</div> }));
 vi.mock("@/features/operations/ObservabilityView", () => ({ default: () => <div>observability-body</div> }));
@@ -127,6 +147,8 @@ beforeEach(() => {
   state.membership = true;
   state.calendarCandidate = null;
   state.openCandidates = [];
+  state.activeJobs = [];
+  state.calendarJobs = [];
   window.history.replaceState(null, "", "/?view=dashboard");
 });
 afterEach(() => {
@@ -134,22 +156,46 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it("opens the workbench by default and goes straight to the selected candidate", async () => {
+it("opens task logs from the audit with the right task and can refine by log level", async () => {
+  window.history.replaceState(null, "", "/?view=evolution-audit");
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: "查执行日志" }));
+  expect(await screen.findByText("模型输出未通过校验")).toBeVisible();
+  expect(screen.getByLabelText("任务 ID")).toHaveValue("evolve:known");
+  expect(new URLSearchParams(window.location.search).get("task_log_id")).toBe("evolve:known");
+  const requests = () => vi.mocked(api).mock.calls.map(([path]) => path)
+    .filter(path => path.startsWith("/api/operations/task-logs?"))
+    .map(path => new URL(path, window.location.href).searchParams);
+  expect(requests().pop()?.get("task_id")).toBe("evolve:known");
+  fireEvent.change(screen.getByLabelText("级别"), { target: { value: "error" } });
+  fireEvent.click(screen.getByRole("button", { name: "查询日志" }));
+  expect(await screen.findByText("模型输出未通过校验")).toBeVisible();
+  expect(requests().pop()?.get("level")).toBe("error");
+});
+
+it("opens active task details in the workbench and keeps candidate navigation for pending work", async () => {
   window.history.replaceState(null, "", "/");
   state.openCandidates = [
     { job_id: "to-review-id", skill_name: "camera-direction", review_status: "open" },
-    { job_id: "running-id", skill_name: "film-production", review_status: "validating",
-      replay_progress: { completed: 2, total: 4 } },
+    { job_id: "candidate-r1", skill_name: "film-production", review_status: "validating" },
+  ];
+  state.activeJobs = [
+    { job_id: "running-id", kind: "skill.validate", category: "skill", status: "running", attempt: 1 },
   ];
   render(<App />);
   const main = await screen.findByRole("main");
   expect(within(main).getByRole("heading", { name: "工作台" })).toBeVisible();
-  const row = await within(main).findByRole("button", { name: /film-production.*回放用例 2\/4/ });
+  const row = await within(main).findByRole("button", { name: /候选验证/ });
   expect(within(main).getByRole("region", { name: "待处理" })).toHaveTextContent("camera-direction");
   expect(within(main).getByRole("region", { name: "运行中" })).toContainElement(row);
   fireEvent.click(row);
-  expect(await screen.findByText("running-id")).toBeVisible();
-  expect(window.location.search).toContain("view=candidates&candidate=running-id");
+  const details = screen.getByRole("dialog", { name: "候选验证" });
+  expect(await within(details).findByText("2 / 4 个用例已处理")).toBeVisible();
+  expect(window.location.search).not.toMatch(/view=(candidates|evolution-audit)/);
+  fireEvent.click(within(details).getByRole("button", { name: "关闭运行详情" }));
+  fireEvent.click(within(main).getByRole("button", { name: /camera-direction/ }));
+  expect(await screen.findByText("to-review-id")).toBeVisible();
+  expect(window.location.search).toContain("view=candidates&candidate=to-review-id");
   expect(vi.mocked(api).mock.calls.every(([, options]) => !options?.method || options.method === "GET")).toBe(true);
 });
 
@@ -168,6 +214,25 @@ it("opens the calendar from the workbench and routes a publication to its candid
   fireEvent.click(await within(main).findByRole("button", { name: /camera-direction.*已发布版本 v5/ }));
   expect(await screen.findByText("calendar-candidate")).toBeVisible();
   expect(window.location.search).toContain("view=publications&candidate=calendar-candidate");
+});
+
+it("opens a finished experience from the calendar with its saved process expanded, without navigating away", async () => {
+  window.history.replaceState(null, "", "/?view=evolution-calendar");
+  state.calendarJobs = [{
+    job_id: "finished-experience", kind: "skill.experience", category: "experience",
+    status: "succeeded", subject: "镜头经验批次", attempt: 1, created_at: new Date().toISOString(),
+  }];
+  render(<App />);
+  const card = await screen.findByRole("button", { name: /镜头经验批次/ });
+  fireEvent.click(card);
+  const drawer = screen.getByRole("dialog", { name: "经验提炼与归并" });
+  expect(await within(drawer).findByText("最终结果")).toBeVisible();
+  expect(within(drawer).getByRole("link", { name: "查看候选产出" })).toHaveAttribute(
+    "href", "?view=candidates&candidate=generated-candidate&tenant=default",
+  );
+  expect(new URLSearchParams(window.location.search).get("view")).toBe("evolution-calendar");
+  fireEvent.click(within(drawer).getByRole("button", { name: "关闭运行详情" }));
+  expect(screen.queryByRole("dialog", { name: "经验提炼与归并" })).not.toBeInTheDocument();
 });
 
 it("opens the tenant daily report from the workbench and shares the selected day", async () => {
@@ -246,11 +311,13 @@ describe("original console functionality", () => {
     const nav = () => screen.findByRole("navigation", { name: "主导航" });
     const navigation = await nav();
     openSettings(navigation);
-    fireEvent.click(within(navigation).getByRole("button", { name: "模型配置" }));
+    fireEvent.click(within(navigation).getByRole("button", { name: "进化设置" }));
+    fireEvent.click(screen.getByRole("button", { name: "进化模型" }));
     app.unmount();
     app = render(<App />);
     expect(await screen.findByText("model-body")).toBeVisible();
 
+    openGroup(await nav(), "运行与审计");
     fireEvent.click(within(await nav()).getByRole("button", { name: "进化审计" }));
     app.unmount();
     render(<App />);
@@ -270,18 +337,35 @@ describe("original console functionality", () => {
     expect(new URLSearchParams(window.location.search).get("view")).toBe(view);
   });
 
-  it.each([false, true])("keeps every original entry with customer_mode=%s", async (mode) => {
+  it.each([
+    ["datasource", "session-settings", "sources", "datasource-body"],
+    ["model", "evolution-settings", "models", "model-body"],
+    ["prompt-studio", "evolution-settings", "pipeline", "evolution-body-true"],
+    ["members", "tenant-settings", "current", "members-body"],
+    ["users", "tenant-settings", "users", "users-body"],
+    ["tenants", "tenant-settings", "tenants", "tenants-body"],
+  ])("opens old settings bookmarks in their matching section: %s", async (legacy, view, tab, body) => {
+    window.history.replaceState(null, "", `/?view=${legacy}`);
+    render(<App />);
+    expect(await screen.findByText(body)).toBeVisible();
+    const location = new URLSearchParams(window.location.search);
+    expect(location.get("view")).toBe(view);
+    expect(location.get("settings_tab")).toBe(tab);
+  });
+
+  it.each([false, true])("shows only three settings entries with customer_mode=%s", async (mode) => {
     state.customerMode = mode;
     render(<App />);
     const navigation = await screen.findByRole("navigation", { name: "主导航" });
     await within(navigation).findByRole("button", { name: "实验工作台" });
     expect(within(navigation).getByRole("button", { name: "设置" })).toHaveAttribute("aria-expanded", "false");
-    expect(within(navigation).queryByRole("button", { name: "模型配置" })).not.toBeInTheDocument();
+    expect(within(navigation).queryByRole("button", { name: "进化设置" })).not.toBeInTheDocument();
     openSettings(navigation);
-    for (const name of ["工作台", "会话", "候选", "发布历史", "数据源接入", "进化规则",
-      "实验工作台", "记忆库", "资源库", "平台资产", "模型配置", "平台用户", "租户管理", "运行状态"]) {
+    for (const name of ["工作台", "会话", "候选", "发布历史", "会话接入", "进化设置", "租户与用户",
+      "实验工作台", "记忆库", "资源库", "运行与审计", "技能挖掘"]) {
       expect(within(navigation).getByRole("button", { name })).toBeVisible();
     }
+    expect(within(within(navigation).getByRole("region", { name: "设置" })).getAllByRole("button")).toHaveLength(3);
     await screen.findByRole("button", { name: /租户切换/ });
     expect(document.querySelector("aside")?.textContent).toContain("当前租户");
     expect(within(screen.getByRole("main")).getByRole("heading", { name: "会话" })).toBeVisible();
@@ -299,7 +383,7 @@ describe("original console functionality", () => {
     expect(await screen.findByText("memory-library-body")).toBeVisible();
     fireEvent.click(within(navigation).getByRole("button", { name: "资源库" }));
     expect(await screen.findByText("resources-library-body")).toBeVisible();
-    openSettings(navigation);
+    openGroup(navigation, "运行与审计");
     fireEvent.click(within(navigation).getByRole("button", { name: "平台资产" }));
     expect(await screen.findByText("platform-assets-body")).toBeVisible();
   });
@@ -315,19 +399,19 @@ describe("original console functionality", () => {
     expect(within(navigation).queryByRole("button", { name: "个人与团队资产" })).not.toBeInTheDocument();
   });
 
-  it("keeps every project configuration page active after navigation", async () => {
+  it("switches settings inside the selected sidebar entry", async () => {
     render(<App />);
     const navigation = await screen.findByRole("navigation", { name: "主导航" });
     openSettings(navigation);
-    for (const [label, body] of [
-      ["成员与接入", "members-body"],
-      ["模型配置", "model-body"],
-      ["进化规则", "evolution-body-true"],
-      ["数据源接入", "datasource-body"],
-      ["运行状态", "health-body"],
+    for (const [label, subtab, body] of [
+      ["租户与用户", "当前租户", "members-body"],
+      ["进化设置", "进化模型", "model-body"],
+      ["进化设置", "进化链路", "evolution-body-true"],
+      ["会话接入", "数据源拉取", "datasource-body"],
     ]) {
       const item = within(navigation).getByRole("button", { name: label });
       fireEvent.click(item);
+      fireEvent.click(screen.getByRole("button", { name: subtab }));
       expect(await screen.findByText(body)).toBeVisible();
       expect(item).toHaveAttribute("aria-current", "page");
       expect(screen.queryByText("dashboard-body")).not.toBeInTheDocument();
@@ -342,13 +426,15 @@ describe("original console functionality", () => {
       await within(navigation).findByRole("button", { name: "实验工作台" }),
     ).toBeVisible();
     openSettings(navigation);
+    openGroup(navigation, "运行与审计");
     expect(
       within(navigation).getByRole("button", { name: "平台资产" }),
     ).toBeVisible();
     fireEvent.click(within(navigation).getByRole("button", { name: "平台资产" }));
     expect(await screen.findByText("platform-assets-body")).toBeVisible();
     expect(within(navigation).getByRole("button", { name: "运行状态" })).toBeVisible();
-    fireEvent.click(within(navigation).getByRole("button", { name: "进化规则" }));
+    fireEvent.click(within(navigation).getByRole("button", { name: "进化设置" }));
+    fireEvent.click(screen.getByRole("button", { name: "进化链路" }));
     expect(await screen.findByText("evolution-body-false")).toBeVisible();
   });
 
@@ -367,7 +453,7 @@ describe("original console functionality", () => {
     render(<App />);
     const navigation = await screen.findByRole("navigation", { name: "主导航" });
     await within(navigation).findByRole("button", { name: "实验工作台" });
-    openSettings(navigation);
+    openGroup(navigation, "运行与审计");
 
     fireEvent.click(within(navigation).getByRole("button", { name: "运行状态" }));
     fireEvent.click(await screen.findByRole("button", { name: "configure-openviking" }));
@@ -384,14 +470,13 @@ describe("original console functionality", () => {
     render(<App />);
     const navigation = await screen.findByRole("navigation", { name: "主导航" });
     openSettings(navigation);
+    openGroup(navigation, "运行与审计");
     for (const name of [
       "链路观测",
-      "平台用户",
-      "租户管理",
-      "模型配置",
-      "进化规则",
-      "数据源接入",
-      "运行状态",
+      "租户与用户",
+      "进化设置",
+      "会话接入",
+      "运行状态", "日志查询",
     ]) {
       expect(within(navigation).getByRole("button", { name })).toBeVisible();
     }
@@ -406,8 +491,9 @@ describe("original console functionality", () => {
     expect(within(navigation).getByRole("button", { name: "会话" })).toBeVisible();
     expect(within(navigation).getByRole("button", { name: "记忆库" })).toBeVisible();
     expect(within(navigation).getByRole("button", { name: "资源库" })).toBeVisible();
-    openSettings(navigation);
-    for (const name of ["链路观测", "平台用户", "租户管理", "模型配置", "进化规则", "数据源接入", "运行状态"]) {
+    expect(within(navigation).queryByRole("button", { name: "设置" })).not.toBeInTheDocument();
+    openGroup(navigation, "运行与审计");
+    for (const name of ["链路观测", "租户与用户", "进化设置", "会话接入", "运行状态", "日志查询"]) {
       expect(within(navigation).queryByRole("button", { name })).not.toBeInTheDocument();
     }
   });
@@ -417,8 +503,9 @@ describe("original console functionality", () => {
     render(<App />);
     const navigation = await screen.findByRole("navigation", { name: "主导航" });
     openSettings(navigation);
-    expect(within(navigation).getByRole("button", { name: "平台用户" })).toBeVisible();
-    expect(within(navigation).queryByRole("button", { name: "成员与接入" })).not.toBeInTheDocument();
+    fireEvent.click(within(navigation).getByRole("button", { name: "租户与用户" }));
+    expect(screen.getByRole("button", { name: "平台 · 用户" })).toBeVisible();
+    expect(within(screen.getByRole("navigation", { name: "本页设置" })).queryByRole("button", { name: "当前租户" })).not.toBeInTheDocument();
     expect(screen.queryByText("支持模式")).not.toBeInTheDocument();
   });
 
@@ -427,8 +514,9 @@ describe("original console functionality", () => {
     render(<App />);
     const navigation = await screen.findByRole("navigation", { name: "主导航" });
     openSettings(navigation);
-    expect(within(navigation).getByRole("button", { name: "成员与接入" })).toBeVisible();
-    expect(within(navigation).queryByRole("button", { name: "平台用户" })).not.toBeInTheDocument();
+    fireEvent.click(within(navigation).getByRole("button", { name: "租户与用户" }));
+    expect(screen.getByRole("button", { name: "当前租户" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "平台 · 用户" })).not.toBeInTheDocument();
     expect(screen.queryByLabelText("支持原因")).not.toBeInTheDocument();
   });
 
@@ -448,7 +536,7 @@ describe("separate Skill and knowledge mining navigation", () => {
   it("keeps all mining entrypoints and routes mined candidates to the existing review page", async () => {
     render(<App />);
     const navigation = await screen.findByRole("navigation", { name: "主导航" });
-    openSettings(navigation);
+    openGroup(navigation, "技能挖掘");
     fireEvent.click(await within(navigation).findByRole("button", { name: "挖掘总览" }));
     expect(await screen.findByText("skill-miner-overview")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "open-mining-sources" }));
@@ -502,6 +590,10 @@ describe("separate Skill and knowledge mining navigation", () => {
 });
 
 function openSettings(navigation: HTMLElement) {
-  const button = within(navigation).getByRole("button", { name: "设置" });
+  openGroup(navigation, "设置");
+}
+
+function openGroup(navigation: HTMLElement, name: string) {
+  const button = within(navigation).getByRole("button", { name });
   if (button.getAttribute("aria-expanded") !== "true") fireEvent.click(button);
 }

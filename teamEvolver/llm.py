@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from functools import partial
 from typing import Any, Sequence
 
@@ -190,6 +191,19 @@ def _usage_details(response: Any) -> dict[str, int]:
     }
 
 
+@dataclass
+class ChatReceipt:
+    """Optional per-call metadata; never holds chat messages or response text."""
+
+    model: str | None = None
+    finish_reason: str | None = None
+    response_id: str | None = None
+    request_id: str | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    max_output_tokens: int | None = None
+
+
 class AsyncLLMClient:
     """OpenAI-compatible async chat client.
 
@@ -306,7 +320,8 @@ class AsyncLLMClient:
                 failure = exc
         raise failure or TimeoutError("LLM request budget exhausted")
 
-    async def _chat(self, messages: list[dict[str, str]], *, deadline=None, **kwargs: Any) -> str:
+    async def _chat(self, messages: list[dict[str, str]], *, deadline=None, receipt: ChatReceipt | None = None,
+                    **kwargs: Any) -> str:
         stage = kwargs.pop("stage_id", "")
         requested_api_key = str(kwargs.pop("api_key", self._stage_api_keys.get(stage, self._api_key)) or "").strip()
         requested_base_url = str(kwargs.pop("base_url", self._base_url) or "").strip()
@@ -329,6 +344,8 @@ class AsyncLLMClient:
         requested_model = _resolve_alias_model(
             str(kwargs.pop("model", self.model) or self.model)
         )
+        if receipt is not None:
+            receipt.model = requested_model
         merged = {
             "model": requested_model,
             "messages": messages,
@@ -356,6 +373,8 @@ class AsyncLLMClient:
         for attempt in range(self.max_retries + 2):
             if deadline is not None and time.monotonic() >= deadline:
                 raise TimeoutError("LLM request budget exhausted before retry")
+            if receipt is not None:
+                receipt.max_output_tokens = merged.get("max_completion_tokens", merged.get("max_tokens"))
             generation_input: dict[str, Any] = {"messages": messages}
             if merged.get("tools"):
                 generation_input["tools"] = merged["tools"]
@@ -394,10 +413,11 @@ class AsyncLLMClient:
                     choice = resp.choices[0]
                     content = choice.message.content or ""
                     finish_reason = getattr(choice, "finish_reason", None)
+                    usage = _usage_details(resp)
                     update_langfuse_observation(
                         observation,
                         output=content,
-                        usage_details=_usage_details(resp),
+                        usage_details=usage,
                         metadata={
                             "finish_reason": finish_reason,
                             "response_id": getattr(resp, "id", None),
@@ -419,6 +439,12 @@ class AsyncLLMClient:
                             )
                             budget_bumps_left -= 1
                             continue
+                    if receipt is not None:
+                        receipt.finish_reason = finish_reason
+                        receipt.response_id = getattr(resp, "id", None)
+                        receipt.request_id = getattr(resp, "_request_id", None)
+                        receipt.input_tokens = usage.get("input_tokens")
+                        receipt.output_tokens = usage.get("output_tokens")
                     return content
                 except Exception as exc:
                     if isinstance(exc, LLMOverloadedError):
@@ -457,12 +483,19 @@ class AsyncLLMClient:
                         status_code == 400
                         and "Stream must be set to true" in body_text
                     ):
-                        content = await self._chat_via_stream(client, merged, deadline=deadline)
+                        content, streamed = await self._chat_via_stream(client, merged, deadline=deadline)
+                        streamed_usage = streamed.pop("usage")
                         update_langfuse_observation(
                             observation,
                             output=content,
-                            metadata={"transport": "stream-fallback"},
+                            usage_details=streamed_usage,
+                            metadata={"transport": "stream-fallback", **streamed},
                         )
+                        if receipt is not None:
+                            for key, value in streamed.items():
+                                setattr(receipt, key, value)
+                            receipt.input_tokens = streamed_usage.get("input_tokens")
+                            receipt.output_tokens = streamed_usage.get("output_tokens")
                         return content
                     if status_code is not None and status_code not in {408, 409, 429} and status_code < 500:
                         raise
@@ -483,21 +516,27 @@ class AsyncLLMClient:
                     raise
         raise RuntimeError("LLM response remained invalid after retry budget")
 
-    async def _chat_via_stream(self, client: Any, body: dict[str, Any], *, deadline=None) -> str:
+    async def _chat_via_stream(self, client: Any, body: dict[str, Any], *, deadline=None):
         request_body = dict(body)
         request_body["stream"] = True
 
         def stream(**request_options):
             parts = []
+            metadata = {"response_id": None, "request_id": None, "finish_reason": None, "usage": {}}
             with client.chat.completions.create(**{**request_body, **request_options}) as response:
+                headers = getattr(getattr(response, "response", None), "headers", {})
+                metadata["request_id"] = headers.get("x-request-id")
                 for event in response:
                     if deadline is not None and time.monotonic() >= deadline:
                         raise TimeoutError("LLM streaming budget exhausted")
+                    metadata["response_id"] = getattr(event, "id", None) or metadata["response_id"]
+                    metadata["usage"].update(_usage_details(event))
                     for choice in event.choices:
+                        metadata["finish_reason"] = getattr(choice, "finish_reason", None) or metadata["finish_reason"]
                         text = choice.delta.content
                         if text:
                             parts.append(text)
-            return "".join(parts)
+            return "".join(parts), metadata
 
         return await _call_in_pool(stream, dispatcher=self._dispatcher,
                                    **({"deadline": deadline} if deadline is not None else {}))

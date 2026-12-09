@@ -93,6 +93,17 @@ class CandidateRepository:
     def _schema(self) -> str:
         return self._tx.pool.schema
 
+    async def record_topic_changes(self, conn, *, candidate, paths, tenant_id):
+        """Append the actual body changes made to this Candidate revision."""
+        if paths:
+            await conn.executemany(
+                f"INSERT INTO {self._schema}.skill_experience_topic_changes "
+                "(tenant_id,candidate_id,candidate_revision,path,source_session_ids) VALUES ($1,$2,$3,$4,$5) "
+                "ON CONFLICT DO NOTHING",
+                [(tenant_id, candidate["candidate_id"], candidate["revision"], path, sources)
+                 for path, sources in paths.items()],
+            )
+
     _COLUMNS = (
         "candidate_id, skill_name, proposed_action, status, verdict, revision, base_version, "
         "tree_sha256, reviewed, adopted, rejected, published_version, mutation_id, "
@@ -185,6 +196,16 @@ class CandidateRepository:
             limit, offset,
         )
         return [self._row(row) for row in rows]
+
+    async def experience_cleanup_cutoffs(self, conn):
+        """Only explicit Candidate maintenance retires a prior experience queue."""
+        rows = await conn.fetch(
+            "SELECT coalesce(detail #>> '{baseline_identity,connection_id}','') AS connection_id, "
+            "skill_name, max((decision->>'experience_draft_cutoff')::timestamptz) AS cutoff "
+            f"FROM {self._schema}.skill_candidates WHERE status='archived' "
+            "AND decision ? 'experience_draft_cutoff' GROUP BY 1,2"
+        )
+        return {(r["connection_id"], r["skill_name"]): r["cutoff"] for r in rows}
 
     async def live_experience_topics(self, conn, *, limit):
         rows = await conn.fetch(

@@ -6,6 +6,11 @@ from .policy import assessment_pending
 from .repository import ReplayRepository
 
 
+async def replay_activity(conn, services, job):
+    domain = "dataset" if job["kind"] == "dataset.run" else "skill"
+    return await ReplayRepository(services.tx).activity(conn, domain, job["task_id"])
+
+
 async def present_run(conn, services, domain, record):
     task = await services.tasks.get(conn, task_id=record["run_id"])
     results = await ReplayRepository(services.tx).cases(conn, domain, record["run_id"])

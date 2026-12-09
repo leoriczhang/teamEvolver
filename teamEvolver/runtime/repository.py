@@ -387,10 +387,24 @@ class WorkerTaskRepository:
 
     # -- read ------------------------------------------------------------- #
 
+    async def list_active(
+        self, conn: Any, *, tenant_id: str, kinds: Sequence[str], limit: int, offset: int
+    ) -> list[dict[str, Any]]:
+        rows = await conn.fetch(
+            f"-- te:op=list_active\n"
+            "SELECT task_id, kind, subject_id, status, attempt, cancel_requested, "
+            "  error_code, created_at, updated_at, available_at "
+            f"FROM {self._schema}.worker_tasks WHERE tenant_id = $1 AND kind = ANY($2::text[]) "
+            "AND status NOT IN ('succeeded', 'failed', 'cancelled') "
+            "ORDER BY (status = 'queued'), created_at DESC, task_id DESC LIMIT $3 OFFSET $4",
+            tenant_id, list(kinds), limit, offset,
+        )
+        return [dict(row) for row in rows]
+
     async def get(self, conn: Any, *, task_id: str) -> dict[str, Any] | None:
         row = await conn.fetchrow(
             f"-- te:op=get\n"
-            f"SELECT tenant_id, task_id, kind, status, attempt, fence, owner_id, "
+            f"SELECT tenant_id, task_id, kind, subject_id, status, attempt, fence, owner_id, "
             "  available_at, lease_until, cancel_requested, upstream_task_id, "
             "  result_ref, error_code, created_at, updated_at "
             f"FROM {self._schema}.worker_tasks WHERE task_id = $1",

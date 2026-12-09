@@ -404,6 +404,7 @@ export interface SkillExperiencePatternCompileResp {
 }
 
 export interface EvolveModelSettings {
+  revision?: number;
   tenant_id?: string;
   scope?: "global" | "tenant";
   base_url: string;

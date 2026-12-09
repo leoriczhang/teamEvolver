@@ -1,9 +1,9 @@
 import { api } from "@/api/client";
 import { type CandidateReplayRun, replayHistoryState } from "@/features/replay/CandidateReplayHistory";
-import type { Candidate, EvolveHistoryCycle } from "@/features/skills/api/client";
-import { auditCycle, auditState } from "@/features/skills/evolutionAudit";
+import type { Candidate } from "@/features/skills/api/client";
+import { jobState, taskTitle, type Job } from "./dashboard/RunningTasks";
 
-export type EventKind = "candidate" | "replay" | "publication" | "cycle";
+export type EventKind = "candidate" | "replay" | "publication" | "experience" | "skill";
 export type CalendarEvent = {
   kind: EventKind;
   id: string;
@@ -12,10 +12,11 @@ export type CalendarEvent = {
   detail: string;
   status: string;
   processed?: boolean;
+  job?: Job;
 };
 
 export const eventLabels: Record<EventKind, string> = {
-  replay: "回放", candidate: "候选", cycle: "进化周期", publication: "发布",
+  experience: "经验执行", skill: "Skill 执行", replay: "回放", candidate: "候选", publication: "发布",
 };
 const dateFormat = new Intl.DateTimeFormat("sv-SE", { dateStyle: "short", timeZone: "Asia/Shanghai" });
 const timeFormat = new Intl.DateTimeFormat("zh-CN", {
@@ -36,8 +37,11 @@ export function monday(day: string): string {
 }
 
 const limit = 100;
-type CalendarData = { events: CalendarEvent[]; unavailable: string[]; capped: string[]; available: number };
-type SourceResult = { events: CalendarEvent[]; capped: boolean };
+type CalendarData = {
+  events: CalendarEvent[]; unavailable: string[]; capped: string[]; available: number;
+  historyMore: boolean; historyOffset: number;
+};
+type SourceResult = { events: CalendarEvent[]; capped: boolean; history?: { more: boolean; offset: number } };
 
 function candidateEvents(item: Candidate): CalendarEvent[] {
   const title = item.skill_name || item.candidate_skill_name || item.job_id;
@@ -69,7 +73,19 @@ function replayEvent(run: CandidateReplayRun): CalendarEvent {
   };
 }
 
-export async function loadCalendar(signal: AbortSignal): Promise<CalendarData> {
+export async function loadTaskHistory(week: string, offset: number, signal: AbortSignal) {
+  const params = new URLSearchParams({ start: week, end: addDays(week, 6), limit: String(limit), offset: String(offset) });
+  const data = await api<{ jobs: Job[]; has_more: boolean }>(`/api/jobs/history?${params}`, { signal });
+  const events = data.jobs.map((job): CalendarEvent => ({
+    kind: job.category === "experience" ? "experience" : "skill",
+    id: job.job_id, timestamp: job.created_at || "", title: job.subject || taskTitle(job),
+    status: jobState(job)[0], detail: job.subject ? `${taskTitle(job)} · 查看过程与输出` : "查看过程与输出",
+    job,
+  })).filter(event => Number.isFinite(Date.parse(event.timestamp)));
+  return { events, historyMore: data.has_more, historyOffset: offset + data.jobs.length };
+}
+
+export async function loadCalendar(week: string, signal: AbortSignal): Promise<CalendarData> {
   const sources = [
     {
       label: "候选与发布",
@@ -90,25 +106,15 @@ export async function loadCalendar(signal: AbortSignal): Promise<CalendarData> {
       },
     },
     {
-      label: "进化周期",
+      label: "任务执行历史",
       load: async (): Promise<SourceResult> => {
-        const { cycles } = await api<{ cycles: EvolveHistoryCycle[] }>(`/history?limit=${limit}`, { signal });
-        const events = cycles.flatMap((row): CalendarEvent[] => {
-          const cycle = auditCycle(row);
-          if (!cycle?.command_id) return [];
-          const count = cycle.sessions ?? cycle.session_ids?.length;
-          return [{
-            kind: "cycle", id: cycle.command_id, title: "Skill 进化周期",
-            timestamp: cycle.timestamp || "", status: auditState(cycle).label,
-            detail: count == null ? "查看进化审计" : `涉及 ${count} 个会话`,
-          }];
-        });
-        return { events, capped: cycles.length >= limit };
+        const history = await loadTaskHistory(week, 0, signal);
+        return { events: history.events, capped: false, history: { more: history.historyMore, offset: history.historyOffset } };
       },
     },
   ];
   const results = await Promise.allSettled(sources.map(source => source.load()));
-  const data: CalendarData = { events: [], unavailable: [], capped: [], available: 0 };
+  const data: CalendarData = { events: [], unavailable: [], capped: [], available: 0, historyMore: false, historyOffset: 0 };
   results.forEach((result, index) => {
     if (result.status === "rejected") {
       data.unavailable.push(sources[index].label);
@@ -116,6 +122,10 @@ export async function loadCalendar(signal: AbortSignal): Promise<CalendarData> {
     }
     data.available++;
     if (result.value.capped) data.capped.push(sources[index].label);
+    if (result.value.history) {
+      data.historyMore = result.value.history.more;
+      data.historyOffset = result.value.history.offset;
+    }
     data.events.push(...result.value.events.filter(event => Number.isFinite(Date.parse(event.timestamp))));
   });
   data.events.sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));

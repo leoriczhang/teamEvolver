@@ -11,11 +11,16 @@ from fastapi.responses import JSONResponse, Response
 from starlette.exceptions import HTTPException
 
 from teamEvolver.admin.authorization import require_tenant_admin
+from teamEvolver.managed_agents import MAError
+from teamEvolver.prompts.ma.evolution import SYSTEM_PROMPT_TEMPLATE
 from teamEvolver.security.agent_principal import resolve_agent_principal
 from teamEvolver.tenants.registry import current_tenant_id
 
 from ..bindings import accept_bindings
 from ..commands import enqueue
+from ..prompt_context import agent_prompt, client_for
+from ..prompt_evolution import ACTIVE
+from ..prompt_workspace import REVIEW_KIND, freeze_review, review_changes, valid_system
 from ..repository import MARepository
 from ..schemas import BYOK_SECRET_PURPOSE, MAConflict, digest, public_config, unpack, validate_config
 
@@ -184,7 +189,10 @@ def create_router(services=None, **kwargs):
         body = await _body(request)
         if kind == "ma.collect" and set(body) - {"session_ids", "from_timestamp", "to_timestamp"}:
             raise HTTPException(400, "Expected session_ids or time range")
-        if kind != "ma.collect" and body:
+        if kind == "ma.prompt":
+            if set(body) - {"mode"} or body.get("mode", "evolve") not in ("evolve", "normalize"):
+                raise HTTPException(400, "Expected mode evolve or normalize")
+        elif kind != "ma.collect" and body:
             raise HTTPException(400, "This operation takes no fields")
         if "session_ids" in body and (not isinstance(body["session_ids"], list)
                                      or not 1 <= len(body["session_ids"]) <= 100
@@ -199,7 +207,9 @@ def create_router(services=None, **kwargs):
                 except ValueError:
                     raise HTTPException(400, "Expected timezone-aware ISO timestamp") from None
         async with services.tx.tenant_tx(current_tenant_id()) as conn:
-            await require(conn, ident)
+            connection = await require(conn, ident)
+            if kind == "ma.prompt" and not connection["enabled"]:
+                raise HTTPException(409, "MA connection is paused")
             try:
                 result = await enqueue(conn, services, tenant_id=current_tenant_id(), connection_id=ident, kind=kind,
                                        body=body, operation_id=_operation_id(request, ident, kind))
@@ -229,13 +239,137 @@ def create_router(services=None, **kwargs):
         async with services.tx.tenant_tx(current_tenant_id()) as conn:
             await require(conn, connection_id)
             rows = await conn.fetch(
-                f"SELECT o.operation_id AS job_id,o.created_at,o.result,t.status AS job_status,t.error_code "
+                "SELECT o.operation_id AS job_id,o.created_at,o.result,t.status AS job_status,t.error_code,"
+                "coalesce(o.input->'request'->>'mode','evolve') AS mode,"
+                "p.operation_id AS publish_job_id,p.result AS publication,pt.status AS publish_status,"
+                "pt.error_code AS publish_error "
                 f"FROM {repo.schema}.ma_operations o JOIN {repo.schema}.worker_tasks t "
                 "ON t.tenant_id=o.tenant_id AND t.task_id=o.operation_id "
+                f"LEFT JOIN {repo.schema}.ma_operations p ON p.tenant_id=o.tenant_id "
+                "AND p.connection_id=o.connection_id AND p.kind='ma.prompt_publish' "
+                "AND p.input->'request'->>'candidate_id'=o.operation_id "
+                f"LEFT JOIN {repo.schema}.worker_tasks pt ON pt.tenant_id=p.tenant_id AND pt.task_id=p.operation_id "
                 "WHERE o.connection_id=$1 AND o.kind='ma.prompt' "
                 "ORDER BY o.created_at DESC,o.operation_id DESC LIMIT 20", connection_id,
             )
-        return {"runs": [{**dict(row), "result": unpack(row["result"])} for row in rows]}
+        return {"normalization_template": SYSTEM_PROMPT_TEMPLATE,
+                "runs": [{**dict(row), "result": unpack(row["result"]),
+                          "publication": unpack(row["publication"])} for row in rows]}
+
+    async def live_prompt(tenant, connection_id):
+        async with services.tx.tenant_tx(tenant) as conn:
+            connection = await require(conn, connection_id)
+        agent_id = connection["config"]["entry_agent_id"]
+        try:
+            async with client_for(services, tenant, connection) as client:
+                base = agent_prompt(agent_id, await client.request("GET", f"agents/{agent_id}"))
+        except MAError:
+            raise HTTPException(502, "暂时无法读取 MA 的 System Prompt。") from None
+        if base is None:
+            raise HTTPException(409, "当前入口 Agent 没有可读取的 System Prompt。")
+        return connection, base
+
+    @router.get("/api/ma/connections/{connection_id}/prompt-evolution/workspace")
+    async def prompt_workspace(connection_id: str, request: Request, response: Response):
+        _admin(request)
+        response.headers["Cache-Control"] = "no-store"
+        tenant = current_tenant_id()
+        _, base = await live_prompt(tenant, connection_id)
+        async with services.tx.tenant_tx(tenant) as conn:
+            proposals = await repo.prompt_base_proposals(conn, connection_id, base)
+            generations = await repo.prompt_activity(conn, connection_id, "ma.prompt", limit=1)
+            publications = await repo.prompt_activity(conn, connection_id, "ma.prompt_publish", limit=10)
+        generation = generations[0] if generations else None
+        if generation:
+            result = generation["result"] or {}
+            generation.update(result={k: result[k] for k in ("status", "summary") if k in result})
+        return {"baseline": base, "groups": review_changes(base, proposals), "generation": generation,
+                "publications": publications, "normalization_template": SYSTEM_PROMPT_TEMPLATE}
+
+    @router.post("/api/ma/connections/{connection_id}/prompt-evolution/publish")
+    async def publish_prompt_workspace(connection_id: str, request: Request):
+        _admin(request)
+        body = await _body(request)
+        expected, selected, manual, reviewed = (
+            body.get(k) for k in ("base_sha256", "selected_changes", "manual_system", "reviewed_system")
+        )
+        version = body.get("base_version")
+        if (set(body) != {"base_version", "base_sha256", "selected_changes", "manual_system", "reviewed_system"}
+                or not isinstance(version, str) or not version.isdecimal()
+                or not isinstance(expected, str) or len(expected) != 64
+                or not isinstance(selected, list) or len(selected) > 400
+                or any(not isinstance(key, str) or len(key) != 64 for key in selected)
+                or len(set(selected)) != len(selected)
+                or not valid_system(reviewed) or (manual is not None and not valid_system(manual))):
+            raise HTTPException(400, "提交内容无效，请检查选中的改动和待发布正文。")
+        tenant = current_tenant_id()
+        connection, base = await live_prompt(tenant, connection_id)
+        if not connection["enabled"] or (base["version"], base["sha256"]) != (version, expected):
+            raise HTTPException(409, "线上基线已变化或连接已暂停，请刷新后再审阅。")
+        async with services.tx.tenant_tx(tenant) as conn:
+            await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
+                               f"{tenant}:ma-prompt-review:{connection_id}")
+            current = await require(conn, connection_id)
+            if current["revision"] != connection["revision"]:
+                raise HTTPException(409, "入口 Agent 的连接配置已变化，请重新审阅。")
+            proposals = await repo.prompt_base_proposals(conn, connection_id, base)
+            try:
+                package = freeze_review(base, review_changes(base, proposals), selected, manual, reviewed)
+            except ValueError as exc:
+                raise HTTPException(409, str(exc)) from None
+            candidate_id = "ma:prompt-review:" + digest([
+                connection_id, base["id"], version, expected, package["candidate_sha256"],
+                sorted(selected), package["content_source"],
+            ])[:40]
+            publish_id = "ma:prompt-publish:" + digest([connection_id, candidate_id])[:40]
+            existing = await repo.operation(conn, publish_id)
+            if not existing:
+                activity = await repo.prompt_activity(conn, connection_id, "ma.prompt_publish", limit=1)
+                if activity and activity[0]["status"] in ACTIVE:
+                    raise HTTPException(409, "已有 System Prompt 发布任务正在处理，请等待回读。")
+                _, created = await repo.accept(
+                    conn, tenant_id=tenant, connection_id=connection_id, operation_id=candidate_id,
+                    kind=REVIEW_KIND, payload={"agent_id": base["id"], "base_sha256": expected,
+                                                "base_version": version, "review_sha256": package["candidate_sha256"]},
+                )
+                if created:
+                    await repo.checkpoint(conn, candidate_id, {}, package)
+            publisher = str((getattr(request.state, "console_user", None) or {}).get("id") or "service-root")
+            pending = (existing["input"]["request"] if existing else
+                       {"candidate_id": candidate_id, "candidate_sha256": package["candidate_sha256"],
+                        "publisher": publisher})
+            receipt = await enqueue(conn, services, tenant_id=tenant, connection_id=connection_id,
+                                    kind="ma.prompt_publish", body=pending, operation_id=publish_id)
+        return JSONResponse(status_code=202, content=receipt)
+
+    @router.post("/api/ma/connections/{connection_id}/prompt-evolution/{candidate_id}/publish")
+    async def publish_prompt(connection_id: str, candidate_id: str, request: Request):
+        _admin(request)
+        body = await _body(request)
+        reviewed = body.get("candidate_sha256")
+        if set(body) != {"candidate_sha256"} or not isinstance(reviewed, str) or len(reviewed) != 64:
+            raise HTTPException(400, "Expected the reviewed candidate_sha256")
+        tenant = current_tenant_id()
+        operation_id = "ma:prompt-publish:" + digest([connection_id, candidate_id])[:40]
+        async with services.tx.tenant_tx(tenant) as conn:
+            await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
+                               f"{tenant}:ma-prompt-publish:{operation_id}")
+            connection = await require(conn, connection_id)
+            source = await repo.operation(conn, candidate_id)
+            if not source or source["connection_id"] != connection_id or source["kind"] != "ma.prompt":
+                raise HTTPException(404, "System Prompt candidate not found")
+            candidate = source["result"] or {}
+            if (not connection["enabled"] or candidate.get("agent_id") != connection["config"]["entry_agent_id"]
+                    or candidate.get("status") != "candidate" or candidate.get("candidate_sha256") != reviewed
+                    or not candidate.get("edits")):
+                raise HTTPException(409, "Prompt candidate changed or cannot be published; regenerate and review")
+            existing = await repo.operation(conn, operation_id)
+            publisher = str((getattr(request.state, "console_user", None) or {}).get("id") or "service-root")
+            payload = (existing["input"]["request"] if existing else
+                       {"candidate_id": candidate_id, "candidate_sha256": reviewed, "publisher": publisher})
+            result = await enqueue(conn, services, tenant_id=tenant, connection_id=connection_id,
+                                   kind="ma.prompt_publish", body=payload, operation_id=operation_id)
+        return JSONResponse(status_code=202, content=result)
 
     @router.get("/api/ma/connections/{connection_id}/resources")
     async def resources(connection_id: str, after: str = "", limit: int = 100, kind: str = "skill"):

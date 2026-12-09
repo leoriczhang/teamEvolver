@@ -17,7 +17,10 @@ describe("event calendar", () => {
   it("keeps dated activity if one source fails, without inferring a publication time", async () => {
     vi.mocked(api).mockImplementation(async path => {
       if (path.startsWith("/api/replays/")) throw new Error("unavailable");
-      if (path.startsWith("/history?")) return { cycles: [] } as never;
+      if (path.startsWith("/api/jobs/history?")) return { jobs: [{
+        job_id: "experience:1", kind: "skill.experience", category: "experience", status: "succeeded", attempt: 1,
+        created_at: "2026-01-04T16:30:00Z",
+      }], has_more: false } as never;
       return { has_more: true, candidates: [
         { job_id: "x", skill_name: "director", created_at: "2026-01-04T15:00:00Z",
           review_status: "published", decided_at: "2026-01-04T16:00:00Z", decision: { version: 2 } },
@@ -25,12 +28,14 @@ describe("event calendar", () => {
           review_status: "published", updated_at: "2026-01-04T18:00:00Z" },
       ] } as never;
     });
-    const data = await loadCalendar(new AbortController().signal);
+    const data = await loadCalendar("2026-01-05", new AbortController().signal);
+    expect(api).toHaveBeenCalledWith(expect.stringContaining("start=2026-01-05&end=2026-01-11"), expect.anything());
     expect(data.unavailable).toEqual(["回放"]);
     expect(data.capped).toEqual(["候选与发布"]);
     expect(data.events.map(e => [e.kind, e.id, beijingDay(new Date(e.timestamp))])).toEqual([
       ["candidate", "x", "2026-01-04"],
       ["publication", "x", "2026-01-05"],
+      ["experience", "experience:1", "2026-01-05"],
       ["candidate", "y", "2026-01-05"],
     ]);
   });

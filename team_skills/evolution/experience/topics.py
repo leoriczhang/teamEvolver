@@ -19,7 +19,12 @@ from team_skills.library.publication_policy import (
     experience_review_errors,
     safe_experience_markdown,
 )
-from teamEvolver.prompts.experience.maintenance import COMPOSE_TOPIC, MERGE_EXPERIENCE_TOPICS, REVIEW_TOPIC
+from teamEvolver.prompts.experience.maintenance import (
+    COMPOSE_TOPIC,
+    MERGE_EXPERIENCE_TOPICS,
+    RESCAN_EXPERIENCE_TOPICS,
+    REVIEW_TOPIC,
+)
 
 _COMPACT_INDEX_AT = 40
 _MAX_PLANNING_BYTES = 900 * 1024
@@ -107,25 +112,26 @@ def _topic_plans(groups, paths, established, repeated):
         if not isinstance(title, str) or not title.strip():
             raise MethodologyOutputError("分组缺少标题")
         seen.update(ids)
-        plans.append((title.strip(), set(ids)))
+        rename = isinstance(group.get("rename_reason"), str) and bool(group["rename_reason"].strip())
+        plans.append((title.strip(), set(ids), rename))
     # Equal explicit titles are an identity hint, not a semantic classifier.
     # Retain all of their originals in the same composition job even if the model omits one.
     for title, ids in repeated:
-        joined = [(label, members) for label, members in plans if ids & members]
+        joined = [(label, members, rename) for label, members, rename in plans if ids & members]
         if len(joined) > 1:
             raise MethodologyOutputError("同标题的重复稿被拆进了不同组")
         if joined:
-            _, members = joined[0]
+            _, members, _ = joined[0]
             members.update(ids)
         else:
-            plans.append((title, set(ids)))
+            plans.append((title, set(ids), False))
     result = []
-    for title, members in plans:
+    for title, members, rename in plans:
         ids = [i for i in paths if i in members]
         titles = {established[i] for i in ids if established.get(i)}
         # A single existing topic is a stable anchor. When joining two existing
         # topics, either old title may cover only one branch of the new article.
-        result.append((next(iter(titles)) if len(titles) == 1 else title, ids))
+        result.append((next(iter(titles)) if len(titles) == 1 and not rename else title, ids))
     return result
 
 
@@ -174,6 +180,8 @@ async def merge_experience_topics(llm, *, name, bundle, topic_paths=(), required
                 "有多个可能归属时选主任务，宁可保留独立条目。只返回多条归并的组。"
             )
 
+    rejected = {}
+
     async def compose(title, ids):
         payload_for_topic = {"topic": title, "inputs": {i: originals[i] for i in ids}}
         correction = ""
@@ -188,10 +196,12 @@ async def merge_experience_topics(llm, *, name, bundle, topic_paths=(), required
                     chat_options=chat_options,
                 )
                 if decision == "reject":
+                    rejected[tuple(ids)] = reason
                     logger.warning("Retained %s original notes in %s after Topic review", len(ids), name)
                     return None
                 if decision == "revise":
                     if attempt:
+                        rejected[tuple(ids)] = reason
                         logger.warning("Retained %s original notes in %s after Topic revision", len(ids), name)
                         return None
                     payload_for_topic["review_feedback"] = reason
@@ -206,7 +216,7 @@ async def merge_experience_topics(llm, *, name, bundle, topic_paths=(), required
                 )
 
     results = await asyncio.gather(*(compose(title, ids) for title, ids in plans), return_exceptions=True)
-    completed, skipped = [], 0
+    completed, accepted_ids, skipped = [], set(), 0
     for (_, ids), result in zip(plans, results, strict=True):
         if isinstance(result, (APIError, RuntimeError, TimeoutError, ValueError)):
             if required_paths is None or any(paths[i] in required_paths for i in ids):
@@ -217,11 +227,51 @@ async def merge_experience_topics(llm, *, name, bundle, topic_paths=(), required
             raise result
         elif result is not None:
             completed.append(result)
+            accepted_ids.update(ids)
     if skipped:
         logger.warning("Retained original files for %s unverified Topics in %s", skipped, name)
         if not completed and not required_paths:
             raise MethodologyOutputError("No planned Topic passed composition")
+    residual = {i: path for i, path in paths.items() if i not in accepted_ids}
+    if len(residual) >= 2:
+        scanned = await _rescan(
+            llm, name=name, payload=payload, originals=originals, residual=residual,
+            rejected=rejected, budget=planning_max_bytes, chat_options=chat_options,
+        )
+        for item in await asyncio.gather(*(compose(*plan) for plan in scanned), return_exceptions=True):
+            if isinstance(item, (APIError, RuntimeError, TimeoutError, ValueError)):
+                logger.warning("Kept original experience after Topic rescan for %s (%s)", name, type(item).__name__)
+            elif isinstance(item, BaseException):
+                raise item
+            elif item is not None:
+                completed.append(item)
     return completed
+
+
+async def _rescan(llm, *, name, payload, originals, residual, rejected, budget, chat_options):
+    """One retry over unresolved originals, without undoing any verified Topic."""
+    same_title_sets = [[i for i in ids if i in residual] for ids in payload["same_title_sets"]]
+    same_title_sets = [ids for ids in same_title_sets if len(ids) > 1]
+    established = {i: title for i, title in payload["established_topics"].items() if i in residual}
+    try:
+        cards = {i: _planning_card(path, originals[i]) for i, path in residual.items()}
+        rescan = _planning_inventory({
+            "skill": name, "skill_md": payload["skill_md"],
+            "notes": ({i: _compact_card(card) for i, card in cards.items()}
+                      if len(cards) > _COMPACT_INDEX_AT else cards),
+            "incoming_ids": [i for i in payload["incoming_ids"] if i in residual],
+            "established_topics": established, "same_title_sets": same_title_sets,
+            "rejected_groups": [{"ids": list(ids), "reason": reason[:250]} for ids, reason in rejected.items()],
+        }, {i: originals[i] for i in residual}, budget)
+        proposed = await _ask(llm, RESCAN_EXPERIENCE_TOPICS, rescan, "topics", max_tokens=4096,
+                              chat_options=chat_options)
+        plans = _topic_plans(proposed, residual, established, [(payload["notes"][ids[0]]["title"], set(ids))
+                                                               for ids in same_title_sets])
+    except (APIError, RuntimeError, TimeoutError, ValueError) as exc:
+        logger.warning("Topic rescan skipped for %s (%s)", name, type(exc).__name__)
+        return []
+    excluded = {frozenset(ids) for ids in rejected}
+    return [(title, ids) for title, ids in plans if frozenset(ids) not in excluded]
 
 
 async def review_topic(llm, payload, *, chat_options):

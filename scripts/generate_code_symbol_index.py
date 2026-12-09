@@ -9,11 +9,10 @@ import json
 import re
 import subprocess
 from collections import Counter, defaultdict
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 from typing import Any, Iterable
-
 
 SOURCE_SUFFIXES = {".py", ".ts", ".tsx", ".js", ".jsx"}
 EXCLUDED_PARTS = {
@@ -366,7 +365,9 @@ class PythonExtractor(ast.NodeVisitor):
         return self._visit_function(node)
 
     def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        decorators = {expression_tail(item.func if isinstance(item, ast.Call) else item) for item in node.decorator_list}
+        decorators = {
+            expression_tail(item.func if isinstance(item, ast.Call) else item) for item in node.decorator_list
+        }
         if "property" in decorators:
             kind = "属性"
         elif self.immediate_scope_kind() == "class":
@@ -744,7 +745,9 @@ def discover_source_files(root: Path) -> list[Path]:
     return sorted(files)
 
 
-def extract_python(root: Path, files: Iterable[Path]) -> tuple[list[Symbol], list[Interface], list[ApiEndpoint], list[ParseError]]:
+def extract_python(
+    root: Path, files: Iterable[Path],
+) -> tuple[list[Symbol], list[Interface], list[ApiEndpoint], list[ParseError]]:
     symbols: list[Symbol] = []
     interfaces: list[Interface] = []
     endpoints: list[ApiEndpoint] = []
@@ -851,7 +854,8 @@ def render_markdown(
         "",
         "## 说明",
         "",
-        "本文档按当前工作区源码生成，记录变量、参数、函数、方法、类、类型契约、HTTP/WebSocket 路由与 CLI 入口的名字、代码位置和功能。",
+        "本文档按当前工作区源码生成，记录变量、参数、函数、方法、类、类型契约、"
+        "HTTP/WebSocket 路由与 CLI 入口的名字、代码位置和功能。",
         "功能优先采用源码 docstring/JSDoc；缺少注释时依据标识符、类型、签名和声明上下文归纳。",
         "",
         "扫描范围包括仓库内的 Python、TypeScript、TSX、JavaScript 源码及测试；排除 `.git`、虚拟环境、缓存、",
@@ -1007,7 +1011,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--output",
-        default="docs/zh/reference/code-symbol-index.md",
+        default="engineering/code-symbol-index.md",
         help="Markdown output path, relative to the repository root",
     )
     return parser.parse_args()

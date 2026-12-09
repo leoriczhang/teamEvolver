@@ -16,8 +16,14 @@ module hosts no business endpoint and holds no business import.
 
 from __future__ import annotations
 
-from fastapi import APIRouter
+from typing import Literal
+
+from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
+
+from ...admin.authorization import require_tenant_admin
+from ...tenants.registry import current_tenant_id
+from ..task_logs import RETENTION_DAYS
 
 
 def create_router(services=None, *, lifecycle=None, **kwargs) -> APIRouter:
@@ -51,5 +57,22 @@ def create_router(services=None, *, lifecycle=None, **kwargs) -> APIRouter:
         from ...logging_runtime import logging_status
 
         return logging_status()
+
+    logs = services.extras.get("task_logs") if services is not None else None
+
+    @router.get("/api/operations/task-logs")
+    async def task_logs(
+        request: Request,
+        task_id: str | None = Query(None, min_length=1, max_length=512),
+        level: Literal["info", "warning", "error"] | None = None,
+        days: int = Query(1, ge=1, le=RETENTION_DAYS),
+        before_id: int | None = Query(None, ge=1, le=9223372036854775807),
+        limit: int = Query(50, ge=1, le=100),
+    ):
+        require_tenant_admin(getattr(request.state, "console_user", None))
+        if logs is None:
+            return JSONResponse(status_code=503, content={"detail": "TASK_LOGS_UNAVAILABLE"})
+        return await logs.page(current_tenant_id(), task_id=task_id, level=level, days=days,
+                               before_id=before_id, limit=limit)
 
     return router

@@ -1,7 +1,6 @@
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { getActiveTenantId } from "@/api/client";
 import { getTenantToken } from "@/features/tenants/api/client";
 import { useEffect, useState } from "react";
@@ -9,8 +8,9 @@ import { saveConnection, type MAConnection, type MAJob } from "./api/client";
 import ReplayResources from "./ReplayResources";
 import { ArkPlatformSelect, arkBaseUrls, type Platform } from "@/components/ArkPlatformSelect";
 
-export default function ConnectionForm({ connection, onClose, onSaved }: {
+export default function ConnectionForm({ connection, onClose, onSaved, replayInSettings = false }: {
   connection?: MAConnection; onClose: () => void; onSaved: (job?: MAJob) => void;
+  replayInSettings?: boolean;
 }) {
   const [platform, setPlatform] = useState<Platform>("");
   const [draft, setDraft] = useState({
@@ -20,19 +20,18 @@ export default function ConnectionForm({ connection, onClose, onSaved }: {
     team_evolver_url: connection?.config.team_evolver_url || "http://127.0.0.1:52010",
     ma_api_key: "", tenant_token: "", vault_ids: (connection?.config.vault_ids || []).join(","),
     replay_enabled: connection?.config.replay_enabled ?? true,
-    prompt_evolution_enabled: connection?.config.prompt_evolution_enabled ?? false,
     replay_environment_id: connection?.config.replay_environment_id || "",
     replay_vault_ids: (connection?.config.replay_vault_ids || []).join(","),
     poll_interval_seconds: connection?.config.poll_interval_seconds || 60,
     sync_interval_seconds: connection?.config.sync_interval_seconds || 30,
     user_tag_prefix: connection?.config.user_tag_prefix || "te-user:",
-    runtime_binding: JSON.stringify(connection?.config.runtime_binding || {}, null, 2),
-    replay_isolation: JSON.stringify(connection?.config.replay_isolation || {}, null, 2),
   });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [tokenNotice, setTokenNotice] = useState("");
   const tenantId = getActiveTenantId();
+  const [tenantKeyStatus, setTenantKeyStatus] = useState<"loading" | "saved" | "manual">(
+    tenantId && !connection ? "loading" : "manual",
+  );
   useEffect(() => {
     if (!tenantId || connection) return;
     let cancelled = false;
@@ -40,12 +39,12 @@ export default function ConnectionForm({ connection, onClose, onSaved }: {
       if (cancelled) return;
       if (result.agent_token) {
         setDraft(value => ({ ...value, tenant_token: value.tenant_token || result.agent_token! }));
-        setTokenNotice("已填入当前租户 Key，可直接复用。");
+        setTenantKeyStatus("saved");
       } else {
-        setTokenNotice("旧 Key 尚未留存，请填写原 Key；保存后可继续查看和复用。");
+        setTenantKeyStatus("manual");
       }
     }).catch(() => {
-      if (!cancelled) setTokenNotice("未能读取当前租户 Key，可填写原 Key。");
+      if (!cancelled) setTenantKeyStatus("manual");
     });
     return () => { cancelled = true; };
   }, [tenantId, connection]);
@@ -58,11 +57,13 @@ export default function ConnectionForm({ connection, onClose, onSaved }: {
       if (!connection && (!draft.ma_api_key.trim() || !draft.tenant_token.trim())) {
         throw new Error("请填写 MA Key 和当前租户 Key");
       }
+      const { ma_base_url, replay_enabled, replay_environment_id, replay_vault_ids, ...settings } = draft;
       const result = await saveConnection({
-        ...draft, expected_revision: connection?.revision || 0,
+        ...settings, expected_revision: connection?.revision || 0,
         ...(!connection && { provider: `${platform}-managed-agents` }),
-        vault_ids: list(draft.vault_ids), replay_vault_ids: list(draft.replay_vault_ids),
-        runtime_binding: JSON.parse(draft.runtime_binding), replay_isolation: JSON.parse(draft.replay_isolation),
+        ...(ma_base_url.trim() && { ma_base_url: ma_base_url.trim() }),
+        vault_ids: list(draft.vault_ids),
+        ...(!replayInSettings && { replay_enabled, replay_environment_id, replay_vault_ids: list(replay_vault_ids) }),
       }, connection?.connection_id);
       setDraft(value => ({ ...value, ma_api_key: "", tenant_token: "" }));
       onSaved("job_id" in result ? result : undefined);
@@ -77,39 +78,41 @@ export default function ConnectionForm({ connection, onClose, onSaved }: {
         onChange={e => setDraft(v => ({ ...v, [key]: e.target.value }))} />
     </label>
   );
+  const tenantKeyField = () => field("tenant_token",
+    connection ? "租户 Key（留空保留）" : "当前租户 Key（tevt_）", "text", !connection && tenantKeyStatus === "manual");
   return <Dialog open onOpenChange={open => !open && onClose()}>
-    <DialogContent className="max-h-[90vh] overflow-auto sm:max-w-[760px]">
-      <DialogHeader><DialogTitle>{connection ? "编辑 MA 连接" : "接入 Managed Agent"}</DialogTitle></DialogHeader>
-      <form onSubmit={submit} className="space-y-5">
+    <DialogContent className="max-h-[90vh] overflow-auto sm:max-w-[640px]">
+      <DialogHeader>
+        <DialogTitle>{connection ? "编辑 MA 连接" : "接入 Managed Agent"}</DialogTitle>
+        <DialogDescription>{connection
+          ? "凭证留空会保留原值。"
+          : "选择平台并填写连接信息。保存后，TE 会自动发现成员和 Skill。"}</DialogDescription>
+      </DialogHeader>
+      <form onSubmit={submit} className="space-y-4">
         <div className="grid gap-3 sm:grid-cols-2">
           {!connection && <ArkPlatformSelect label="MA 平台" value={platform} onChange={p => {
             if (p !== "volcengine" && p !== "byteplus") return;
             setPlatform(p);
             setDraft(v => ({ ...v, ma_base_url: arkBaseUrls[p], ma_api_key: "" }));
           }} />}
-          {field("ma_base_url", "MA API 地址")}
-          {field("display_name", "连接名称")}{field("default_user_id", "默认归属用户 ID（可选）", "text", false)}
-          {field("entry_agent_id", "入口 Agent ID")}{field("environment_id", "业务 Environment ID", "text", false)}
+          {field("display_name", "连接名称")}
+          {field("entry_agent_id", "入口 Agent ID")}
           {field("ma_api_key", connection ? "MA Key（留空保留）" : "MA Key", "password", !connection)}
-          {field("tenant_token", connection ? "租户 Key（留空保留）" : "当前租户 Key（tevt_）", "text", !connection)}
         </div>
-        {tokenNotice && <p className="text-xs text-muted-foreground">{tokenNotice}</p>}
-        <p className="text-xs text-muted-foreground">业务环境自动从该 Agent 的最新业务会话识别并更新。Environment ID 可留空；尚无会话时可填写初始环境。</p>
-        <p className="text-xs text-muted-foreground">原会话缺少提交人信息时，默认归属留空会显示“未知提交人”。仅在确认归属时填写。</p>
-        <p className="text-xs text-muted-foreground">租户 Key 可在“成员与接入”查看、复制。已有会话保持其固定版本，新会话使用完整应用的发布版本。</p>
-        <label className="flex items-center gap-2 text-sm">
-          <input type="checkbox" checked={draft.replay_enabled}
-            onChange={e => setDraft(v => ({ ...v, replay_enabled: e.target.checked }))} />启用隔离 MA True Replay
-        </label>
-        {draft.replay_enabled && <ReplayResources connection={connection} />}
-        <label className="flex items-center gap-2 text-sm">
-          <input type="checkbox" checked={draft.prompt_evolution_enabled}
-            onChange={e => setDraft(v => ({ ...v, prompt_evolution_enabled: e.target.checked }))} />
-          为此连接启用 Prompt 进化和 Skill 的 Prompt 上下文
-        </label>
+        {!connection && (tenantKeyStatus === "manual" ? <div className="space-y-1">
+          {tenantKeyField()}
+          <p className="text-xs text-muted-foreground">未能自动读取租户 Key，可在「会话接入 → Runtime 主动上报」查看；也可粘贴原 Key。</p>
+        </div> : <p role="status" className="text-xs text-muted-foreground">
+          {tenantKeyStatus === "saved" ? "已读取当前租户 Key，保存时自动复用。" : "正在读取当前租户 Key…"}
+        </p>)}
         <details className="rounded-lg border p-3">
-          <summary className="cursor-pointer text-sm font-semibold">连接、归属与运行时配置</summary>
+          <summary className="cursor-pointer text-sm font-semibold">高级设置</summary>
+          <p className="mt-2 text-xs text-muted-foreground">通常可保持默认。API 地址随平台填入，业务环境会从近期会话识别。</p>
           <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            {field("ma_base_url", "MA API 地址", "text", false)}
+            {field("environment_id", "业务 Environment ID", "text", false)}
+            {field("default_user_id", "默认归属用户 ID（可选）", "text", false)}
+            {connection && tenantKeyField()}
             {field("team_evolver_url", "本系统 pull 地址")}
             {field("vault_ids", "业务 Vault ID（逗号分隔）", "text", false)}
             {field("user_tag_prefix", "用户标签前缀")}
@@ -118,14 +121,19 @@ export default function ConnectionForm({ connection, onClose, onSaved }: {
                 <Input type="number" min={15} max={86400} value={draft[key]} className="mt-1"
                   onChange={e => setDraft(v => ({ ...v, [key]: Number(e.target.value) }))} /></label>)}
           </div>
-          {(["runtime_binding", "replay_isolation"] as const).map(key =>
-            <label key={key} className="mt-3 block text-xs">{key === "runtime_binding" ? "运行时绑定 JSON" : "回放隔离能力 JSON"}
-              <Textarea className="mt-1 font-mono text-xs" rows={4} value={draft[key]}
-                onChange={e => setDraft(v => ({ ...v, [key]: e.target.value }))} /></label>)}
+          <p className="mt-2 text-xs text-muted-foreground">默认归属仅在确认提交人时填写；无法识别时，留空会显示「未知提交人」。</p>
+          {!replayInSettings && <div className="mt-3 space-y-2 border-t pt-3">
+            <label className="flex items-center gap-2 text-sm">
+              <input type="checkbox" checked={draft.replay_enabled}
+                onChange={e => setDraft(v => ({ ...v, replay_enabled: e.target.checked }))} />启用隔离 MA True Replay
+            </label>
+            {draft.replay_enabled && <ReplayResources connection={connection} />}
+          </div>}
         </details>
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
         <div className="flex justify-end gap-2"><Button type="button" variant="outline" onClick={onClose}>取消</Button>
-          <Button disabled={busy} type="submit">{busy ? "保存中…" : connection ? "保存配置" : "保存并发现资源"}</Button></div>
+          <Button disabled={busy || tenantKeyStatus === "loading"} type="submit">
+            {busy ? "保存中…" : connection ? "保存配置" : "保存并发现资源"}</Button></div>
       </form>
     </DialogContent>
   </Dialog>;

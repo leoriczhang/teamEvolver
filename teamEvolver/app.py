@@ -70,7 +70,12 @@ def create_app(
     seen: dict[tuple[str, str], str] = {}
     for module_path in _PLATFORM_API_MODULES:
         module = importlib.import_module(module_path)
-        router = module.create_router(services, lifecycle=lifecycle)
+        options = {}
+        if module_path == "teamEvolver.operations.api" and services is not None:
+            from .operations.task_process import TaskProcess
+
+            options = {"describe_job": _job_activity(services), "task_process": TaskProcess(services.tx)}
+        router = module.create_router(services, lifecycle=lifecycle, **options)
         if module_path == "team_replay.api":
             from team_skills.api.store_scope import install
             install(router, services)
@@ -83,6 +88,22 @@ def create_app(
     app.state.services = services
     app.state.lifecycle = lifecycle
     return app
+
+
+def _job_activity(services):
+    from team_replay.queries import replay_activity
+    from team_skills.evolution.repository import EvolutionRepository
+
+    async def describe(conn, job):
+        if job["kind"] in {"replay.run", "dataset.run", "skill.validate"}:
+            replay = await replay_activity(conn, services, job)
+            if replay or job["kind"] != "skill.validate":
+                return replay
+        if job["kind"] in {"skill.evolve", "skill.experience", "skill.validate"}:
+            return await EvolutionRepository(services.tx).activity(conn, job["task_id"])
+        return {}
+
+    return describe
 
 
 def _wire_domain_contracts(services):
@@ -257,8 +278,10 @@ def build_role_services(*, role, tx, config, handlers=None):
     from session_ingestion.payloads import SessionPayloads
 
     from .config_runtime import ConfigRepository
+    from .observability.task_logs import TaskLogRepository
     from .runtime.services import build_services
     extras = {"config": config, "config_repo": ConfigRepository(tx), "session_payloads": SessionPayloads(tx)}
+    extras["task_logs"] = TaskLogRepository(tx)
     if role in ("api", "all"):
         from .admin.console_session import ConsoleSessionManager
         extras["console_sessions"] = ConsoleSessionManager(config)
@@ -398,6 +421,8 @@ def _scheduled_tasks(services):
     from team_skills.evolution.schedule import evolution_tick, experience_tick
     from team_skills.evolution.source_datasets import candidate_source_tick
 
+    from .operations.workbench_usage import index_archives
+
     logger = logging.getLogger(__name__)
     passes = (
         ("datasource_schedule", lambda tenant: enqueue_due(services, tenant)),
@@ -407,6 +432,8 @@ def _scheduled_tasks(services):
         ("candidate_source_synthesis", lambda tenant: candidate_source_tick(services, tenant_id=tenant)),
         ("memory_maintenance", lambda tenant: memory_tick(services, tenant_id=tenant)),
         ("managed_agents", lambda tenant: ma_tick(services, tenant_id=tenant)),
+        ("workbench_usage", lambda tenant: index_archives(services, tenant_id=tenant)),
+        ("task_log_retention", services.extras["task_logs"].prune),
     )
     tracing = _tracing_refresh(services)
 

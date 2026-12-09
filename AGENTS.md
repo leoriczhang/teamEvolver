@@ -4,7 +4,7 @@
 
 ## 项目速览
 
-MA 操作指引按实际读者分开成文。客户操作、流程理解和示例对话使用文件名 `for-humans-…`（双语入门页保留数字前缀）；部署步骤、API 参数和验收命令放在 `docs/agents/ma/for-agents-…`。更新指引时同步维护[文档索引](./docs/README.md)中的两组入口。
+用户使用、部署和对外接入说明放在 [docs/](./docs/README.md)。负责落地 MA 接入或通过 API 驱动进化时，查 [工程操作手册](./engineering/ma/for-agents-ma-local-setup.md) 和 [API 操作清单](./engineering/ma/for-agents-ma-evolution-api.md)。处理 GitHub 工单时查 [工单与分诊规则](./engineering/issue-tracker.md)；做领域建模时查 [术语和 ADR 约定](./engineering/domain.md)。
 
 首次引导 MA 用户时，主动说明进化证据建议取同一 Skill 最近 5 个实际版本（含最新版），且 Session 业务时间从七天前零点起（说明时区）。请用户确认这两个条件是否合适，允许调整；不把默认建议视为执行授权。已接入且已有归档时，按 MA 部署手册先预览实际版本、明确起点及匹配数量。确认的是证据范围，不代表授权重跑进化或发布。
 
@@ -14,7 +14,7 @@ teamEvolver 是 Agent 团队能力进化控制面：一个模块化单体，同�
 
 首次配置时分别问用户「分析模型用火山方舟还是 BytePlus？」「MA 用火山方舟还是 BytePlus？」。不要从一项推断另一项，也不要从 Key 猜平台。按各自回答填写模型 `base_url` 与连接 `ma_base_url`：火山北京 `https://ark.cn-beijing.volces.com/api/v3`；BytePlus 新加坡 `https://ark.ap-southeast.bytepluses.com/api/v3`。用户指定其他区域地址时以确认值为准。已有配置先展示已保存地址，不自动改写。
 
-用户要求「本地部署并启动 UI，只用 MA，先不管 OV」时，执行 [MA 本地部署手册](./docs/agents/ma/for-agents-ma-local-setup.md)。只启动 UI 不需要模型 Key。用户要求接入 MA 时，先创建或选择目标租户，配置该租户的分析模型并等实际调用测试成功，再创建 MA 连接。测试未通过或仍在排队时，停在模型配置步骤；否则自动采集可能让历史 Session 在模型可用前就开始分析。
+用户要求「本地部署并启动 UI，只用 MA，先不管 OV」时，执行上述 MA 工程操作手册。只启动 UI 不需要模型 Key。用户要求接入 MA 时，先创建或选择目标租户，配置该租户的分析模型并等实际调用测试成功，再创建 MA 连接。测试未通过或仍在排队时，停在模型配置步骤；否则自动采集可能让历史 Session 在模型可用前就开始分析。
 
 ```bash
 # 环境（按 requirements.lock 带 hash 安装，再 --no-deps -e .）
@@ -48,7 +48,7 @@ teamEvolver stop
 npm --prefix web-ui run build
 
 # 文档检查（改动 docs/ 或路由、CLI、环境变量后）
-node docs/scripts/check-docs-refs.mjs --strict
+node scripts/check-docs-refs.mjs --strict
 python -m pytest tests/contracts/test_docs.py
 ```
 
@@ -76,7 +76,8 @@ team_miner/             挖掘模块组合入口
 └── skill_miner/        Skill 挖掘，资料 → Skill 包
 web-ui/                 React + TypeScript 控制台，构建到 teamEvolver/web/dist/
 tests/                  按领域组织的单元、集成、架构契约和验收测试
-docs/                   中英双语文档
+docs/                   中英双语产品文档和公开接入协议
+engineering/            仓库协作与内部操作手册
 ```
 
 业务模块提供 `api/`（`create_router(services, **kwargs)`）、Handler、配置和 Repository，由 `teamEvolver/app.py` 装配。Schema 随实际领域契约组织，不创建空文件占位。
@@ -102,14 +103,14 @@ Python 测试只从 `tests/` 收集，按领域归档，命名使用职责而非
 
 并发：
 
-- 模型调用经 `teamEvolver/llm.py` 的租户专用线程池与有界队列；Worker 使用租户独立容量及跨副本所有权租约。容量变更和排空规则见 [架构总览](./docs/zh/concepts/01-architecture.md)，验证一个租户满载时其他租户与入库阶段仍能推进。
+- 模型调用经 `teamEvolver/llm.py` 的租户专用线程池与队列；Worker 使用租户独立容量及跨副本所有权租约。修改容量或排空逻辑时，验证一个租户满载后其他租户与入库阶段仍能推进。
 - 路由中的同步 I/O 用 `asyncio.to_thread`，不阻塞事件循环。
 - 跨副本互斥用 `resource_leases` 或数据库行锁，不依赖进程内锁。
 
 Skill 与 Replay：
 
 - Skill 变更统一经 `team_skills/library/repository.py:SkillLibraryRepository`。MA 连接先在 `skill_scope` 中读取云端原生版本与不可变包，再进入短事务；写入受理为 `ma.skill`，Worker 上传、更新成员引用并回读成功后才标记 published。MA 包缓存不写团队库版本链；非 MA Skill 仍在 PG 事务内发布并通过 `GET /sync/skills` 分发。
-- 修改 MA 发现、采集、回放或版本管理时先读 [MA 接入](./docs/zh/agent-integrations/07-managed-agents.md)。discover/reconcile 观察云端最新版本，不上传旧团队库内容。候选固定云端资源身份及基线字节，版本变化使旧候选退出自动流程。原生上传无 CAS，竞争结果保留历史并暂停发布；未知外部结果先按效果账本对账。历史 Session 使用实际快照，回放资源按账本精确清理。
+- 修改 MA 发现、采集、回放或版本管理时先读 [MA 接入](./docs/zh/agent-integrations/02-managed-agents.md)。discover/reconcile 观察云端最新版本，不上传旧团队库内容。候选固定云端资源身份及基线字节，版本变化使旧候选退出自动流程。原生上传无 CAS，竞争结果保留历史并暂停发布；未知外部结果先按效果账本对账。历史 Session 使用实际快照，回放资源按账本精确清理。
 - `team_replay/` 不导入 `team_memory` 或其他模块的 Handler，只使用平台层与其他模块的公开 Query（如 `session_ingestion/queries.py`、`team_skills/library/queries.py`）；纯执行引擎通过 `ReplayHost` 获取宿主能力。
 
 进程：
@@ -122,4 +123,4 @@ Skill 与 Replay：
 1. 上面的 `ruff check` 无错误。
 2. `python -m pytest` 通过。
 3. 改动了 `web-ui/`：`npm --prefix web-ui test` 与 `npm --prefix web-ui run build` 通过。
-4. 改动了 `docs/`、路由、CLI 或环境变量：`node docs/scripts/check-docs-refs.mjs --strict` 与 `python -m pytest tests/contracts/test_docs.py` 通过，并遵循 [文档维护指南](./docs/zh/api/99-docs-maintenance.md)。
+4. 改动了产品文档、对外路由、CLI 或环境变量：按实际接口和控制台核对两种语言的受影响页面；新增或移除页面时更新 [文档索引](./docs/README.md)。改接入协议时同步维护 `docs/schemas/`。运行 `node scripts/check-docs-refs.mjs --strict` 和 `python -m pytest tests/contracts/test_docs.py`。

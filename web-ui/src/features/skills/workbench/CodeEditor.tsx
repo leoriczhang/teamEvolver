@@ -19,9 +19,10 @@ const theme = EditorView.theme({
   ".cm-panels": { backgroundColor: "var(--wb-sidebar)", color: "var(--foreground)" },
 });
 
-export default function CodeEditor({ path, value, onChange, onCursor }: {
+export default function CodeEditor({ path, value, onChange, onCursor, readOnly = false }: {
   path: string; value: string; onChange: (value: string) => void;
   onCursor: (position: { line: number; column: number }) => void;
+  readOnly?: boolean;
 }) {
   const extensions = useMemo(() => {
     const name = languageName(path);
@@ -32,6 +33,7 @@ export default function CodeEditor({ path, value, onChange, onCursor }: {
   }, [path]);
   return <CodeMirror
     className="wb-code-editor"
+    readOnly={readOnly}
     value={value}
     height="100%"
     extensions={extensions}

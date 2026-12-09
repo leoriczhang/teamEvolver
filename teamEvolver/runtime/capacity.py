@@ -39,7 +39,8 @@ class TenantCapacity:
     def lanes(self, kinds) -> dict[str, tuple[tuple[str, ...], int | None]]:
         """Each ingestion stage reserves its own capacity."""
         groups = {
-            "collection": {"session.pull", "ma.discover", "ma.collect", "ma.reconcile", "ma.skill"},
+            "collection": {"session.pull", "ma.discover", "ma.collect", "ma.reconcile", "ma.skill",
+                           "ma.prompt_publish"},
             "normalize": {"session.normalize"},
             "split": {"session.split"},
             "archive": {"session.archive"},

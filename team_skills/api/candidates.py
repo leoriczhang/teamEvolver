@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import uuid
+from datetime import datetime
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
@@ -83,6 +84,14 @@ def _materialized_experience(items, item, files, path):
             known.add(pair)
             row["sources"].append(ref)
     row["source_groups"] = sorted(set(row["source_groups"]) | set(item["source_groups"]))
+
+
+def _superseded_experience_draft(draft, batch, archived_cutoff):
+    """Keep past draft history separate after an operator replaces a Candidate's experience."""
+    cutoff = batch.get("candidate_draft_cutoff")
+    cutoff = datetime.fromisoformat(cutoff) if cutoff else archived_cutoff
+    accepted = draft.get("accepted_at")
+    return bool(cutoff and accepted and accepted <= cutoff)
 
 
 def _review_note(draft, occupied):
@@ -373,6 +382,7 @@ def create_router(services, **kwargs):
             )
             valid = [draft for draft in drafts if _review_note(draft, ())]
             topic_candidates = await candidates.live_experience_topics(conn, limit=max(1, min(1000, limit)))
+            cleanup_cutoffs = await candidates.experience_cleanup_cutoffs(conn)
             entries = [entry for item in topic_candidates for entry in item["detail"]["experience_batch"].get(
                 "sources", [],
             )]
@@ -421,7 +431,8 @@ def create_router(services, **kwargs):
                             live[scope] = await candidates.read_bundle(conn, item["candidate_id"])
                 key = digest(markdown)
                 candidate_detail = (targets.get(scope) or {}).get("detail", {})
-                candidate_index = (candidate_detail.get("experience_batch") or {}).get("incorporated", {})
+                batch = candidate_detail.get("experience_batch") or {}
+                candidate_index = batch.get("incorporated", {})
                 covered_ref = draft.get("covered")
                 covered_path, covered_digest = (
                     covered_ref if isinstance(covered_ref, (list, tuple)) and len(covered_ref) == 2 else ("", "")
@@ -439,6 +450,8 @@ def create_router(services, **kwargs):
 
                 published_path = locate(published[scope], published_index[scope])
                 candidate_path = locate(live[scope], candidate_index)
+                if not published_path and _superseded_experience_draft(draft, batch, cleanup_cutoffs.get(scope)):
+                    continue
                 if published_path:
                     state = "published"
                 elif not published[scope]:

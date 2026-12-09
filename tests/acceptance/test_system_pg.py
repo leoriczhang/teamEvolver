@@ -136,6 +136,12 @@ def test_model_secret_is_encrypted_and_prompt_configuration_is_tenant_scoped(pg_
             ]
             != "Alpha custom instruction"
         )
+        stage = "/api/skill-evolution/prompts/analyze_session"
+        assert c.put(stage, headers=ROOT, json={"model": "stage-specific-model"}).status_code == 200
+        reset = c.post(f"{stage}/reset", headers=ROOT, json={"prompt_only": True})
+        assert reset.status_code == 200, reset.text
+        assert reset.json()["overridden"] is False
+        assert reset.json()["model"] == "stage-specific-model"
 
 
 @pytest.mark.postgres
@@ -186,6 +192,16 @@ def test_session_payloads_survive_restart_and_all_stages_preserve_analysis(pg_en
             },
         )
         assert accepted.status_code == 202, accepted.text
+        lookup = "/api/session-intake/push-status"
+        params = {"external_id": "external", "user_id": "alice"}
+        receipt = c.get(lookup, headers=ROOT, params=params)
+        assert receipt.status_code == 200, receipt.text
+        assert receipt.json()["items"] == [{
+            "ingestion_id": accepted.json()["ingestion_id"], "external_id": "external", "status": "accepted",
+            "session_id": None, "original": True,
+        }]
+        assert c.get(lookup, headers=ROOT, params={**params, "user_id": "bob"}).status_code == 404
+        assert c.get(lookup, headers={**ROOT, "X-Tenant-Id": "beta"}, params=params).status_code == 404
     payloads = SessionPayloads(pg_env.tx)
 
     async def split(session):
@@ -220,6 +236,9 @@ def test_session_payloads_survive_restart_and_all_stages_preserve_analysis(pg_en
         f"UPDATE {pg_env.schema}.sessions SET meta=meta-'title'",
     ))
     with client(pg_env, monkeypatch) as c:
+        receipt = c.get(lookup, headers=ROOT, params=params).json()["items"][0]
+        assert receipt["status"] == "archived"
+        assert receipt["session_id"] == rows[0]["session_id"]
         page = c.get("/api/sessions/page?limit=20&offset=0", headers=ROOT)
         assert page.status_code == 200, page.text
         row = page.json()["sessions"][0]

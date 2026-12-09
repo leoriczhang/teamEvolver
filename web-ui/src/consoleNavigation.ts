@@ -1,7 +1,7 @@
 import {
-  Activity, BookOpenText, Building2, CalendarDays, ClipboardCheck, Database, DownloadCloud,
-  FileDiff, Filter, FolderTree, HardDrive, History, LayoutDashboard, ListChecks, MessageSquare,
-  SlidersHorizontal, TerminalSquare, Users, type LucideIcon,
+  Activity, BookOpenText, CalendarDays, ClipboardCheck, Database, DownloadCloud,
+  FileDiff, FileText, Filter, FolderTree, HardDrive, History, LayoutDashboard, ListChecks, MessageSquare,
+  SlidersHorizontal, Users, type LucideIcon,
 } from "lucide-react";
 import { useEffect, useState } from "react";
 
@@ -23,6 +23,7 @@ export const NAV_SECTIONS = [
   { id: "evolution", label: "进化", items: [
     { key: "dashboard", label: "会话", icon: MessageSquare },
     { key: "candidates", label: "候选", icon: ClipboardCheck },
+    { key: "system-prompt-evolution", label: "System Prompt", icon: FileDiff, adminOnly: true },
     { key: "publications", label: "发布历史", icon: History },
     { key: "replay-history", label: "候选回放记录", icon: History, shortcut: true },
   ] },
@@ -36,47 +37,67 @@ export const NAV_SECTIONS = [
     { key: "workspace", label: "实验工作台", icon: FolderTree },
     { key: "datasets", label: "数据集", icon: Database },
   ] },
-  { id: "connection", label: "租户接入与配置", settings: true, items: [
-    { key: "members", label: "成员与接入", icon: Users, adminOnly: true },
-    { key: "managed-agents", label: "MA 接入", icon: DownloadCloud, adminOnly: true },
-    { key: "datasource", label: "数据源接入", icon: DownloadCloud, adminOnly: true },
-    { key: "model", label: "模型配置", icon: SlidersHorizontal, adminOnly: true },
-    { key: "prompt-studio", label: "进化规则", icon: TerminalSquare, adminOnly: true },
+  { id: "settings", label: "设置", settings: true, items: [
+    { key: "session-settings", label: "会话接入", icon: DownloadCloud, adminOnly: true },
+    { key: "evolution-settings", label: "进化设置", icon: SlidersHorizontal, adminOnly: true },
+    { key: "tenant-settings", label: "租户与用户", icon: Users, adminOnly: true },
   ] },
-  { id: "operations", label: "运行与审计", settings: true, items: [
+  { id: "operations", label: "运行与审计", collapsible: true, items: [
     { key: "health", label: "运行状态", icon: Activity, adminOnly: true },
+    { key: "task-logs", label: "日志查询", icon: FileText, adminOnly: true },
     { key: "evolution-audit", label: "进化审计", icon: History },
     { key: "filter-audit", label: "过滤审计", icon: Filter },
     { key: "platform", label: "平台资产", icon: HardDrive, adminOnly: true },
     { key: "identity-audit", label: "权限审计", icon: History, platformOnly: true },
     { key: "observability", label: "链路观测", icon: Activity, platformOnly: true },
   ] },
-  { id: "mining", label: "技能挖掘", settings: true, items: [
+  { id: "mining", label: "技能挖掘", collapsible: true, items: [
     { key: "mine-overview", label: "挖掘总览", icon: LayoutDashboard, requiresOpenViking: true },
     { key: "mine-sources", label: "知识源", icon: Database, requiresOpenViking: true },
     { key: "mine-jobs", label: "Skill 挖掘", icon: ListChecks, requiresOpenViking: true },
     { key: "mine-knowledge-base", label: "知识库挖掘", icon: BookOpenText, requiresOpenViking: true },
   ] },
-  { id: "platform", label: "平台管理", settings: true, items: [
-    { key: "users", label: "平台用户", icon: Users, platformOnly: true },
-    { key: "tenants", label: "租户管理", icon: Building2, platformOnly: true },
-  ] },
-] as const satisfies readonly { id: string; label: string; settings?: boolean; items: readonly (NavItem & { shortcut?: boolean })[] }[];
+] as const satisfies readonly { id: string; label: string; settings?: boolean; collapsible?: boolean; items: readonly (NavItem & { shortcut?: boolean })[] }[];
 
 export type ViewKey = (typeof NAV_SECTIONS)[number]["items"][number]["key"];
 export const navSections: readonly {
-  id: string; label: string; settings?: boolean; items: readonly (NavItem & { key: ViewKey; shortcut?: boolean })[];
+  id: string; label: string; settings?: boolean; collapsible?: boolean; items: readonly (NavItem & { key: ViewKey; shortcut?: boolean })[];
 }[] = NAV_SECTIONS;
 const keys = new Set(navSections.flatMap(section => section.items.map(item => item.key)));
 
-type Focus = { candidate?: string; replayRun?: string; candidateScope?: "processed" };
+export const settingsTabs = {
+  "session-settings": ["ma", "sources", "runtime"],
+  "evolution-settings": ["policy", "pipeline", "models", "replay"],
+  "tenant-settings": ["current", "tenants", "users"],
+} as const;
+export type SettingsView = keyof typeof settingsTabs;
+export type SettingsTab = (typeof settingsTabs)[SettingsView][number];
+const legacySettings: Record<string, { view: SettingsView; settingsTab: SettingsTab }> = {
+  "managed-agents": { view: "session-settings", settingsTab: "ma" },
+  datasource: { view: "session-settings", settingsTab: "sources" },
+  "prompt-studio": { view: "evolution-settings", settingsTab: "pipeline" },
+  model: { view: "evolution-settings", settingsTab: "models" },
+  members: { view: "tenant-settings", settingsTab: "current" },
+  tenants: { view: "tenant-settings", settingsTab: "tenants" },
+  users: { view: "tenant-settings", settingsTab: "users" },
+};
+function validSettingsTab(view: ViewKey, value: string | null | undefined) {
+  const tabs = Object.prototype.hasOwnProperty.call(settingsTabs, view)
+    ? settingsTabs[view as SettingsView] as readonly SettingsTab[] : [];
+  return tabs.find(tab => tab === value);
+}
+
+type Focus = {
+  candidate?: string; replayRun?: string; candidateScope?: "processed"; settingsTab?: SettingsTab; taskLogId?: string;
+};
 export type Navigate = (view: ViewKey, focus?: Focus) => void;
 type Location = { view: ViewKey } & Focus;
 
 function readLocation(url: URL): Location {
   const params = url.searchParams;
   const raw = params.get("view");
-  let view: ViewKey = keys.has(raw as ViewKey) ? raw as ViewKey : "home";
+  const legacy = raw && Object.prototype.hasOwnProperty.call(legacySettings, raw) ? legacySettings[raw] : undefined;
+  let view: ViewKey = legacy?.view ?? (keys.has(raw as ViewKey) ? raw as ViewKey : "home");
   if (raw === "review-center") view = "candidates";
   if (raw === "agent-assets") view = "memory-library";
   if (raw === "dashboard") {
@@ -86,17 +107,20 @@ function readLocation(url: URL): Location {
   }
   return {
     view,
+    settingsTab: legacy?.settingsTab ?? validSettingsTab(view, params.get("settings_tab")),
     candidate: ["candidates", "publications"].includes(view) ? params.get("candidate") || undefined : undefined,
     replayRun: view === "replay-history" ? params.get("replay_run") || undefined : undefined,
+    taskLogId: view === "task-logs" ? params.get("task_log_id") || undefined : undefined,
     candidateScope: view === "candidates" && params.get("candidate_scope") === "processed" ? "processed" : undefined,
   };
 }
 
-function writeLocation(url: URL, { view, candidate, replayRun, candidateScope }: Location) {
+function writeLocation(url: URL, { view, candidate, replayRun, candidateScope, settingsTab, taskLogId }: Location) {
   const params = url.searchParams;
   params.set("view", view);
   params.delete("tab");
-  Object.entries({ candidate, replay_run: replayRun, candidate_scope: candidateScope }).forEach(([key, value]) => {
+  Object.entries({ candidate, replay_run: replayRun, candidate_scope: candidateScope,
+    settings_tab: validSettingsTab(view, settingsTab), task_log_id: view === "task-logs" ? taskLogId : undefined }).forEach(([key, value]) => {
     if (value) params.set(key, value);
     else params.delete(key);
   });

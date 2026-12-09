@@ -1,6 +1,6 @@
 # Team Replay
 
-`team_replay` 是 True Replay 与 Test Dataset 模块。它对每个 Replay Case 打开隔离的 Baseline 与 Candidate 会话，通过租户绑定的 Replay Adapter 驱动客户真实 Agent，用 Checklist 判定完成门禁，再比较效率。概念见 [True Replay](../docs/zh/concepts/06-true-replay.md)，接口见 [Replay 与实验工作台 API](../docs/zh/api/05-replay-branch.md)。
+`team_replay` 是 True Replay 与 Test Dataset 模块。它通过 Replay Adapter 驱动真实 Agent，用 Checklist 判定任务完成情况；完整 A/B 在隔离会话中分别执行基线与候选。使用说明见 [回放与数据集](../docs/zh/concepts/04-true-replay.md)，接入契约见 [Replay Adapter](../docs/zh/api/03-replay-branch.md)。
 
 ## 文件
 

@@ -155,6 +155,10 @@ async def test_large_index_matches_distant_notes_and_revises_using_full_evidence
     class Model:
         async def chat(self, messages, **kwargs):
             payload = json.loads(messages[1]["content"])
+            if "rejected_groups" in payload:
+                assert len(payload["notes"]) == 63
+                assert not {"n1", "n65"} & payload["notes"].keys()
+                return json.dumps({"topics": []})
             if "notes" in payload:
                 assert len(payload["notes"]) == 65
                 assert payload["incoming_ids"] == ["n65"]
@@ -176,6 +180,53 @@ async def test_large_index_matches_distant_notes_and_revises_using_full_evidence
     [group] = await merge_experience_topics(Model(), name="production", bundle=bundle, required_paths={new})
     assert group["paths"] == [old, new]
     assert feedback in group["markdown"] and len(reviewed) == 2
+
+
+@pytest.mark.asyncio
+async def test_topic_rescan_recovers_missed_timeline_and_keeps_independent_check():
+    names = ("a-voice-windows", "b-event-anchors", "c-encoded-bytes", "d-scene", "e-labels")
+    paths = [f"references/experience/{name}.md" for name in names]
+    bundle = {"SKILL.md": b"# Composition",
+              **{p: f"# {name}\n\n## Use the evidence\n\nA separate original.".encode()
+                 for p, name in zip(paths, names, strict=True)}}
+    checked = []
+
+    class Model:
+        async def chat(self, messages, **kwargs):
+            payload = json.loads(messages[1]["content"])
+            if "rejected_groups" in payload:
+                assert set(payload["notes"]) == {"n1", "n2", "n3"}
+                assert payload["rejected_groups"] == [{
+                    "ids": ["n1", "n3"], "reason": "Time placement and encoded bytes are different checks.",
+                }]
+                return json.dumps({"topics": [{
+                    "ids": ["n1", "n2"], "title": "Align the composition timeline",
+                    "rename_reason": "The old title did not cover synchronized picture events.",
+                }]})
+            if "notes" in payload:
+                return json.dumps({"topics": [
+                    {"ids": ["n1", "n3"], "title": "Check media"},
+                    {"ids": ["n4", "n5"], "title": "Build scenes"},
+                ]})
+            ids = list(payload["inputs"])
+            if "draft" in payload:
+                checked.append(tuple(ids))
+                return json.dumps({"checks": [{
+                    "decision": "reject" if ids == ["n1", "n3"] else "accept",
+                    "reason": "Time placement and encoded bytes are different checks.",
+                }]})
+            body = (f"# {payload['topic']}\n\nApplicable scenarios: Composition.\n\n"
+                    "## Align the tracks\n\nVerify the frames.")
+            return json.dumps({"notes": [{
+                "markdown": body,
+                "coverage": [{"id": i, "section": "Align the tracks", "retained": "Separate branch"} for i in ids],
+            }]})
+
+    groups = await merge_experience_topics(Model(), name="video-compose", bundle=bundle, topic_paths={paths[0]})
+    assert sorted(checked) == [("n1", "n2"), ("n1", "n3"), ("n4", "n5")]
+    assert [(g["title"], g["paths"]) for g in groups] == [
+        ("Build scenes", paths[3:]), ("Align the composition timeline", paths[:2]),
+    ]
 
 
 def test_candidate_topic_displays_merged_body_once_with_all_source_turns():

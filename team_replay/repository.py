@@ -156,6 +156,34 @@ class ReplayRepository:
         return {"completed": completed, "succeeded": succeeded, "failed": completed - succeeded,
                 "candidate_completed": int(row["candidate_completed"])}
 
+    async def activity(self, conn, domain, run_id):
+        """Poll counts and names without hydrating inputs, assets or trajectories."""
+        row = await conn.fetchrow(
+            "SELECT COALESCE(NULLIF(input #>> '{dataset,document,name}',''), NULLIF(subject_id,'')) AS subject,"
+            " result->>'status' AS outcome,"
+            " jsonb_array_length(COALESCE(NULLIF(input #> '{job,replay_cases}','null'::jsonb),"
+            " NULLIF(input #> '{spec,dataset,cases}','null'::jsonb), input #> '{dataset,document,cases}')) AS total"
+            f" FROM {self.table(domain)} WHERE run_id=$1",
+            run_id,
+        )
+        if row is None:
+            return {}
+        counts = await self.progress(conn, domain, run_id) if row["total"] else {}
+        return {"subject": row["subject"], "outcome": row["outcome"], "total": row["total"],
+                "completed": counts.get("completed")}
+
+    async def activity_events(self, conn, domain, run_id, limit, before_at=None, before_id=""):
+        rows = await conn.fetch(
+            "SELECT case_id AS id, created_at AS at,"
+            " COALESCE(result #>> '{cases,0,candidate,status}', result->>'status') AS outcome,"
+            " result->>'status' AS stage, result->>'verdict' AS verdict"
+            f" FROM {self.table(domain, 'cases')} WHERE run_id=$1"
+            " AND ($3::timestamptz IS NULL OR (created_at,'case:' || case_id) < ($3,$4::text))"
+            " ORDER BY created_at DESC, case_id DESC LIMIT $2",
+            safe_id(run_id), limit, before_at, before_id,
+        )
+        return [dict(row) for row in rows]
+
     async def save_case(self, conn, *, tenant_id, domain, run_id, case, result):
         result = await ArtifactStore(self.tx, tenant_id).pack_result(conn, result)
         await conn.execute(
