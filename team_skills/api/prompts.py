@@ -175,8 +175,8 @@ def create_router(services):
                 raise HTTPException(400, "auto_evaluate must be boolean")
             if "assessment_timeout_seconds" in validation:
                 timeout = validation["assessment_timeout_seconds"]
-                if type(timeout) is not int or not 30 <= timeout <= 1800:
-                    raise HTTPException(400, "assessment_timeout_seconds must be 30..1800")
+                if timeout is not None and (type(timeout) is not int or not 1 <= timeout <= 2**53 - 1):
+                    raise HTTPException(400, "assessment_timeout_seconds must be null or a positive safe integer")
             extensions = evolve.get("bundle_text_extensions")
             if extensions is not None and (
                 not isinstance(extensions, list) or not extensions or len(extensions) > 20

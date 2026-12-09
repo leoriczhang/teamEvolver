@@ -39,7 +39,7 @@ def test_content_displays_historical_versions_after_cloud_binding_replacement(pg
         await repo.accept(conn, tenant_id="alpha", ingestion_id="ingest-version", source="push")
         await repo.write_session(conn, tenant_id="alpha", session_id="session-version",
                                  ingestion_id="ingest-version", decision="valuable", user_id="tester",
-                                 content_ref=ref)
+                                 content_ref=ref, content_hash="historical-content")
         ma = MARepository(pg_env.tx)
         config = validate_config({
             "display_name": "Notes", "entry_agent_id": "root", "environment_id": "env",
@@ -86,6 +86,10 @@ def test_content_displays_historical_versions_after_cloud_binding_replacement(pg
         assert reads == [ref]
         second = client.get("/api/sessions/page", headers=headers).json()["sessions"][0]
         assert second == item and reads == [ref]
+        filtered = client.get("/api/sessions/page?connection_id=notes&readable_only=true", headers=headers)
+        assert filtered.status_code == 200, filtered.text
+        assert filtered.json()["sessions"] == [item]
+        assert not client.get("/api/sessions/page?connection_id=other", headers=headers).json()["sessions"]
         assert client.get("/api/sessions/page",
                           headers={**headers, "X-Tenant-Id": "beta"}).json()["sessions"] == []
 

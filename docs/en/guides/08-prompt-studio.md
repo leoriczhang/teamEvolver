@@ -61,6 +61,7 @@ The `evolve_skill` and `create_skill` templates contain shared-block placeholder
 | `__USER_OVERRIDE_RULE__` | Explicit user requests take precedence |
 | `__EVIDENCE_ROUTING_RULES__` | Evidence loading rules |
 | `__OUTPUT_LANGUAGE_RULE__` | Output language rule |
+| `__MIN_GROUP_SESSIONS__`, `__MIN_GROUP_USERS__` | Independent Session and distinct user thresholds for the Skill improve/create prompts |
 
 The editor shows the unexpanded template; saved overrides are expanded the same way at run time. Removing a placeholder removes the corresponding rules from that stage.
 
@@ -91,6 +92,8 @@ Process parameters are edited under "Process Parameters" on the same page:
 | `bundle_edit_max_bytes` | 262144 | Per-file edit limit |
 | `auto_evaluate` | false | Whether a new Candidate is submitted for validation automatically |
 | `publish_mode` | manual | Publish after accepted validation or wait for human review |
+
+Tenant admins can also edit both evidence thresholds in **Operations → Evolution Audit**. Each accepts an integer from 1 to 100. A newly accepted cycle uses those values for both the evidence check and the improve/create prompts. Audit records retain the counts and thresholds used at the time.
 
 ## Testing a Stage
 

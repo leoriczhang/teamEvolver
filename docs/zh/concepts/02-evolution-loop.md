@@ -65,7 +65,7 @@ Test Dataset 与 Skill 规划并行、独立生成。可供回放的 Candidate �
 | 接口 | mode | 结果 |
 | --- | --- | --- |
 | `POST /api/skill-candidates/{id}/evaluate` | `evaluate` | 只评估，不发布 |
-| `POST /api/skill-candidates/{id}/validate` `{"mode":"auto"}` | `auto` | 静态检查通过、运行时门禁通过且 verdict 为 accept 时发布；reject 时拒绝 |
+| `POST /api/skill-candidates/{id}/validate` `{"mode":"auto"}` | `auto` | 静态检查通过、运行时门禁通过且 verdict 为 accept 时发布；未通过则保留候选与评估结果，供人工复核 |
 
 `skill.validate` 固定 Candidate revision、Baseline 版本、当前 Evidence、`replay` 配置 revision
 和租户绑定的 Replay Adapter revision。Worker 根据改动影响选择一个相关 Candidate 场景回放

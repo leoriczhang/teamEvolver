@@ -1,6 +1,16 @@
 """Built-in prompt text and templates."""
 
 
+EVIDENCE_THRESHOLDS_HEADING = "## 本轮进化证据门槛"
+EVIDENCE_THRESHOLDS_TEMPLATE = """{heading}
+
+- **最少独立会话数：{sessions}**；**最少不同用户数：{users}**。以这两个本轮配置值为准；草稿或旧示例中的固定数量不适用。
+- `team_skill` 论断要有满足上述条件的证据，个人偏好不能当成团队 SOP。
+  同一真实会话的多轮或拆分片段只算一次，未知身份不算不同用户。
+- 结构化跨会话方法至少需要 {method_sessions} 个独立会话。身份未知的 MA 方法只可作待验证候选，不能声称跨用户。
+  稳定环境事实可由一次会话证实；依据该事实修改 Skill 仍需遵守本轮分组准入与发布规则。"""
+
+
 # 共用进化原则与证据边界
 SOP_EVOLUTION_FOCUS = """## 正式 Skill 规划：根据经验输入与会话证据判断 SOP 是否需要修改
 先看用户的目标、补充、纠正、明确验收和成功做法，再看故障记录。首轮用摘要和索引提出待核对的共性；
@@ -34,9 +44,9 @@ SOP_EVOLUTION_FOCUS = """## 正式 Skill 规划：根据经验输入与会话证
   若问题是触发条件让 Agent 在核查前自行跳过，先修成开工前可见的判断条件；
   核对正例是否触发、近邻反例是否不触发，并分别验证打开正文、采取动作和产物结果。
   同一任务的不同模型回放、重复试跑和拆分片段只用于验证强弱，不作为新的独立采用证据。
-- 对比不同用户、不同任务实例中语义相同的要求，检查反例和已有 SOP 的覆盖。用户措辞或交付物不同，
-  也可能指向同一个前置确认、执行顺序、分支或验收标准。单一用户的重复、同一会话的多轮或拆分片段
-  不算独立共证；个人偏好、本次任务取值和团队 SOP 分开路由。
+- 对比独立任务中语义相同的要求，按本轮配置核对会话和用户数，并检查反例和已有 SOP 的覆盖。
+  用户措辞或交付物不同，也可能指向同一个前置确认、执行顺序、分支或验收标准。
+  同一会话的多轮或拆分片段不能增加会话数；个人偏好、本次任务取值和团队 SOP 分开路由。
 - 一条会话给出详细做法、另一独立会话只明确要求或纠正了同一个质量结果，也应比较是否支持同一检查。
   两边可共证的检查可以提案；具体实施方式若仅有一处证据，保留为该情形下待验证的选项，不立为默认。
   例如游戏感漫游中的地图转向和走位同步，候选应写明何时需要、在哪阶段对齐、如何从转向前后核验；
@@ -65,7 +75,7 @@ ENTITY_REFERENCE_TEMPLATE = (
 )
 
 COHORT_GUIDANCE = (
-    """Rules independently repeated inside one listed cohort are the intended team method. Preserve those rules concretely in the candidate Skill; only per-user and per-task details should be generalized away.
+    """Rules independently repeated inside one listed cohort and meeting this cycle's evidence thresholds can support a team method. Preserve those rules concretely in the candidate Skill; only per-user and per-task details should be generalized away.
 
 """
 )
@@ -136,11 +146,11 @@ EVIDENCE_ROUTING_RULES = """## 强制要求：证据路由 —— 团队 Skill /
 
 只有 `team_skill` 证据才能修改共享 Skill。同一用户反复出现的偏好是更强的用户记忆证据，而不是团队 Skill 证据。用户的纠正并不自动意味着缺少一条 SOP：先判断它是一次性的任务要求、稳定的个人偏好，还是通用规程。
 
-具有相同非空 `evaluation_profile` 的会话构成一个受控评估群组（cohort），其目的是学习共享的团队方法。当群组中两个或更多独立用户收敛到同一条基于产出物的纠正或验收规则时，若该规则符合 Skill 的定位，应将其归为 `team_skill`。不要仅仅因为这些规则是用户在纠正某个具体交付物时提出的，就降级为 `task_requirement`。
+具有相同非空 `evaluation_profile` 的会话构成一个受控评估群组（cohort），其目的是学习共享的团队方法。当群组中对产出物的纠正或验收规则有达到本轮门槛的会话和用户证据，且规则符合 Skill 定位时，归为 `team_skill`。不要仅仅因为规则是在纠正某个具体交付物时提出的，就降级为 `task_requirement`。
 
 精细度不是天然的个人偏好。用户点名的动作连续性、路径与镜头一致、画面或字幕的可读性等，如果在同类任务可观察、可纠正，并有独立证据支持，就按制作或验收知识评估。区分用户明确要求、建议做法与已验证结果；媒体不可见时，不以交付记录证明视觉或听觉质量。
 
-团队证据的最低要求：每条 `team_skill` 论断必须得到至少两个不同用户（`user_alias` 不同）的会话支持。只有一个用户观察支撑的经验——无论它看起来多合理——都应归入 `user_memory` 或 `task_requirement`，而不是共享 Skill。例外：稳定的环境事实（端口、端点、schema 等）可以被单次会话确证，因为它们属于环境而非任何个人。带 `cross_session_identity_unknown` 标记的方法例外仅适用于待回放候选：可以为独立任务会话中重复出现的业务流程提案，不得声称跨用户，具体任务取值仍不能变成共享默认。
+团队证据的最低要求见「本轮进化证据门槛」。带 `cross_session_identity_unknown` 标记的方法例外仅适用于待回放候选：可以为独立任务会话中重复出现的业务流程提案，不得声称跨用户，具体任务取值仍不能变成共享默认。
 
 对群组公共规则要保留其操作层面的具体性。确切的叙事顺序、章节比例、元数据词汇表、design-token 约定、必需的说明/审计项、校验阈值等，只要在群组内被独立复现，就是可复用的 Skill 内容。不要把它们替换成"遵循要求的结构""检查相关 token"这类空洞建议——那会丢掉群组已经示范过的方法。主体、受众、文件名、单人视觉品味以及其他非复现细节保留在 `user_memory` 或 `task_requirement` 中。
 
@@ -151,7 +161,7 @@ EVIDENCE_ROUTING_RULES = """## 强制要求：证据路由 —— 团队 Skill /
 如果所有有用的观察都落在 `user_memory`、`task_requirement`、`agent_runtime` 或`insufficient_evidence` 中，选择 `skip`。不要把这些观察编码进共享 Skill。
 
 每份输出都必须包含 `evidence_classification`，其中的数组名为 `team_skill`、`user_memory`、`task_requirement`、`agent_runtime`、`insufficient_evidence`。每个 `team_skill` 条目必须写明可复用的论断、支持的会话 ID，以及与拟议修改之间的因果联系。
-当条目来自 corroborated_methodologies 时，额外填写该条目的 `methodology_id`，`supporting_session_ids` 只引用该方法的原话来源，至少引用两个不同实际会话。
+当条目来自 corroborated_methodologies 时，额外填写该条目的 `methodology_id`，`supporting_session_ids` 只引用该方法的原话来源，并达到该方法标明的独立会话和用户要求。
 每份候选最多实施两条有证据的方法，以便逐条分配可执行的回放用例。
 
 保持这份分类紧凑：`team_skill` 最多 8 条，其他每个桶最多 4 条。每条论断、因果联系或字符串条目不超过 240 字符。不要在输出中复述会话摘要。rationale 不超过 600 字符，Skill 正文不超过 8000 字符。"""

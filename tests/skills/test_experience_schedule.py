@@ -39,6 +39,7 @@ async def test_experience_schedule_has_its_own_trigger_and_accepts_one_archive(
     assert result["state"] == expected
     if expected == "enqueued":
         assert enqueue.await_args.kwargs["kind"] == "skill.experience"
+        assert enqueue.await_args.kwargs["payload"]["source_policy"] == schedule.CURRENT_SKILL_POLICY
         assert enqueue.await_args.kwargs["payload"]["sources"] == [first]
         assert enqueue.await_args.kwargs["payload"]["connection_id"] == "ma-one"
     else:
@@ -46,16 +47,17 @@ async def test_experience_schedule_has_its_own_trigger_and_accepts_one_archive(
 
 
 @pytest.mark.postgres
-def test_scheduler_backfills_only_missed_skill_branches(pg_env):
+def test_scheduler_prioritizes_business_time_and_retries_only_missed_skill(pg_env):
     repo = EvolutionRepository(pg_env.tx)
 
     async def verify(conn):
         await conn.execute(
-            "INSERT INTO sessions(tenant_id,session_id,decision,content_ref,content_hash,ingested_at) VALUES "
-            "('default','old','valuable','archive','v1','2026-01-01'),"
-            "('default','short','skipped','archive','v1','2026-02-01'),"
-            "('default','opaque-skip','skipped','archive','v1','2026-02-01'),"
-            "('default','unanalyzed','','archive','v1','2026-02-01')"
+            "INSERT INTO sessions(tenant_id,session_id,decision,content_ref,content_hash,business_time,ingested_at) "
+            "VALUES ('default','old','valuable','archive','v1','2026-01-01','2026-03-01'),"
+            "('default','short','skipped','archive','v1','2026-02-01','2026-02-01'),"
+            "('default','opaque-skip','skipped','archive','v1','2026-02-01','2026-02-01'),"
+            "('default','unanalyzed','','archive','v1','2026-02-01','2026-02-01'),"
+            "('default','unknown-time','valuable','archive','v1',NULL,'2026-03-01')"
         )
         await conn.execute(
             """UPDATE sessions SET judge='{"source":"llm"}',filter_audit='{"mode":"merged"}'
@@ -71,7 +73,7 @@ def test_scheduler_backfills_only_missed_skill_branches(pg_env):
         for key, status in [("video-studio", "no_eligible_sessions"), ("sound", "merged_into_candidate")]:
             await repo.save_branch(conn, tenant_id="default", command_id="old-command", key=key,
                                    session_ids=["old"], result={"experience": {"status": status}})
-        backfill, fresh = await repo.pending_experience_sessions(conn, limit=10)
+        fresh, backfill = await repo.pending_experience_sessions(conn, limit=10)
         assert backfill["session_id"] == "old"
         assert backfill["experience_retry_skills"] == ["video-studio"]
         assert backfill["previous_experience_command"] == "old-command"

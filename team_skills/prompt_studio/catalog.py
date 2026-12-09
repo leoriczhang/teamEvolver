@@ -9,6 +9,7 @@ from teamEvolver.prompts.replay import templates as replay
 from teamEvolver.prompts.sessions import analysis as session_analysis
 from teamEvolver.prompts.skills import evolution as skill_evolution
 
+from ..config import evidence_thresholds
 from .entity_references import entity_reference_addendum, with_entity_references
 
 # ------------------------------------------------------------------ #
@@ -291,12 +292,12 @@ def _default_prompt(stage_id: str) -> str:
 # ------------------------------------------------------------------ #
 def _load_overrides(config=None):
     from .context import settings
-    return dict((settings() or {}).get("prompt_overrides", {}))
+    return dict((config if config is not None else settings() or {}).get("prompt_overrides", {}))
 
 
 def _load_stage_settings(config=None):
     from .context import settings
-    return dict((settings() or {}).get("stage_settings", {}))
+    return dict((config if config is not None else settings() or {}).get("stage_settings", {}))
 
 
 def stage_call_options(stage_id: str, config: Any = None) -> dict[str, Any]:
@@ -336,14 +337,25 @@ def _raw_effective(stage_id: str, config: Any = None) -> tuple[str, bool]:
     return _default_prompt(stage_id), False
 
 
-def _expand_shared_blocks(stage_id: str, text: str) -> str:
+def _expand_shared_blocks(stage_id: str, text: str, config: Any = None) -> str:
     text = with_entity_references(stage_id, text)
     entry = _STAGE_CATALOG.get(stage_id) or {}
     if entry.get("injects_shared_blocks"):
         from team_skills.evolution.stages.execute import _inject_shared_blocks
 
         text = _inject_shared_blocks(text)
-    return with_sop_focus(stage_id, text)
+    text = with_sop_focus(stage_id, text)
+    if stage_id in {"evolve_skill", "create_skill"}:
+        from .context import settings
+
+        sessions, users = evidence_thresholds(config if config is not None else settings())
+        text = text.replace("__MIN_GROUP_SESSIONS__", str(sessions)).replace("__MIN_GROUP_USERS__", str(users))
+        # Applies even to custom prompts without shared-block placeholders.
+        text += "\n\n" + skill_evolution.EVIDENCE_THRESHOLDS_TEMPLATE.format(
+            heading=skill_evolution.EVIDENCE_THRESHOLDS_HEADING, sessions=sessions, users=users,
+            method_sessions=max(2, sessions),
+        )
+    return text
 
 
 def with_sop_focus(stage_id: str, text: str) -> str:
@@ -369,10 +381,10 @@ def effective_prompt(
     """
     overrides = _load_overrides(config)
     if stage_id in overrides and overrides[stage_id].strip():
-        return _expand_shared_blocks(stage_id, overrides[stage_id])
+        return _expand_shared_blocks(stage_id, overrides[stage_id], config)
     if fallback is not None:
-        return _expand_shared_blocks(stage_id, fallback)
-    return _expand_shared_blocks(stage_id, _default_prompt(stage_id))
+        return _expand_shared_blocks(stage_id, fallback, config)
+    return _expand_shared_blocks(stage_id, _default_prompt(stage_id), config)
 
 
 # ------------------------------------------------------------------ #
@@ -425,7 +437,7 @@ def get_prompt(stage_id: str, config: Any = None) -> dict[str, Any]:
         raise KeyError(f"unknown prompt stage: {stage_id}")
     default = _default_prompt(stage_id)
     raw, overridden = _raw_effective(stage_id, config)
-    expanded = _expand_shared_blocks(stage_id, raw)
+    expanded = _expand_shared_blocks(stage_id, raw, config)
     runtime = stage_call_options(stage_id, config)
     stage_settings = _load_stage_settings(config)
     payload: dict[str, Any] = {
@@ -443,7 +455,9 @@ def get_prompt(stage_id: str, config: Any = None) -> dict[str, Any]:
         "default_max_tokens": int(entry["max_tokens"]),
         "settings_overridden": stage_id in stage_settings,
         "injects_shared_blocks": entry["injects_shared_blocks"],
-        "variables": list(entry["variables"]),
+        "variables": [*entry["variables"], *(
+            ["__MIN_GROUP_SESSIONS__", "__MIN_GROUP_USERS__"] if stage_id in {"evolve_skill", "create_skill"} else []
+        )],
         "overridden": overridden,
         "default_prompt": default,
         "effective_prompt": raw,

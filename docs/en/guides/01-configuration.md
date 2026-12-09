@@ -40,8 +40,6 @@ teamEvolver config show
 | `TEAMEVOLVER_LLM_BASE_URL` | `llm_api_base` | OpenAI-compatible endpoint |
 | `TEAMEVOLVER_LLM_API_KEY` | `llm_api_key` | Model key |
 | `TEAMEVOLVER_LLM_MODEL` | `llm_model_id` | Model ID |
-| `TEAMEVOLVER_LLM_CONCURRENCY` | `llm_max_concurrency` | Per-process model concurrency, default 8 |
-| `TEAMEVOLVER_LLM_QUEUE_CAPACITY` | `llm_queue_capacity` | Model call queue limit, default 64 |
 | `TEAMEVOLVER_TENANT_TOKEN` | `tenant_machine_token` | Tenant Key of the `default` tenant; must start with `tevt_` |
 | `TEAMEVOLVER_SELF_REGISTRATION_ENABLED` | `self_registration_enabled` | Whether anonymous registration is allowed, default true |
 | `TEAMEVOLVER_API_HOST` / `TEAMEVOLVER_API_PORT` | `proxy_host` / `proxy_port` | API listen address, default `0.0.0.0:52010` |
@@ -108,7 +106,8 @@ Each tenant has 5 module rows in `tenant_configs`; default rows are written when
 | --- | --- | --- |
 | `session` | `datasource_schedule` and related | `PUT /api/datasource/schedule` |
 | `skills` | Bundle limits, evolution parameters, `model`, `prompt_overrides`, `stage_settings` | `/api/skill-evolution/settings`, `/api/skill-evolution/prompts/*`, `/api/model-settings` |
-| `replay` | `concurrency` (default 2), `timeout_seconds` (0, no total deadline), `max_interactions` (20) | `/api/replay/settings` |
+| `replay` | Case concurrency, branch deadline, and interaction cap; all default to 0 (unlimited) | `/api/replay/settings` |
+| `runtime` | Task and model concurrency, model queue and request deadline, evolution group concurrency and stage deadline; `null` means unlimited | `/api/tenants/{tenant_id}/runtime-config` |
 | `memory` | `aggregation` object | `POST /api/aggregation/settings` |
 | `miner` | Knowledge base mining roots and Skill | No dedicated endpoint |
 

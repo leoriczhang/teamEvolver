@@ -262,6 +262,7 @@ export interface WorkbenchChecklistReport {
   total?: number;
   satisfied_count?: number;
   unmet_count?: number;
+  unassessed_count?: number;
   rounds?: number;
   judge?: string;
   /** Present on aggregated (multi-case) reports: one entry per replay case. */
@@ -272,6 +273,7 @@ export interface WorkbenchChecklistReport {
     text?: string;
     kind?: "output" | "trajectory" | string;
     satisfied?: boolean;
+    status?: "passed" | "failed" | "unassessed";
     evidence?: string;
   }>;
 }

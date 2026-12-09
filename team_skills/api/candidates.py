@@ -38,7 +38,7 @@ from team_skills.library.publication_policy import (
     safe_experience_markdown,
 )
 from team_skills.library.repository import SkillLibraryError, SkillLibraryRepository, SkillNotFound
-from team_skills.library.store import snapshot
+from team_skills.library.store import evolution_skill_unmounted, skill_unmounted, snapshot
 from teamEvolver.admin.authorization import require_tenant_admin
 from teamEvolver.config_runtime import TenantConfigMissing
 from teamEvolver.tenants.registry import current_tenant_id
@@ -178,7 +178,7 @@ def create_router(services, **kwargs):
         except (ValueError, TypeError) as exc:
             raise HTTPException(400, str(exc)) from exc
 
-    async def submit(candidate_id, request, mode, revision=None, validation_method="auto"):
+    async def submit(candidate_id, request, mode, revision=None, validation_method="auto", confirmation_reason=""):
         reviewer = actor(request)
         try:
             async with tx.tenant_tx(current_tenant_id()) as conn:
@@ -187,6 +187,7 @@ def create_router(services, **kwargs):
                     conn, services, tenant_id=current_tenant_id(), candidate_id=candidate_id,
                     command_id=command_id(request, "validate"), config=config, actor=reviewer,
                     revision=revision, mode=mode, validation_method=validation_method,
+                    confirmation_reason=confirmation_reason,
                 )
             return accepted(command)
         except (SkillLibraryError, TenantConfigMissing) as exc:
@@ -204,11 +205,16 @@ def create_router(services, **kwargs):
     @router.post("/api/skill-candidates/{candidate_id}/validate")
     async def validate(candidate_id: str, request: Request):
         body = await read_json(request)
-        if (set(body) - {"mode", "candidate_revision", "validation_method"}
-                or body.get("mode", "auto") not in ("auto", "force")):
-            raise HTTPException(400, "Publication mode must be auto or force")
-        return await submit(candidate_id, request, body.get("mode", "auto"), body.get("candidate_revision"),
-                            body.get("validation_method", "auto"))
+        mode = body.get("mode", "auto")
+        if set(body) - {"mode", "candidate_revision", "validation_method", "confirmation_reason"} or (
+            mode not in ("auto", "confirm", "force")
+        ):
+            raise HTTPException(400, "Publication mode must be auto or confirm")
+        reason = body.get("confirmation_reason", "")
+        if not isinstance(reason, str) or len(reason) > 2000 or (reason and mode == "auto"):
+            raise HTTPException(400, "Confirmation reason must be text (up to 2000 characters)")
+        return await submit(candidate_id, request, mode, body.get("candidate_revision"),
+                            body.get("validation_method", "auto"), reason.strip())
 
     @router.post("/api/skill-candidates/{candidate_id}/reject")
     async def reject(candidate_id: str, request: Request):
@@ -319,15 +325,21 @@ def create_router(services, **kwargs):
                             not isinstance(name, str) or not SLUG_RE.fullmatch(name) or
                             (connection is not None and (not isinstance(connection, str) or len(connection) > 200))):
                         raise HTTPException(400, "Specify 1–10 archived Session IDs and a valid target Skill")
-                    sources = []
+                    sources, source_connections = [], set()
                     for sid in dict.fromkeys(s.strip() for s in ids):
                         source = await SessionQueries(tx).get_session(conn, session_id=sid)
                         if not source or not source["content_ref"] or not source["content_hash"]:
                             raise HTTPException(404, f"Readable Session archive not found: {sid}")
+                        source_connections.add(source["meta"].get("ma_connection_id") or "")
                         sources.append({k: source[k] for k in ("session_id", "content_ref", "content_hash")})
+                    if len(source_connections) != 1 or (
+                        connection is not None and connection not in source_connections
+                    ):
+                        raise HTTPException(400, "Select archived Sessions from the target Skill's connection")
+                    connection = next(iter(source_connections))
                     selection = {
-                        "target_skill": name, "connection_id": connection or "", "sources": sources,
-                        "team_target": connection == "",
+                        "operation": "historical", "target_skill": name, "connection_id": connection,
+                        "sources": sources, "team_target": not connection,
                     }
                 command, _ = await enqueue_command(
                     conn, services, tenant_id=tenant, command_id=command_id(request, "experience"),
@@ -380,10 +392,14 @@ def create_router(services, **kwargs):
 
             for draft in valid:
                 name = draft["skill_name"]
+                if cloud and cloud.retired(name, connection_id=draft["connection_id"]):
+                    continue
                 markdown = draft["markdown"].strip()
                 choices = [item for item in heads.get(name, []) if not draft["connection_id"]
                            or item.get("connection_id") == draft["connection_id"]]
                 head = choices[0] if len(choices) == 1 else None
+                if skill_unmounted(head):
+                    continue  # History remains queryable outside the active review queue.
                 connection_id = (head or {}).get("connection_id") or draft["connection_id"]
                 scope = (connection_id, name)
                 signature = (*scope, markdown)
@@ -461,6 +477,8 @@ def create_router(services, **kwargs):
                 if len(choices) != 1:
                     continue
                 head = choices[0]
+                if skill_unmounted(head):
+                    continue
                 connection_id = head.get("connection_id") or ""
                 scope = connection_id, name
                 files = live.get(scope)
@@ -505,12 +523,18 @@ def create_router(services, **kwargs):
         library = SkillLibraryRepository(tx)
         try:
             async with tx.tenant_tx(current_tenant_id()) as conn:
+                observed = await library.get_skill(conn, name)
+            if await evolution_skill_unmounted(tx, observed):
+                raise HTTPException(409, "This Skill is not mounted on the current MA Agent")
+            async with tx.tenant_tx(current_tenant_id()) as conn:
                 config = await load_skills_config(config_repo, conn)
                 await library.lock_evolution_head(conn, name)
                 try:
                     head, published = await library.read_current_bundle(conn, name)
                 except SkillNotFound as exc:
                     raise HTTPException(404, f"Skill not found: {name}") from exc
+                if skill_unmounted(head):
+                    raise HTTPException(409, "This Skill is not mounted on the current MA Agent")
                 connection_id = head.get("connection_id") or ""
                 drafts = await EvolutionRepository(tx).experience_drafts(conn, limit=1000)
                 by_id = {}

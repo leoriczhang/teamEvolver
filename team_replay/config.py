@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 DEFAULT_REPLAY_CONFIG = {
-    "concurrency": 2, "timeout_seconds": 0, "max_interactions": 20,
+    "concurrency": 0, "timeout_seconds": 0, "max_interactions": 0,
     "account_id": "default", "llm_model_id": "",
 }
 
@@ -26,17 +26,17 @@ async def load_replay_config(repo, conn):
     return ReplayConfig(row.revision, {**DEFAULT_REPLAY_CONFIG, **row.config})
 
 
-def run_options(body):
+def run_options(body, *, defaults=DEFAULT_REPLAY_CONFIG):
     if not isinstance(body, dict):
         raise ValueError("Replay options must be an object")
     if set(body) - {"concurrency", "timeout_seconds", "max_interactions"}:
         raise ValueError("unsupported Replay option")
-    options = {key: body.get(key, DEFAULT_REPLAY_CONFIG[key])
+    options = {key: body.get(key, defaults[key])
                for key in ("concurrency", "timeout_seconds", "max_interactions")}
-    for key, low, high in (("concurrency", 1, 2), ("max_interactions", 1, 20)):
-        if type(options[key]) is not int or not low <= options[key] <= high:
-            raise ValueError(f"{key} must be {low}..{high}")
+    for key in ("concurrency", "max_interactions"):
+        if type(options[key]) is not int or not 0 <= options[key] <= 2**53 - 1:
+            raise ValueError(f"{key} must be a non-negative safe integer (0 means unlimited)")
     timeout = options["timeout_seconds"]
-    if type(timeout) is not int or timeout < 0 or 0 < timeout < 30:
-        raise ValueError("timeout_seconds must be 0 (no deadline) or at least 30")
+    if type(timeout) is not int or not 0 <= timeout <= 2**53 - 1:
+        raise ValueError("timeout_seconds must be a non-negative safe integer (0 means unlimited)")
     return options

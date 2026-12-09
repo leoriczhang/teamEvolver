@@ -3,6 +3,7 @@ from collections import defaultdict
 from datetime import datetime, timezone
 
 from session_ingestion.queries import SessionQueries
+from team_skills.config import evidence_thresholds
 from team_skills.evolution.session_processing import evidence_user
 
 
@@ -149,8 +150,7 @@ async def range_inputs(conn, repo, tx, payload, *, scheduling=False, preview=Fal
         return {"eligible": eligible, "limit": limit, "batch": batch, "remaining": eligible - batch,
                 "mode": payload["config"].get("evolution_trigger_mode", "manual")}
     if scheduling:
-        min_sessions = max(1, int(payload["config"].get("min_group_sessions", 2)))
-        min_users = int(payload["config"].get("min_group_users", 2))
+        min_sessions, min_users = evidence_thresholds(payload["config"])
         return any(
             len({identity for identity, _, _ in group}) >= min_sessions
             and (len({user for _, user, _ in group if user}) >= min_users

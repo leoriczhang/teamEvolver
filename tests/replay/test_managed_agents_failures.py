@@ -7,7 +7,7 @@ import httpx
 import pytest
 
 from team_ma.discovery import replay_capability
-from team_replay import execution
+from team_replay import execution, historical
 from team_replay.adapters import managed_agents
 from team_replay.adapters.guard import GuardedSession
 from team_replay.adapters.ma_scratch import scratch_environment
@@ -21,7 +21,8 @@ from tests.support.replay import judge
 
 
 @pytest.mark.asyncio
-async def test_historical_replay_resumes_same_ma_session_and_judges_only_after_idle():
+@pytest.mark.parametrize("final_only", [False, True])
+async def test_historical_replay_resumes_same_ma_session_and_judges_only_after_idle(final_only, monkeypatch):
     class Server(FakeMA):
         child_status = "running"
 
@@ -41,7 +42,9 @@ async def test_historical_replay_resumes_same_ma_session_and_judges_only_after_i
         {"id": "H01", "kind": "output", "text": "Uses animation"},
     ], "provenance": {"native_session_id": "archive-one", "session_snapshot": source,
                       "source_runtime": {"type": "managed-agents"}}}
-    spec = SimpleNamespace(candidate=SimpleNamespace(payload={}), limits={"max_interactions": 4}, run_id="run")
+    if final_only:
+        case["provenance"].update(evaluation_scope="final_delivery", final_reply_turn=2)
+    spec = SimpleNamespace(candidate=SimpleNamespace(payload={}), limits={"max_interactions": 0}, run_id="run")
     contexts, state = [], None
 
     def open_session(context):
@@ -59,14 +62,30 @@ async def test_historical_replay_resumes_same_ma_session_and_judges_only_after_i
     def assess(**payload):
         interactions = payload["interactions"]
         assessments.append([turn["prompt"] for turn in interactions])
-        completed = len(interactions) == 2
+        previous = payload["harness"].get("previous_checklist_report")
+        if final_only:
+            assert len(interactions) == 1 and not payload["messages"]
+        completed = bool(previous) or len(interactions) == 2 or interactions[0]["response"] == "original final"
         return {"judge": "unavailable" if len(assessments) == 1 else "llm",
-                "items": [{"id": "H01", "satisfied": completed, "evidence": "final output" if completed else ""}]}
+                "items": [{"id": "H01", "satisfied": completed, "status": "passed" if completed else "failed",
+                           "evidence": "final output" if completed else "MA returned an explicit tool failure"}]}
+
+    def feedback(**kwargs):
+        assert [item["id"] for item in kwargs["selected_items"]] == ["H01"]
+        return followup
+
+    def plan(**kwargs):
+        assert [t["query"] for t in kwargs["original"]] == [original.strip(), followup]
+        assert kwargs["interactions"][0]["prompt"] == original
+        assert kwargs["report"]["unmet_ids"] == ["H01"]
+        return case["checks"], {"mode": "judge", "source_turns": [2], "reason": "原用户在第二轮要求动画"}
+
+    monkeypatch.setattr(historical, "plan_user_followup", plan)
 
     async def step():
         return await historical_step(
             spec, case, factory=SimpleNamespace(open=open_session), harness={}, run_id="task-one",
-            state=state, save=save, judge=assess, feedback=lambda **_: followup,
+            state=state, save=save, judge=assess, feedback=feedback,
         )
 
     assert await step() is None
@@ -82,6 +101,7 @@ async def test_historical_replay_resumes_same_ma_session_and_judges_only_after_i
     assert result["accepted"] and result["baseline_mode"] == "original_session"
     assert result["cases"][0]["baseline"]["session_id"] == "archive-one"
     assert result["cases"][0]["candidate"]["session_id"] == sid
+    assert result["cases"][0]["candidate"]["disclosures"][0]["selection"]["source_turns"] == [2]
     assert all(context.treatment.branch == "candidate" and context.timeout_seconds == 0 for context in contexts)
     assert len(server.sessions) == len(cleaned) == 1
     assert server.sessions[sid]["title"] == "TE-Replay：候选｜Make the video."

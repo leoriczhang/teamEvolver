@@ -146,6 +146,7 @@ class EvolutionRepository:
         rows = await conn.fetch(
             "SELECT s.session_id,s.user_id,s.content_ref,s.content_hash,s.business_time,s.ingested_at,"
             "coalesce(s.meta->>'ma_connection_id','') AS connection_id, "
+            "s.meta->'used_skill_versions' AS used_skill_versions, "
             "e.command_id AS previous_experience_command, missed.skills AS experience_retry_skills "
             f"FROM {self.schema}.sessions s LEFT JOIN {self.schema}.skill_experience_sessions e "
             "ON e.tenant_id=s.tenant_id AND e.session_id=s.session_id AND e.content_hash=s.content_hash "
@@ -157,10 +158,12 @@ class EvolutionRepository:
             "AND (s.decision='valuable' OR (s.decision='skipped' AND s.judge->>'source'='llm' "
             "AND s.filter_audit->>'mode'='merged')) "
             "AND (e.command_id IS NULL OR missed.skills IS NOT NULL) "
-            "ORDER BY (missed.skills IS NULL),s.ingested_at,s.session_id LIMIT $1", limit,
+            "AND s.business_time IS NOT NULL "
+            "ORDER BY s.business_time DESC,s.session_id DESC LIMIT $1", limit,
         )
-        return [{k: v.isoformat() if hasattr(v, "isoformat") else v for k, v in row.items() if v is not None}
-                for row in rows]
+        return [{k: (unpack(v) if k == "used_skill_versions" else
+                     v.isoformat() if hasattr(v, "isoformat") else v)
+                 for k, v in row.items() if v is not None} for row in rows]
 
     async def consume_experience_sessions(self, conn, *, tenant_id, command_id, sessions):
         await conn.executemany(
@@ -178,6 +181,13 @@ class EvolutionRepository:
             "WHERE command_id=$1 AND branch_key=$2", command_id, key,
         )
         return unpack(row["result"]) if row else None
+
+    async def branches(self, conn, command_id: str, keys: list[str]) -> dict:
+        rows = await conn.fetch(
+            f"SELECT branch_key,result FROM {self.schema}.skill_evolution_branches "
+            "WHERE command_id=$1 AND branch_key=ANY($2::text[])", command_id, keys,
+        )
+        return {row["branch_key"]: unpack(row["result"]) for row in rows}
 
     async def experience_drafts(self, conn, limit: int = 200) -> list[dict]:
         """List notes incorporated into a Skill candidate and legacy drafts."""

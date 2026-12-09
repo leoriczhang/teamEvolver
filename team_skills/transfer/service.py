@@ -70,7 +70,7 @@ class SkillTransferService:
                 head, baseline = await self.library.read_current_bundle(conn, item.name)
                 staged = await stage_edit(
                     conn, self.tx, tenant_id=tenant_id, name=item.name, head=head, baseline=baseline,
-                    bundle=item.files, limits=limits, actor=payload["actor"],
+                    bundle=item.files, limits=limits, actor=payload["actor"], origin="imported",
                 )
                 result["imported"].append({
                     "name": item.name, **staged, "files": sorted(item.files),

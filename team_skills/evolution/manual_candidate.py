@@ -5,7 +5,7 @@ from team_skills.library.publication_policy import changed_paths
 from team_skills.library.repository import SkillLibraryRepository
 
 
-async def stage_edit(conn, tx, *, tenant_id, name, head, baseline, bundle, limits, actor):
+async def stage_edit(conn, tx, *, tenant_id, name, head, baseline, bundle, limits, actor, origin="human_authored"):
     version = head["version"]
     paths = changed_paths(baseline, bundle)
     if not paths:
@@ -23,6 +23,7 @@ async def stage_edit(conn, tx, *, tenant_id, name, head, baseline, bundle, limit
     detail = {
         "rationale": "Changes staged by a workspace operator",
         "user_modified": True,
+        "publication_origin": origin,
         "file_changes": [{"path": path, "operation": "upsert" if path in bundle else "delete",
                           "reason": "Manual Skill edit"} for path in sorted(paths) if path != "SKILL.md"],
     }

@@ -60,7 +60,7 @@ describe("dataset console", () => {
     expect(await screen.findByRole("heading", { name: source.name })).toBeVisible();
     expect(screen.getByText(/原始材料或共享工作区输入无法核实/)).toBeVisible();
     expect(screen.getByRole("link", { name: "前往候选评审" })).toHaveAttribute("href",
-      "?view=dashboard&tab=candidates&candidate=draft%3Avideo");
+      "?view=candidates&candidate=draft%3Avideo");
     expect(screen.queryByRole("button", { name: "批量重回放" })).not.toBeInTheDocument();
     expect(within(lower).getByRole("button", { name: "测试数据集" })).toBeVisible();
     expect(within(upper).queryByRole("button", { name: "测试数据集" })).not.toBeInTheDocument();
@@ -180,7 +180,7 @@ describe("dataset console", () => {
     fireEvent.click(await screen.findByRole("button", { name: "批量重回放" }));
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "开始重回放" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-    expect(api).toHaveBeenCalledWith("/api/datasets/ds_test/runs", expect.objectContaining({ method: "POST", body: JSON.stringify({ concurrency: 2, timeout_seconds: 0, max_interactions: 20 }) }));
+    expect(api).toHaveBeenCalledWith("/api/datasets/ds_test/runs", expect.objectContaining({ method: "POST", body: "{}" }));
     expect(screen.getByRole("button", { name: "批量重回放" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "停止" })).toBeEnabled();
   });

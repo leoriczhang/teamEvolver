@@ -7,6 +7,7 @@ import base64
 import hashlib
 import mimetypes
 from datetime import datetime, timedelta, timezone
+from pathlib import PurePosixPath
 from urllib.parse import urlsplit
 
 import httpx
@@ -83,18 +84,17 @@ async def materials(client, events, services, tenant_id, resources=()):
     output, missing, total, seen = [], [], 0, set()
     missing.extend({"resource_type": resource.get("type"), "reason": "input resource bytes are unavailable"}
                    for resource in resources if resource.get("type") != "file")
-    inputs = [event for event in events if event.get("type") == "user.message"]
-    inputs.extend({"type": "user.message", "content": [{"type": "document", "source": {
+    inputs = list(enumerate((event for event in events if event.get("type") == "user.message"), 1))
+    inputs.extend((None, {"type": "user.message", "content": [{"type": "document", "source": {
         "type": "file", "file_id": resource.get("file_id"), "mount_path": resource.get("mount_path"),
-    }}]} for resource in resources if resource.get("type") == "file")
-    for event in inputs:
-        if event.get("type") != "user.message":
-            continue
+    }}]}) for resource in resources if resource.get("type") == "file")
+    for turn, event in inputs:
         for block in event.get("content") or []:
             if block.get("type") == "text":
                 continue
             source = block.get("source") or {}
             ident = str(source.get("file_id") or "")
+            record = {}
             try:
                 if source.get("type") == "base64":
                     data = base64.b64decode(source["data"], validate=True)
@@ -120,11 +120,18 @@ async def materials(client, events, services, tenant_id, resources=()):
                 total += len(data)
                 saved = await save_object(services, tenant_id, "materials", data)
                 mime = (source.get("media_type")
+                        or record.get("mime_type")
                         or mimetypes.guess_type(urlsplit(source.get("url") or "").path)[0]
                         or "application/octet-stream")
-                output.append({"path": source.get("mount_path") or f"uploads/{ident or sha[:20]}", **saved,
+                filename = PurePosixPath(str(record.get("filename") or "")).name
+                if filename.startswith(".") or any(c in filename for c in ":\\"):
+                    filename = ""
+                output.append({"path": source.get("mount_path") or f"uploads/{filename or ident or sha[:20]}", **saved,
                                "content_b64": base64.b64encode(data).decode(),
                                "media_type": mime, "input_type": block.get("type"),
+                               **({"source_turn": turn} if turn is not None else {}),
+                               **({"source_url_hash": hashlib.sha256(source["url"].encode()).hexdigest()}
+                                  if source.get("type") == "url" else {}),
                                **({"fps": source["fps"]} if "fps" in source else {}),
                                "original_file_id": ident})
             except (ValueError, KeyError, RuntimeError, httpx.HTTPError) as exc:

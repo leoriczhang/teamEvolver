@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from .datasets.candidate_selection import dataset_groups
+from .policy import assessment_pending
 from .repository import ReplayRepository
 
 
@@ -36,12 +37,15 @@ async def present_run(conn, services, domain, record):
             "succeeded": sum(succeeded(result) for result in results.values()) if results else summary.get(
                 "succeeded", 0,
             ),
-            "failed": sum(not succeeded(result) for result in results.values()) if results else summary.get(
+            "failed": sum(not succeeded(result) and not assessment_pending(result)
+                          for result in results.values()) if results else summary.get(
                 "failed", 0,
             ),
+            "unassessed": sum(not succeeded(result) and assessment_pending(result) for result in results.values()),
             "cases": [{
                 "case_id": case["case_id"], "query": case["query"],
-                "status": ("completed" if succeeded(results[case["case_id"]]) else "failed")
+                "status": ("completed" if succeeded(results[case["case_id"]]) else
+                           "assessment_pending" if assessment_pending(results[case["case_id"]]) else "failed")
                 if case["case_id"] in results else task["status"] if task else "failed",
                 "verdict": results.get(case["case_id"], {}).get("verdict"),
                 "session_id": case.get("provenance", {}).get("session_id", ""),
@@ -61,7 +65,9 @@ async def present_run(conn, services, domain, record):
                 pair.get(branch, {}).get("completed") is True
                 for pair in result["cases"] for branch in ("baseline", "candidate")
             )
-        return result.get("completed") is True
+        return result.get("completed") is True or (
+            result.get("baseline_mode") == "original_session" and result.get("accepted") is True
+        )
 
     return {
         "status": task["status"] if task else "failed", "run_id": record["run_id"], "job_id": record["run_id"],
@@ -74,7 +80,9 @@ async def present_run(conn, services, domain, record):
         ),
         "total": len(cases), "completed": len(results),
         "succeeded": sum(completed(result) for result in results.values()),
-        "failed": sum(not completed(result) for result in results.values()), "skipped": 0,
+        "failed": sum(not completed(result) and not assessment_pending(result) for result in results.values()),
+        "unassessed": sum(not completed(result) and assessment_pending(result)
+                          for result in results.values()), "skipped": 0,
         "error_code": task.get("error_code", "") if task else "",
         "dataset_name": (payload.get("dataset") or {}).get("document", {}).get("name", ""),
         "skill_versions": spec.get("metadata", {}).get("skill_versions", {}) if spec else payload.get(
@@ -85,9 +93,13 @@ async def present_run(conn, services, domain, record):
         "candidate_skill_sha256": spec["branches"]["candidate"].get("content_hash", "") if spec else "",
         "result_summary": {key: (record["result"] or {}).get(key) for key in ("verdict", "reason", "efficiency")},
         "cases": [{"case_id": case["case_id"], "query": case["query"],
-                   "status": ("completed" if completed(results[case["case_id"]]) else "failed")
+                   "status": ("completed" if completed(results[case["case_id"]]) else
+                              "assessment_pending" if assessment_pending(results[case["case_id"]]) else "failed")
                    if case["case_id"] in results else task["status"] if task else "failed",
-                   "success": completed(results[case["case_id"]]) if case["case_id"] in results else None,
+                   "success": completed(results[case["case_id"]])
+                   if case["case_id"] in results and (
+                       completed(results[case["case_id"]]) or not assessment_pending(results[case["case_id"]])
+                   ) else None,
                    "session_id": case["provenance"].get("session_id", ""),
                    "trace_id": case["provenance"].get("trace_id", "")} for case in cases],
     }

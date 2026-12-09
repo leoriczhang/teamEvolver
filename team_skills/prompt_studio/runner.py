@@ -33,7 +33,7 @@ async def run_stage_test(
         raise KeyError(f"unknown prompt stage: {stage_id}")
     # Resolve the system prompt to use: explicit test text, else effective.
     if system_prompt and system_prompt.strip():
-        resolved_system = _expand_shared_blocks(stage_id, system_prompt)
+        resolved_system = _expand_shared_blocks(stage_id, system_prompt, config)
     else:
         resolved_system = effective_prompt(stage_id, config=config)
 

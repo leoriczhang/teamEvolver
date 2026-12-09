@@ -44,7 +44,7 @@ FINAL_PROTOCOL = """### final 决策对象
 - 除 final 外不要输出决策对象；所有 JSON 都不要 markdown 围栏。
 - 没有可核对的方法时，plan 的 action_candidate=skip 会立即终局。
 - 有 `Corroborated user methods` 时，逐条审查原话和当前 Skill。若全部跳过，`methodology_reviews` 必须逐条包含
-  methodology_id、reason 和 evidence_session_ids；引用该方法下至少两个独立来源，并说明唯一的关键原因：
+  methodology_id、reason 和 evidence_session_ids；引用该方法原话来源并满足该方法标注的会话和用户门槛，说明唯一的关键原因：
   已覆盖（指出现有条款）、不属于该 Skill、证据原话不支持相同做法，或该做法无法验证。未知身份不能被当成同一用户。
 - plan 声称非 skip 但 team_skill 证据为空时会被要求修正一次；仍为空则终局 skip。
 - plan 被接受后，直接继续调用工具或提交 final；即使历史被压缩，也不要再次输出 plan。

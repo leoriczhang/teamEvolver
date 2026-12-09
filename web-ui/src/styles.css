@@ -228,6 +228,15 @@ select,
   box-shadow: 0 1px 4px #3426430b;
 }
 
+.sidebar-primary-nav { scrollbar-width: thin; }
+.sidebar-settings {
+  flex: 0 0 auto;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--sidebar-border);
+}
+.sidebar-settings-list { max-height: min(42dvh, 440px); overflow-y: auto; scrollbar-width: thin; }
+
 .app-main {
   min-width: 0;
   background: var(--surface);

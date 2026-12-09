@@ -12,8 +12,10 @@ def members(row):
              "candidate_id": row.get("candidate_id")} for name in row.get("skill_ids") or [row["subject_id"]]]
 
 
-async def skill_history(conn, services, *, limit, offset):
-    rows = await ReplayRepository(services.tx).skill_history(conn, limit=limit + 1, offset=offset)
+async def skill_history(conn, services, *, limit, offset, candidate_id=""):
+    rows = await ReplayRepository(services.tx).skill_history(
+        conn, limit=limit + 1, offset=offset, candidate_id=candidate_id,
+    )
     runs = []
     for row in rows[:limit]:
         task = await services.tasks.get(conn, task_id=row["run_id"]) if not row["finished_at"] else None
@@ -43,7 +45,8 @@ def _assessed(side):
     report = side.get("checklist_report") or {}
     items = report.get("items") or []
     if (side.get("ok") is not True or not report.get("judge") or report["judge"] in {"unavailable", "not_run"}
-            or report.get("external_blocked") or not items or len(items) != report.get("total")):
+            or report.get("external_blocked") or report.get("unassessed_count") or not items
+            or len(items) != report.get("total")):
         return None
     if any(not item.get("id") or type(item.get("satisfied")) is not bool
            or not str(item.get("text") or "").strip() or not str(item.get("evidence") or "").strip()
@@ -143,7 +146,7 @@ def _branch(side):
         "session_id": session_id,
         "final_response": final[-6000:] if isinstance(final, str) else "",
         "checklist_report": {key: report[key] for key in (
-            "total", "satisfied_count", "items", "positive_observations",
+            "total", "satisfied_count", "unassessed_count", "items", "positive_observations",
         ) if key in report},
     }
 

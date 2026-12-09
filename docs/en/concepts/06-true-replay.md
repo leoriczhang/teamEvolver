@@ -9,8 +9,8 @@ Each branch is run by `team_replay/execution.py:run_branch`:
 1. The tenant-bound ReplayAdapterFactory opens an independent session; the first turn sends only the dataset query.
 2. Real Agent replies, trajectory, artifacts and metrics are collected (`AgentObservation`).
 3. An independent judge (`team_replay/judging.py:judge_checklist`) gives per-item evidence against the Checklist and decides the completion gate.
-4. When incomplete, `team_replay/policy.py:select_disclosure_items` deterministically selects the unmet items that may be disclosed this round (default 4 per batch), and an independent user simulator (`render_user_feedback`) produces natural feedback.
-5. Feedback is appended to the user history and execution continues until every item has completion evidence. Interaction and timeout limits only protect execution; reaching a limit preserves incomplete evidence and closes the session without comparing efficiency.
+4. When checks have not passed, the Judge uses the original user queries, previous replay requests, and the latest evidence to choose a group for follow-up with no fixed size. The user simulator receives only those checks and requests a correction or a verifiable deliverable.
+5. The same session continues until every item has passed. By default there is no round cap. Cancellation, an explicit limit, or an execution blocker preserves the incomplete result without comparing efficiency.
 
 Customer adapters never see the Checklist, judge state or undisclosed requirements. Feedback only states the current goal and gaps, with no item IDs, scores or A/B internal wording. When the judge is unavailable the run fails closed.
 
@@ -56,7 +56,9 @@ Every run first persists its complete input (viewable via `GET /api/replays/{dom
 
 Candidate validation checkpoints each Case and executes Cases with `replay.concurrency` (1–2); each Case runs Baseline and Candidate in parallel. `GET /api/replays/skill/{run_id}` returns `total`, `completed`, `succeeded`, `failed` and individual Case states. Branch timeouts are recorded as failures and remaining Cases continue; reclaimed tasks do not execute recorded Cases again. Binding a new Adapter does not rerun historical candidates. Submit candidate `evaluate` again to pin the new revision.
 
-Candidate validation uses two current Cases and up to three historical Cases. The model derives each current Case from a common task pattern supported by at least two different Sessions, gives it a 6–8 item Checklist, and never converts every Session one by one. The historical pool includes evolution Datasets and regression Datasets marked with `metadata.enabled_for_evolution`; ordinary experiments are excluded. Historical sampling is without replacement, excludes tasks already represented by the current Cases, and covers different Datasets first. When fewer than three Cases are available, all available Cases are used. Dataset revisions, materials and the selection are frozen at acceptance; Worker retries never resample.
+The Dataset directory separates historical regression from Candidate source Datasets. Historical regression Datasets check existing behavior. For an open Candidate with recorded MA sources, the Worker automatically prepares a Dataset pinned to its ID, revision, and file tree. It uses only Sessions directly cited by the Candidate or by changed files. It preserves the real request and derives a separate, cited Checklist. The historical regression admission rule of three actual deliveries does not apply to the Candidate source Dataset. Missing inputs or unverifiable evidence remain visible as coverage gaps. A new revision gets a new Dataset; previous records remain available.
+
+Formal controlled validation pins the Candidate source Dataset and samples up to three independent historical Cases for the same Skill and MA connection. It excludes Sessions cited by the Candidate and duplicate inputs. Results are shown separately. Replay waits for the source Dataset, and incomplete source or regression coverage cannot count as a pass. The existing controlled A/B requirement still applies: the branches use the same real request, materials, and Checklist, and no messages are sent to the original Session. Retries reuse the frozen Dataset revisions and selection.
 
 Candidate Review's Dataset evidence section displays each Dataset's verdict, three efficiency metrics, and every Case's A/B conversation, Checklist evidence, tool trajectory and artifacts. `replay.datasets` stores per-Dataset results and frozen inputs; `replay.sampling` records the selection counts.
 
@@ -68,7 +70,7 @@ Candidate Review's Dataset evidence section displays each Dataset's verdict, thr
 | --- | --- | --- |
 | `concurrency` | 2 | Concurrent Replay slots per tenant, controlled by `resource_leases` |
 | `timeout_seconds` | 0 | Total branch deadline; 0 disables it, positive values must be at least 30 seconds |
-| `max_interactions` | 20 | Execution guard per branch; stop on completion, remain inconclusive if incomplete at the limit |
+| `max_interactions` | 0 | Zero disables the round cap. A positive cap does not turn incomplete checks into passes. |
 | `llm_model_id` | Empty | Model for the judge and user simulator; empty uses the tenant model configuration |
 
 The configuration must not contain key or password fields.
@@ -85,7 +87,7 @@ Datasets use the `team-replay.dataset` format; the top-level `skills[]` declares
 | `checks` | Checklist items: `id`, `text`, `kind` (`output` / `trajectory`), optional `polarity: must_not` |
 | `materials` | Input files |
 | `provenance` | Source Session and similar |
-| `replay` | Optional `progressive_disclosure.batch_size` |
+| `replay` | Legacy `progressive_disclosure.batch_size` is preserved for compatibility and does not limit follow-up size |
 
 Datasets are stored as immutable revisions (`dataset_revisions`) and edits use `expected_revision` optimistic locking. Endpoints are in [ReplayAdapterFactory and Replay API](../api/05-replay-branch.md).
 

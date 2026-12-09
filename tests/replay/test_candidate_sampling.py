@@ -150,7 +150,8 @@ async def test_complete_engine_covers_current_and_history_with_all_metrics_impro
         complete = kwargs["interactions"][-1]["response"].startswith("Completed")
         return {
             "judge": "model", "all_satisfied": complete,
-            "items": [{**item, "satisfied": complete, "evidence": "Observed completion" if complete else ""}
+            "items": [{**item, "satisfied": complete, "status": "passed" if complete else "failed",
+                       "evidence": "Observed completion" if complete else "Agent reports it is still working"}
                       for item in kwargs["checklist"]],
             "positive_observations": ["Completed"] if complete else [],
         }

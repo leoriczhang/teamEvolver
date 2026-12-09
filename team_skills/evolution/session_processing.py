@@ -6,6 +6,7 @@ import copy
 from datetime import datetime, timezone
 
 from session_ingestion.schemas import session_payload_hash
+from team_skills.config import evidence_thresholds
 from team_skills.evolution.stages.aggregate import aggregate_sessions_by_skill
 from team_skills.evolution.stages.analyze import session_has_merged_outputs
 from team_skills.evolution.stages.summarize import _extract_session_metadata, build_session_trajectory
@@ -85,19 +86,39 @@ def evidence_user(user_id, session):
     return user_id or ""
 
 
-def evidence_gap(sessions: list[dict], config) -> str:
+def evidence_counts(sessions: list[dict], config) -> dict[str, int]:
+    min_sessions, min_users = evidence_thresholds(config)
+    return {
+        "sessions": len({sid for s in sessions if (sid := independent_session_id(s))}),
+        "users": len({user for s in sessions if (user := evidence_user(s.get("user_alias"), s))}),
+        "min_sessions": min_sessions,
+        "min_users": min_users,
+    }
+
+
+def evidence_gap(sessions: list[dict], config, *, counts=None) -> str:
     if any(
         (s.get("runtime_context") or {}).get("candidate_job_id")
         and (s.get("runtime_context") or {}).get("candidate_sha256") for s in sessions
     ):
         return ""
-    users = {user for s in sessions if (user := evidence_user(s.get("user_alias"), s))}
-    ids = {independent_session_id(s) for s in sessions}
-    if len(ids) < int(config.get("min_group_sessions")):
+    counts = counts if counts is not None else evidence_counts(sessions, config)
+    if counts["sessions"] < counts["min_sessions"]:
         return "insufficient distinct Sessions for team evidence"
-    if len(users) < int(config.get("min_group_users")):
+    if counts["users"] < counts["min_users"]:
         return "insufficient distinct users for team evidence"
     return ""
+
+
+def supports_method(method, ids, sources):
+    available = {row["session_id"] for row in method["evidence"]}
+    if not isinstance(ids, list) or not all(isinstance(i, str) and i in available and i in sources for i in ids):
+        return False
+    counts = evidence_counts([sources[i] for i in ids], {
+        "min_group_sessions": method.get("min_sessions", 2),
+        "min_group_users": method.get("min_users", 0),
+    })
+    return counts["sessions"] >= counts["min_sessions"] and counts["users"] >= counts["min_users"]
 
 
 def replay_cases(sessions: list[dict]) -> list[dict]:

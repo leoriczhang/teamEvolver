@@ -18,7 +18,7 @@ from team_skills.library.repository import (
 )
 from teamEvolver.managed_agents import MAClient, MAError
 
-from .discovery import read_skill_zip, resolve_live_skill_versions
+from .discovery import agent_graph, cloud_references, read_skill_zip, resolve_live_skill_versions
 from .repository import MARepository
 from .schemas import canonical, digest, unpack
 
@@ -44,6 +44,18 @@ class CloudSnapshot:
         if name in self.ambiguous:
             raise SkillMutationConflict("Same-name cloud Skills require an explicit connection_id")
         return name in self.bindings or name in self.heads
+
+    @staticmethod
+    def _retired_binding(binding):
+        record, connection = binding["record"], binding["connection"]
+        return bool(record.get("deleted") or record.get("id") in
+                    ((connection.get("detail") or {}).get("retired_skill_ids") or ()))
+
+    def retired(self, name, *, connection_id=""):
+        matching = [binding for key, binding in self.bindings.items()
+                    if (key[0] if isinstance(key, tuple) else key) == name
+                    and (not connection_id or binding["connection"]["connection_id"] == connection_id)]
+        return bool(matching) and all(map(self._retired_binding, matching))
 
     def target(self, name, *, connection_id=""):
         self.managed(name)
@@ -257,6 +269,8 @@ class CloudSkillProvider:
             name = key[0] if isinstance(key, tuple) else key
             if not binding["record"].get("id"):
                 return
+            if result._retired_binding(binding):
+                return
             async with gate:
                 connection, ident = binding["connection"], binding["record"]["id"]
                 async with self.client(tenant, connection) as client:
@@ -327,6 +341,17 @@ class CloudSkillProvider:
         )
         values = [timestamp(unpack(row["record"]).get("evolution_reset_at")) for row in rows]
         return bool(rows), max((v for v in values if v is not None), default=None)
+
+    async def is_mounted(self, value, name):
+        binding = value.bindings.get(name)
+        if binding is None or not binding["connection"]["enabled"]:
+            return False
+        connection, ident = binding["connection"], binding["record"].get("id")
+        if not ident:
+            return False
+        async with self.client(value.tenant, connection) as client:
+            graph = await agent_graph(client, connection["config"]["entry_agent_id"])
+        return ident in cloud_references(graph)
 
     async def refresh(self, value, name):
         """Recheck a planning base outside the Candidate persistence transaction."""

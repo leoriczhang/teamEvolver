@@ -42,6 +42,48 @@ async def test_queue_consumes_budget_and_expired_request_never_reaches_http(mode
 
 
 @pytest.mark.asyncio
+async def test_default_model_policy_starts_more_than_sixteen_calls_and_has_no_read_deadline(monkeypatch):
+    client = llm.AsyncLLMClient(api_key="test", tenant_id="unlimited-model", max_retries=1)
+    started, release = threading.Barrier(21), threading.Event()
+
+    def respond(**kwargs):
+        assert "timeout" not in kwargs
+        started.wait(timeout=3)
+        release.wait(timeout=3)
+        return completion()
+
+    monkeypatch.setattr(client._client.chat.completions, "create", respond)
+    pending = [asyncio.create_task(client.chat([])) for _ in range(20)]
+    try:
+        await asyncio.to_thread(started.wait, 3)
+        assert client._http_timeout.read is None and client._http_timeout.pool is None
+        assert client._dispatcher.queue_capacity is None
+    finally:
+        release.set()
+        results = await asyncio.gather(*pending, return_exceptions=True)
+        client._client.close()
+        llm._reset_dispatchers_for_testing()
+    assert results == ["ok"] * 20
+
+
+@pytest.mark.asyncio
+async def test_owner_can_apply_request_budget_to_existing_client(model, monkeypatch):
+    release = threading.Event()
+    llm.configure_tenant_model_capacity(model.tenant_id, 1, None, request_timeout=0.05)
+
+    def respond(**kwargs):
+        release.wait(timeout=2)
+        return completion()
+
+    monkeypatch.setattr(model._client.chat.completions, "create", respond)
+    try:
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(model.chat([]), 0.5)
+    finally:
+        release.set()
+
+
+@pytest.mark.asyncio
 async def test_http_receives_remaining_budget_after_queueing(model, monkeypatch):
     await model._dispatcher.acquire()
     calls = []

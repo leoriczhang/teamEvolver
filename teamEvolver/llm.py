@@ -9,6 +9,7 @@ import contextvars
 import math
 import os
 import re
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -17,12 +18,9 @@ from typing import Any, Sequence
 
 from .config import (
     DEFAULT_LLM_API_BASE,
-    DEFAULT_LLM_MAX_CONCURRENCY,
     DEFAULT_LLM_MAX_TOKENS,
     DEFAULT_LLM_MODEL_ID,
-    DEFAULT_LLM_QUEUE_CAPACITY,
     DEFAULT_LLM_TEMPERATURE,
-    LLM_CONCURRENCY_LIMIT,
 )
 from .observability import (
     langfuse_observation,
@@ -32,62 +30,35 @@ from .observability import (
 _CCR_MODEL_OVERRIDE = "deepseek-v4-flash-ga-260731"
 
 
-def _env_int(name: str, default: int, *, minimum: int, maximum: int) -> int:
-    try:
-        value = int(os.environ.get(name, str(default)) or default)
-    except (TypeError, ValueError):
-        value = default
-    return max(minimum, min(maximum, value))
-
-
-_DEFAULT_LLM_CONCURRENCY = _env_int(
-    "TEAMEVOLVER_LLM_CONCURRENCY",
-    DEFAULT_LLM_MAX_CONCURRENCY,
-    minimum=1,
-    maximum=LLM_CONCURRENCY_LIMIT,
-)
-
-
-_DEFAULT_LLM_QUEUE_CAPACITY = _env_int(
-    "TEAMEVOLVER_LLM_QUEUE_CAPACITY",
-    DEFAULT_LLM_QUEUE_CAPACITY,
-    minimum=1,
-    maximum=10000,
-)
-
-
 class LLMOverloadedError(RuntimeError):
     pass
 
 
 class _TenantLLMDispatcher:
-    """One bounded execution queue for one tenant's model API."""
+    """One execution queue for one tenant's model API, with optional limits."""
 
-    def __init__(self, tenant_id: str, concurrency: int, queue_capacity: int) -> None:
+    def __init__(self, tenant_id: str) -> None:
         self.tenant_id = tenant_id
-        self.concurrency = max(1, min(LLM_CONCURRENCY_LIMIT, int(concurrency or 1)))
-        self.queue_capacity = max(
-            self.concurrency,
-            min(10000, int(queue_capacity or self.concurrency)),
-        )
+        self.concurrency = self.queue_capacity = self.request_timeout = None
         label = re.sub(r"[^a-zA-Z0-9_-]+", "-", tenant_id).strip("-")[:24]
         self._executor = ThreadPoolExecutor(
-            max_workers=LLM_CONCURRENCY_LIMIT,
+            max_workers=sys.maxsize,
             thread_name_prefix=f"te-llm-{label or 'default'}",
         )
         self._slots_lock = threading.Lock()
         self._pending_count = 0
         self._active_count = 0
 
-    def configure(self, concurrency: int, queue_capacity: int) -> None:
+    def configure(self, concurrency, queue_capacity, request_timeout) -> None:
         """Resize in place; running HTTP calls continue to consume this budget."""
         with self._slots_lock:
             self.concurrency = concurrency
             self.queue_capacity = queue_capacity
+            self.request_timeout = request_timeout
 
     async def acquire(self) -> None:
         with self._slots_lock:
-            if self._pending_count >= self.queue_capacity:
+            if self.queue_capacity is not None and self._pending_count >= self.queue_capacity:
                 raise LLMOverloadedError(
                     f"LLM queue full for tenant {self.tenant_id!r}; retry later"
                 )
@@ -95,7 +66,7 @@ class _TenantLLMDispatcher:
         try:
             while True:
                 with self._slots_lock:
-                    if self._active_count < self.concurrency:
+                    if self.concurrency is None or self._active_count < self.concurrency:
                         self._active_count += 1
                         return
                 await asyncio.sleep(0.01)
@@ -159,42 +130,24 @@ def _current_tenant_id() -> str:
         return "default"
 
 
-def _dispatcher_for(
-    tenant_id: str,
-    concurrency: int,
-    queue_capacity: int,
-) -> _TenantLLMDispatcher:
+def _dispatcher_for(tenant_id: str) -> _TenantLLMDispatcher:
     scope = str(tenant_id or "default").strip() or "default"
-    normalized_concurrency = max(1, min(LLM_CONCURRENCY_LIMIT, int(concurrency or 1)))
-    normalized_capacity = max(
-        normalized_concurrency,
-        min(10000, int(queue_capacity or normalized_concurrency)),
-    )
     with _DISPATCHERS_LOCK:
         current = _DISPATCHERS.get(scope)
         if current is not None:
-            current.configure(normalized_concurrency, normalized_capacity)
             return current
-        dispatcher = _TenantLLMDispatcher(
-            scope,
-            normalized_concurrency,
-            normalized_capacity,
-        )
+        dispatcher = _TenantLLMDispatcher(scope)
         _DISPATCHERS[scope] = dispatcher
         return dispatcher
 
 
-def configure_tenant_model_capacity(tenant_id: str, concurrency: int, queue_capacity: int) -> None:
+def configure_tenant_model_capacity(tenant_id: str, concurrency, queue_capacity, request_timeout=None) -> None:
     """Apply live limits to existing clients, including long-running jobs."""
-    _dispatcher_for(tenant_id, concurrency, queue_capacity)
+    _dispatcher_for(tenant_id).configure(concurrency, queue_capacity, request_timeout)
 
 
 async def _call_in_pool(func, *, dispatcher=None, **kwargs):
-    active = dispatcher or _dispatcher_for(
-        _current_tenant_id(),
-        _DEFAULT_LLM_CONCURRENCY,
-        _DEFAULT_LLM_QUEUE_CAPACITY,
-    )
+    active = dispatcher or _dispatcher_for(_current_tenant_id())
     return await active.call(func, **kwargs)
 
 
@@ -251,7 +204,7 @@ class AsyncLLMClient:
         model: str = DEFAULT_LLM_MODEL_ID,
         max_tokens: int = DEFAULT_LLM_MAX_TOKENS,
         temperature: float = DEFAULT_LLM_TEMPERATURE,
-        timeout_seconds: float = 600.0,
+        timeout_seconds: float | None = None,
         connect_timeout_seconds: float = 30.0,
         max_retries: int = 6,
         tenant_id: str = "",
@@ -261,8 +214,6 @@ class AsyncLLMClient:
         fallback_models: Sequence[str] | None = None,
     ) -> None:
         import httpx
-        from openai import OpenAI
-
         resolved_api_key = (api_key or os.environ.get("OPENAI_API_KEY", "")).strip()
         if resolved_api_key.lower().startswith("bearer "):
             resolved_api_key = resolved_api_key[7:].strip()
@@ -274,47 +225,22 @@ class AsyncLLMClient:
         self._api_key = resolved_api_key
         self._stage_api_keys = dict(stage_api_keys or {})
         self._base_url = resolved_base
-        self._http_timeout = httpx.Timeout(
-            max(1.0, float(timeout_seconds)),
-            connect=max(1.0, float(connect_timeout_seconds)),
-        )
-        self._client = OpenAI(
-            # Newer OpenAI SDKs require a non-empty value at construction time.
-            # Keep startup/config inspection available and let the real request
-            # report missing credentials when no key has been configured.
-            api_key=resolved_api_key or "not-configured",
-            base_url=resolved_base,
-            max_retries=0,
-            timeout=self._http_timeout,
-        )
-        self._client_cache: dict[tuple[str, str], Any] = {
-            (resolved_base, resolved_api_key): self._client
-        }
+        self._http_timeout = httpx.Timeout(None, connect=max(1.0, float(connect_timeout_seconds)))
+        self._client_cache: dict[tuple[str, str], Any] = {}
         self._client_cache_lock = threading.Lock()
+        self._client = self._client_for(api_key=resolved_api_key, base_url=resolved_base)
         self.model = model or os.environ.get("EVOLVE_MODEL", DEFAULT_LLM_MODEL_ID)
         self._fallback_models = tuple(dict.fromkeys(
             str(item).strip() for item in (fallback_models or []) if str(item).strip()
         ))
         self.max_tokens = max_tokens
         self.temperature = temperature
-        self.timeout_seconds = max(1.0, float(timeout_seconds))
+        self.timeout_seconds = timeout_seconds
         self.max_retries = max(1, int(max_retries))
         self.tenant_id = str(tenant_id or _current_tenant_id())
-        concurrency = (
-            _DEFAULT_LLM_CONCURRENCY
-            if max_concurrency is None
-            else max_concurrency
-        )
-        capacity = (
-            _DEFAULT_LLM_QUEUE_CAPACITY
-            if queue_capacity is None
-            else queue_capacity
-        )
-        self._dispatcher = _dispatcher_for(
-            self.tenant_id,
-            concurrency,
-            capacity,
-        )
+        self._dispatcher = _dispatcher_for(self.tenant_id)
+        if max_concurrency is not None or queue_capacity is not None:
+            configure_tenant_model_capacity(self.tenant_id, max_concurrency, queue_capacity)
 
     @property
     def base_url(self) -> str:
@@ -333,13 +259,17 @@ class AsyncLLMClient:
             client = self._client_cache.get(cache_key)
             if client is not None:
                 return client
-            from openai import OpenAI
+            import httpx
+            from openai import DefaultHttpxClient, OpenAI
 
             client = OpenAI(
                 api_key=resolved_key or "not-configured",
                 base_url=resolved_base,
                 max_retries=0,
                 timeout=self._http_timeout,
+                http_client=DefaultHttpxClient(
+                    timeout=self._http_timeout, limits=httpx.Limits(max_keepalive_connections=100),
+                ),
             )
             self._client_cache[cache_key] = client
             return client
@@ -350,7 +280,10 @@ class AsyncLLMClient:
         A timed-out call is retried once per configured fallback model, each with
         its own budget; non-timeout failures keep the existing behaviour.
         """
-        budget = kwargs.pop("total_timeout_seconds", None)
+        budgets = [value for value in (kwargs.pop("total_timeout_seconds", None),
+                                       self.timeout_seconds, self._dispatcher.request_timeout)
+                   if value is not None]
+        budget = min(budgets, key=float) if budgets else None
         requested = kwargs.pop("model", None)
         if budget is None:
             return await self._chat(messages, model=requested, **kwargs)

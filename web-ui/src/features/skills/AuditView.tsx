@@ -19,8 +19,9 @@ auditAction,auditCycle,auditReason,auditState,needsAuditRefresh,type AuditCycle,
 import { fmtTime } from "@/lib/format";
 import { toastErr } from "@/lib/toast";
 import { useCallback,useEffect,useRef,useState } from "react";
+import EvolutionThresholdSettings from "./EvolutionThresholdSettings";
 
-export default function AuditView({ active }: { active: boolean }) {
+export default function AuditView({ active, canManage = false }: { active: boolean; canManage?: boolean }) {
   const [cycles, setCycles] = useState<AuditCycle[]>([]);
   const [sessionId, setSessionId] = useState("");
   const [limit, setLimit] = useState(50);
@@ -93,6 +94,7 @@ export default function AuditView({ active }: { active: boolean }) {
     <div className="workspace-page audit-page">
       <WorkspaceHero icon={Activity} tone="rose" label="EVOLUTION AUDIT" title="追踪每一轮进化"
         description="从来源会话追到候选、上传结果和周期事件。未完成任务每 5 秒自动刷新。" />
+      {canManage && <EvolutionThresholdSettings active={active} />}
       <div className="workspace-tools">
         <span className="workspace-caption">仅展示 Skill 进化周期</span>
         <div className="flex flex-wrap items-center gap-2">
@@ -200,6 +202,12 @@ export default function AuditView({ active }: { active: boolean }) {
                                   {reason ? (
                                     <div className="mt-2 text-xs leading-relaxed text-muted-foreground"><EntityReferences text={auditReason(reason)} /></div>
                                   ) : null}
+                                  {e.evidence_counts && (
+                                    <div className="mt-2 text-xs text-muted-foreground">
+                                      独立会话 {e.evidence_counts.sessions} / 最少 {e.evidence_counts.min_sessions} ·
+                                      {" "}不同用户 {e.evidence_counts.users} / 最少 {e.evidence_counts.min_users}
+                                    </div>
+                                  )}
                                   {(e.candidate_id || e.job_id) && <div className="mono mt-2 break-all text-[11px] text-muted-foreground">候选 ID：{e.candidate_id || e.job_id}</div>}
                                   {!!e.session_ids?.length && <div className="mt-2 text-[11px] text-muted-foreground">关联 {e.session_ids.length} 条 Session</div>}
                                   {e.file_changes?.length ? (

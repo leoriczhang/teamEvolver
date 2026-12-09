@@ -5,6 +5,8 @@ from __future__ import annotations
 import base64
 import binascii
 import hashlib
+import json
+import re
 from typing import Any, Mapping
 
 from ._util import normalize_artifact_rel_path
@@ -12,6 +14,34 @@ from ._util import normalize_artifact_rel_path
 
 class ReplayArtifactError(ValueError):
     """Raised when a Replay artifact payload is malformed."""
+
+
+def display_paths(text: str) -> list[str]:
+    return list(dict.fromkeys(re.findall(r"<display>\s*/mnt/session/outputs/([^<>\r\n]+?)\s*</display>", text)))
+
+
+def archived_delivery_hashes(interactions) -> dict[str, str]:
+    """Read paths and hashes from the latest archived reply with a delivery receipt."""
+    for interaction in reversed(interactions):
+        response = interaction["response"]
+        expected = {}
+        for raw in re.findall(r"<gateway-result>(.*?)</gateway-result>", response, re.S):
+            try:
+                receipt = json.loads(raw)
+                files = receipt.get("files") or []
+                expected.update({
+                    item["name"]: item["sha256"] for item in files
+                    if re.fullmatch(r"[0-9a-f]{64}", item.get("sha256", ""))
+                })
+            except (TypeError, ValueError, AttributeError, KeyError):
+                continue
+        if expected:
+            return expected
+        paths = display_paths(response)
+        hashes = set(re.findall(r"(?i)\bsha[- ]?256\b\s*[：:=]?\s*`?([a-f0-9]{64})\b", response))
+        if len(paths) == len(hashes) == 1:
+            return {paths[0]: hashes.pop().lower()}
+    return {}
 
 
 def skill_treatment_members(

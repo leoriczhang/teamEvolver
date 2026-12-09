@@ -7,6 +7,10 @@ from datetime import datetime, timezone
 from typing import Any, Iterable, Mapping
 
 DATASET_SCHEMA = "team-replay.dataset"
+CHECK_EVIDENCE_MODES = {"text", "artifact", "image", "video", "audio", "audio_video"}
+CANDIDATE_SOURCE = "candidate_source"
+HISTORICAL_REGRESSION = "historical_regression"
+CANDIDATE_SOURCE_KINDS = (CANDIDATE_SOURCE, "candidate_change_source", "evolution", "manual_evolution")
 
 _DOCUMENT_KEYS = {
     "schema_version",
@@ -69,6 +73,10 @@ def normalize_checks(value: Any) -> list[dict[str, Any]]:
             raise DatasetSchemaError("check text is required")
         seen.add(check_id)
         check = {"id": check_id, "kind": kind, "text": text}
+        if "evidence_mode" in raw:
+            if not isinstance(raw["evidence_mode"], str) or raw["evidence_mode"] not in CHECK_EVIDENCE_MODES:
+                raise DatasetSchemaError("unsupported Checklist evidence mode")
+            check["evidence_mode"] = raw["evidence_mode"]
         if raw.get("polarity") == "must_not":
             check["polarity"] = "must_not"
         checks.append(check)
@@ -161,14 +169,15 @@ def normalize_case(
     raw_disclosure = replay.get("progressive_disclosure", {})
     if not isinstance(raw_disclosure, Mapping):
         raise DatasetSchemaError("replay.progressive_disclosure must be an object")
-    batch_size = raw_disclosure.get("batch_size", 4)
-    if type(batch_size) is not int or not 1 <= batch_size <= 100:
+    batch_size = raw_disclosure.get("batch_size")
+    if "batch_size" in raw_disclosure and (type(batch_size) is not int or not 1 <= batch_size <= 100):
         raise DatasetSchemaError("progressive disclosure batch_size must be 1..100")
     normalized_replay = copy.deepcopy(dict(replay))
     normalized_replay["progressive_disclosure"] = {
         "enabled": bool(raw_disclosure.get("enabled", True)),
         "initial_visibility": "query_only",
-        "batch_size": batch_size,
+        # Preserve explicitly stored legacy metadata for revision/hash compatibility.
+        **({"batch_size": batch_size} if batch_size is not None else {}),
         "stop_when": "all_checklist_items_satisfied",
     }
 

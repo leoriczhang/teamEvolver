@@ -151,6 +151,14 @@ def _wire_ma_contracts(services):
     from team_skills.evolution.reset import retire_cloud_baseline
     services.extras.setdefault("cloud_skill_changed", lambda conn, tenant, name, item:
                                retire_cloud_baseline(conn, services.tx, tenant_id=tenant, name=name, item=item))
+    from team_skills.candidates.repository import CandidateRepository
+    services.extras.setdefault("cloud_skill_unmounted", lambda conn, tenant, connection, name, skill_id:
+                               CandidateRepository(services.tx).archive_for_skill(
+                                   conn, tenant_id=tenant, skill_name=name, actor="ma-cloud",
+                                   reason="Cloud Skill is not mounted on the current MA Agent",
+                                   cloud_identity={"backend": "managed-agents", "connection_id": connection,
+                                                   "skill_id": skill_id},
+                               ))
     from team_skills.evolution.cloud_publication import failed as cloud_failed
     from team_skills.evolution.cloud_publication import finalize as cloud_finalize
     from team_skills.evolution.cloud_publication import guard as cloud_guard
@@ -230,6 +238,11 @@ def _wire_ma_contracts(services):
     from team_ma.feishu_inputs import recover_images
     services.extras.setdefault("dataset_recover_images", lambda tenant, session:
                                recover_images(services, tenant, session))
+    from team_ma.dataset_inputs import recover_documents, recover_uploads
+    services.extras.setdefault("dataset_recover_documents", lambda tenant, session, urls:
+                               recover_documents(services, tenant, session, urls))
+    services.extras.setdefault("dataset_recover_uploads", lambda tenant, session:
+                               recover_uploads(services, tenant, session))
     services.extras.setdefault(
         "ma_required_targets", lambda tenant, name, **kw: required_targets(services, tenant, name, **kw))
     services.extras.setdefault("ma_replay_capabilities", lambda tenant, task=None: capabilities(services, tenant, task))
@@ -383,6 +396,7 @@ def _scheduled_tasks(services):
     from team_memory.schedule import memory_tick
     from team_replay.datasets.schedule import dataset_synthesis_tick
     from team_skills.evolution.schedule import evolution_tick, experience_tick
+    from team_skills.evolution.source_datasets import candidate_source_tick
 
     logger = logging.getLogger(__name__)
     passes = (
@@ -390,6 +404,7 @@ def _scheduled_tasks(services):
         ("skill_evolution", lambda tenant: evolution_tick(services, tenant_id=tenant)),
         ("skill_experience", lambda tenant: experience_tick(services, tenant_id=tenant)),
         ("dataset_synthesis", lambda tenant: dataset_synthesis_tick(services, tenant_id=tenant)),
+        ("candidate_source_synthesis", lambda tenant: candidate_source_tick(services, tenant_id=tenant)),
         ("memory_maintenance", lambda tenant: memory_tick(services, tenant_id=tenant)),
         ("managed_agents", lambda tenant: ma_tick(services, tenant_id=tenant)),
     )

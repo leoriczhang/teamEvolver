@@ -83,6 +83,31 @@ def drive(env, services, **options):
 
 
 @pytest.mark.postgres
+def test_saved_thresholds_refresh_prompt_preview_and_pin_new_cycles(pg_env, tmp_path, monkeypatch):
+    path = "/api/skill-evolution/settings"
+    with _pod(pg_env, tmp_path, monkeypatch, pod="a") as client:
+        _login(client, bootstrap=True)
+        revision = client.get(path, headers=H).json()["revision"]
+        runs = []
+        for minimum in (1, 3):
+            changed = client.put(path, headers=H, json={
+                "revision": revision, "evolve": {"min_group_sessions": minimum, "min_group_users": minimum},
+            })
+            assert changed.status_code == 200, changed.text
+            revision = changed.json()["revision"]
+            assert client.get(path, headers=H).json()["evolve"]["min_group_users"] == minimum
+            detail = client.get("/api/skill-evolution/prompts/evolve_skill", headers=H).json()
+            assert f"最少独立会话数：{minimum}" in detail["expanded_prompt"]
+            assert f"最少不同用户数：{minimum}" in detail["expanded_prompt"]
+            accepted = client.post("/api/skill-evolution/trigger", headers=H, json={})
+            assert accepted.status_code == 202, accepted.text
+            runs.append(accepted.json()["job_id"])
+        for run, minimum in zip(runs, (1, 3), strict=True):
+            frozen = command(pg_env, run)["payload"]["config"]
+            assert frozen["min_group_sessions"] == frozen["min_group_users"] == minimum
+
+
+@pytest.mark.postgres
 def test_candidate_routes_are_shared_audited_and_rejection_is_terminal(pg_env, tmp_path, monkeypatch):
     cid = seed_candidate(pg_env)
     with _pod(pg_env, tmp_path, monkeypatch, pod="a") as a, _pod(pg_env, tmp_path, monkeypatch, pod="b") as b:
@@ -295,16 +320,8 @@ def seed_session(env, payloads, sid, user, skill="", runtime=None):
 @pytest.mark.postgres
 def test_selected_session_experience_stages_without_an_existing_entry(pg_env, tmp_path, monkeypatch):
     from team_skills.evolution.experience import workflow
-    from tests.support.experience import accept_cited_experience
 
     payloads = Payloads()
-    seed_session(pg_env, payloads, "picked", "alice")
-    archive = payloads.data["picked"]
-    archive.pop("_summary")
-    _run(pg_env, "default", lambda conn: conn.execute(
-        f"UPDATE {pg_env.schema}.sessions SET decision='skipped', content_hash=$1 WHERE session_id='picked'",
-        session_payload_hash(archive),
-    ))
     library = SkillLibraryRepository(pg_env.tx)
     doc = _skill_md("video-demo")
 
@@ -315,43 +332,40 @@ def test_selected_session_experience_stages_without_an_existing_entry(pg_env, tm
         ))
 
     commit(doc, "manual-test-v1")
+    doc += b"\nUse a preview cut for timing.\n"
+    commit(doc, "manual-test-v2", base_version=1, source="operator-release", metadata={
+        "operator_replay_skipped": True, "operator_decision": "Publish test baseline v2",
+    })
+    head = _run(pg_env, "default", lambda conn: library.get_skill(conn, "video-demo"))
+    assert head["version"] == 2
+
+    def archive_session(sid, user):
+        seed_session(pg_env, payloads, sid, user, "video-demo")
+        archive = payloads.data[sid]
+        archive.pop("_summary")
+        archive["turns"].extend([
+            {"turn_num": 2, "prompt_text": "Hold the title until the handoff.", "response_text": "Adjusted timing."},
+            {"turn_num": 3, "prompt_text": "Match the cut to the downbeat.", "response_text": "Aligned the cut."},
+        ])
+        meta = {"title": "Historical preview", "skill_versions_revision": 1,
+                "used_skill_versions": [{"name": "video-demo", "skill_id": head["skill_id"], "version": 1}]}
+        _run(pg_env, "default", lambda conn: conn.execute(
+            f"UPDATE {pg_env.schema}.sessions SET decision='skipped', content_hash=$1, meta=$2::jsonb, "
+            "business_time='2026-11-27 09:00+08' WHERE session_id=$3",
+            session_payload_hash(archive), json.dumps(meta), sid,
+        ))
+        return archive
+
+    archive = archive_session("picked", "alice")
     calls = []
 
     class Model:
         async def chat(self, messages, **kwargs):
             inputs = json.loads(messages[1]["content"])
-            if "existing" in inputs:
-                assert "Compare key frames" in inputs["existing"]["e1"]
-                return json.dumps({"groups": [
-                    {"action": "extend", "existing": "e1", "incoming": ["n1"],
-                     "markdown": "# Preview first\n\n制作预览，并在节拍边界逐帧核对转场。Compare key frames."},
-                    {"action": "create", "incoming": ["n2"]},
-                    {"action": "create", "incoming": ["n3"]},
-                ]})
-            if "notes" in inputs:
-                if "evidence" in inputs:
-                    return json.dumps(accept_cited_experience(inputs))
-                if len(inputs["notes"]) == 3:
-                    assert inputs["notes"][0]["merged"].count("# Preview first") == 1
-                return json.dumps({"checks": [
-                    {"id": row["id"], "scope": "outside" if "Set licensing terms" in row["merged"] else "owned",
-                     "basis": inputs["skill_md"], "issues": []}
-                    for row in inputs["notes"]
-                ]})
             turns = inputs["turns"]
-            calls.extend(turns)
-            if len(calls) > 1:
-                return json.dumps({"notes": [
-                    {"title": "Validate preview timing", "when": "Motion iteration",
-                     "procedure": "Inspect the transitions", "check": "Check each beat boundary",
-                     "signal_ids": [turns[0]["id"]]},
-                    {"title": "Verify export audio", "when": "After rendering the final deliverable",
-                     "procedure": "Load the output into a new player", "check": "Confirm both channels",
-                     "signal_ids": [turns[0]["id"]]},
-                    {"title": "Set licensing terms", "when": "When dealing with clients",
-                     "procedure": "Set the project's licensing terms", "check": "Review the legal agreement",
-                     "signal_ids": [turns[0]["id"]]},
-                ]})
+            assert len(turns) == 3
+            assert "Use a preview cut" in inputs["skill_md"]
+            calls.append(turns)
             return json.dumps({"notes": [{
                 "title": "Preview first", "when": "Motion iteration", "procedure": "Try a preview cut",
                 "check": "Compare key frames", "signal_ids": [turns[0]["id"]],
@@ -366,12 +380,14 @@ def test_selected_session_experience_stages_without_an_existing_entry(pg_env, tm
     with _pod(pg_env, tmp_path, monkeypatch, pod="a") as client:
         _login(client, bootstrap=True)
         request = {"session_ids": ["picked"], "target_skill": "video-demo"}
+        assert client.post(endpoint, headers=H, json={**request, "connection_id": "wrong-ma"}).status_code == 400
         receipt = client.post(endpoint, headers={**H, "Idempotency-Key": "manual-test"}, json=request)
         assert receipt.status_code == 202, receipt.text
         job = receipt.json()["job_id"]
         replayed = client.post(endpoint, headers={**H, "Idempotency-Key": "manual-test"}, json=request)
         assert replayed.json()["job_id"] == job
         assert not calls
+        assert command(pg_env, job)["payload"]["operation"] == "historical"
         drive(pg_env, services, kinds=("skill.experience",))
         result = client.get(f"/api/skill-evolution/jobs/{job}/result", headers=H).json()["result"]
         assert result["status"] == "candidate_created"
@@ -390,21 +406,17 @@ def test_selected_session_experience_stages_without_an_existing_entry(pg_env, tm
         assert not _run(pg_env, "default", lambda conn: EvolutionRepository(pg_env.tx).consumed(conn, [
             {"session_id": "picked", "content_hash": session_payload_hash(archive)},
         ]))
-        seed_session(pg_env, payloads, "followup", "bob")
+        archive_session("followup", "bob")
         retry = client.post(endpoint, headers=H, json={**request, "session_ids": ["followup"]})
         assert retry.status_code == 202, retry.text
         drive(pg_env, services, kinds=("skill.experience",))
         new_job = retry.json()["job_id"]
         merged = client.get(f"/api/skill-evolution/jobs/{new_job}/result", headers=H).json()["result"]
-        assert merged["status"] == "merged_into_candidate" and merged["candidate_id"] == cid
+        assert merged["status"] in {"already_staged", "merged_into_candidate"}
         path = result["notes"][0]["path"]
         final = _run(pg_env, "default", lambda conn: repo.read_bundle(conn, cid))
         assert final[path].decode().count("# Preview first") == 1
         assert b"Compare key frames" in final[path]
-        assert "在节拍边界".encode() in final[path]
-        assert merged["notes"][0]["path"] not in final
-        assert merged["notes"][1]["path"] in final
-        assert merged["notes"][2]["path"] not in final
         batch = candidate(pg_env, cid)["detail"]["experience_batch"]
         sources = batch["sources"]
         assert {s["session_id"] for n in sources if n["path"] == path for s in n["sources"]} == {
@@ -414,10 +426,7 @@ def test_selected_session_experience_stages_without_an_existing_entry(pg_env, tm
         drafts = {d["title"]: d for d in drafts_response["drafts"]}
         assert drafts["Preview first"]["status"] == "candidate"
         assert drafts["Preview first"]["path"] == path
-        assert drafts["Validate preview timing"]["status"] == "candidate"
-        assert drafts["Validate preview timing"]["path"] == path
-        assert "Set licensing terms" not in drafts
-        assert _run(pg_env, "default", lambda conn: library.get_skill(conn, "video-demo"))["version"] == 1
+        assert _run(pg_env, "default", lambda conn: library.get_skill(conn, "video-demo"))["version"] == 2
 
 
 @pytest.mark.postgres

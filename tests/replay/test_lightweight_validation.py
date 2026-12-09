@@ -70,7 +70,7 @@ async def test_only_baseline_completion_does_not_count_as_candidate_completion()
     assert host.contexts == []
 
 
-def test_missing_authorization_stops_after_one_response_and_discloses_known_requirements():
+def test_missing_authorization_stops_after_the_original_query_without_leaking_checks():
     prompts = []
 
     class BlockedHost(Host):
@@ -98,7 +98,7 @@ def test_missing_authorization_stops_after_one_response_and_discloses_known_requ
     pinned = replace(spec(), metadata={"validation_method": "candidate_execution"})
     result = evaluate_spec(pinned, host=BlockedHost(), judge=blocked,
                            feedback=lambda **_: pytest.fail("No repeated authorization simulation"))
-    assert len(prompts) == 1 and "Produce the answer" in prompts[0]
+    assert prompts == [pinned.cases[0]["query"]]
     assert result["cases"][0]["candidate"]["external_blocked"]
     assert result["cases"][0]["candidate"]["status"] == "external_blocked"
 

@@ -5,7 +5,8 @@ from __future__ import annotations
 from uuid import uuid4
 
 from team_skills.commands import enqueue_command
-from team_skills.config import load_skills_config
+from team_skills.config import evidence_thresholds, load_skills_config
+from team_skills.evolution.experience.sources import CURRENT_SKILL_POLICY
 
 from .repository import EvolutionRepository, lock_key
 
@@ -43,14 +44,15 @@ async def experience_tick(services, *, tenant_id: str) -> dict:
         if not sources:
             return {"state": "insufficient_sessions"}
         # The catalog and Candidate scope must match the archives' MA connection.
-        # Start with the oldest source, leaving other connections for later passes.
+        # Start with the newest business Session, leaving other connections for later passes.
         connection_id = sources[0].get("connection_id", "")
         sources = [source for source in sources if source.get("connection_id", "") == connection_id]
         command_id = "experience:auto:" + uuid4().hex
         command, _ = await enqueue_command(
             conn, services, tenant_id=tenant_id, command_id=command_id, kind="skill.experience",
             request={"sources": sources},
-            payload={"operation": "automatic", "sources": sources, "actor": "experience-distillation",
+            payload={"operation": "automatic", "source_policy": CURRENT_SKILL_POLICY,
+                     "sources": sources, "actor": "experience-distillation",
                      "connection_id": connection_id, "config": config.config, "config_revision": config.revision},
         )
         return {"state": "enqueued", "job_id": command["command_id"]}
@@ -93,8 +95,7 @@ async def evolution_tick(services, *, tenant_id: str) -> dict:
                     return {"state": "insufficient_sessions"}
         else:
             counts = await _legacy_counts(conn, services.tx.pool.schema)
-            min_sessions = max(0, int(config.get("min_group_sessions") or 0))
-            min_users = max(0, int(config.get("min_group_users") or 0))
+            min_sessions, min_users = evidence_thresholds(config)
             if (
                 not int(counts["sessions"] or 0)
                 or (min_sessions and int(counts["sessions"] or 0) < min_sessions)
@@ -122,9 +123,11 @@ async def _legacy_counts(conn, schema):
             "THEN 'ma:'||(s.meta->>'ma_connection_id')||':'||(s.meta->>'ma_parent_session_id') "
             "ELSE s.session_id END) AS sessions,count(DISTINCT s.user_id) FILTER "
             "(WHERE s.user_id<>'' AND s.user_id NOT LIKE 'unknown.%' AND "
-            "COALESCE(s.meta->>'user_attribution','')<>'connection_default') AS users, "
+            "COALESCE(s.meta->>'user_attribution','') NOT IN "
+            "('connection_default','identity_unavailable','channel_identity_unavailable')) AS users, "
             "count(DISTINCT (s.meta->>'ma_connection_id',s.meta->>'ma_parent_session_id')) FILTER "
-            "(WHERE (s.user_id='' OR s.user_id LIKE 'unknown.%' OR s.meta->>'user_attribution'='connection_default') "
+            "(WHERE (s.user_id='' OR s.user_id LIKE 'unknown.%' OR s.meta->>'user_attribution' IN "
+            "('connection_default','identity_unavailable','channel_identity_unavailable')) "
             "AND s.meta->>'ma_parent_session_id' IS NOT NULL AND s.meta->>'ma_connection_id' IS NOT NULL) "
             "AS anonymous_ma_sessions "
             f"FROM {schema}.sessions s WHERE (s.decision='valuable' OR "

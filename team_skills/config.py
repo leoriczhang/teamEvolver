@@ -28,7 +28,6 @@ DEFAULT_SKILLS_CONFIG: dict[str, Any] = {
     "runtime_cache_enabled": True,
     "evolution_max_sessions": 100,
     "ma_evidence_ranges": [],
-    "evolution_parallel_groups": 4,
     "min_group_sessions": 2,
     "min_group_users": 2,
     "evolution_trigger_mode": "manual",
@@ -38,7 +37,7 @@ DEFAULT_SKILLS_CONFIG: dict[str, Any] = {
     "experience_max_sessions": 25,
     "experience_topic_planning_max_bytes": 0,
     "auto_evaluate": False,
-    "assessment_timeout_seconds": 600,
+    "assessment_timeout_seconds": None,
     "publish_mode": "manual",
     "bundle_text_extensions": [".py", ".sh", ".md"],
     "bundle_edit_max_bytes": 262144,
@@ -46,6 +45,15 @@ DEFAULT_SKILLS_CONFIG: dict[str, Any] = {
     "bundle_allow_delete": True,
     "bundle_static_checks_enabled": True,
 }
+
+
+def evidence_thresholds(config=None) -> tuple[int, int]:
+    """Resolve the independent Session and known-user minimums for one cycle."""
+    config = config if config is not None else {}
+    return (
+        int(config.get("min_group_sessions", DEFAULT_SKILLS_CONFIG["min_group_sessions"])),
+        int(config.get("min_group_users", DEFAULT_SKILLS_CONFIG["min_group_users"])),
+    )
 
 
 @dataclass(frozen=True)

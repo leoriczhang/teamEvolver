@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from teamEvolver.config import TeamEvolverConfig
 from teamEvolver.config_runtime import ConfigRepository
+from teamEvolver.database.schema_runner import discover_migrations
 from teamEvolver.runtime.capacity import TenantCapacity
 from teamEvolver.runtime.leases import LeaseGuard
 from teamEvolver.runtime.repository import ResourceLeaseRepository, WorkerTaskRepository
@@ -60,22 +61,54 @@ def test_runtime_api_cas_validation_and_tenant_isolation(pg_env):
         assert initial.status_code == 200
         assert initial.json()["config"] == asdict(TenantCapacity())
         changed = http.put(url, json={"expected_revision": 1, "config": {
-            "analysis_concurrency": 4, "llm_max_concurrency": 16,
+            "analysis_concurrency": 40, "llm_max_concurrency": 64,
+            "llm_request_timeout_seconds": 3600,
         }})
         assert changed.status_code == 200 and changed.json()["revision"] == 2
-        assert changed.json()["config"]["analysis_concurrency"] == 4
-        assert changed.json()["config"]["llm_max_concurrency"] == 16
+        assert changed.json()["config"]["analysis_concurrency"] == 40
+        assert changed.json()["config"]["llm_max_concurrency"] == 64
+        assert changed.json()["config"]["llm_request_timeout_seconds"] == 3600
         assert http.put(url, json={"expected_revision": 1, "config": {"analysis_concurrency": 2}}).status_code == 409
-        for invalid in ({"analysis_concurrency": 0}, {"llm_max_concurrency": True}, {"llm_max_concurrency": 17},
+        for invalid in ({"analysis_concurrency": 0}, {"llm_max_concurrency": True}, {"llm_request_timeout_seconds": -1},
                         {"llm_max_concurrency": 8, "llm_queue_capacity": 2}, {"unknown": 1}):
             assert http.put(url, json={"expected_revision": 2, "config": invalid}).status_code == 400
         assert http.get("/api/tenants/beta/runtime-config").status_code == 403
-        assert http.get(url).json()["config"]["analysis_concurrency"] == 4
+        assert http.get(url).json()["config"]["analysis_concurrency"] == 40
+        cleared = http.put(url, json={"expected_revision": 2, "config": {"llm_max_concurrency": None}})
+        assert cleared.json()["config"]["llm_max_concurrency"] is None
 
     async def beta(conn):
         return (await services.extras["config_repo"].read_tenant_module(conn, "runtime")).config
 
     assert pg_env.tx.run_tenant_tx("beta", beta, timeout=30) == {}
+
+
+@pytest.mark.asyncio
+async def test_legacy_migration_removes_inherited_values_and_retains_tenant_limits(pg_env):
+    repo = ConfigRepository(pg_env.tx)
+    async with pg_env.tx.tenant_tx("alpha") as conn:
+        for module, config in (
+            ("runtime", {"analysis_concurrency": 2, "llm_max_concurrency": 12, "llm_queue_capacity": 64}),
+            ("skills", {"assessment_timeout_seconds": 900, "evolution_parallel_groups": 12}),
+            ("replay", {"concurrency": 2, "timeout_seconds": 90}),
+        ):
+            row = await repo.read_tenant_module(conn, module)
+            await repo.write_tenant_module(conn, module=module, expected_revision=row.revision, config=config)
+
+    migration = next(m for m in discover_migrations() if m.version == 30)
+    async with pg_env.tx.admin_tx() as conn:
+        await conn.execute(migration.sql.replace("{schema}", pg_env.schema))
+
+    async with pg_env.tx.tenant_tx("alpha") as conn:
+        expected = {
+            "runtime": {"llm_max_concurrency": 12, "evolution_parallel_groups": 12},
+            "skills": {"assessment_timeout_seconds": 900},
+            "replay": {"timeout_seconds": 90},
+        }
+        for module, config in expected.items():
+            row = await repo.read_tenant_module(conn, module)
+            assert row.config == config
+            assert row.revision == 3
 
 
 @pytest.mark.asyncio

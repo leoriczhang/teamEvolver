@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+from contextlib import nullcontext
 from dataclasses import replace
 
 from team_replay._util import stable_hash
@@ -16,6 +17,7 @@ from team_replay.historical import HistoricalReplayPending, waiting_result
 from team_replay.policy import select_replay_cases
 from team_replay.runner import aggregate_results
 from team_replay.runtime_matrix import evaluate_runtime_compatibility
+from teamEvolver.runtime.blocking import run_blocking
 
 
 class TrueReplayValidator:
@@ -33,7 +35,8 @@ class TrueReplayValidator:
         if not spec.cases:
             return {"verdict": "inconclusive", "runtime_gate": {"status": "inconclusive"}}
         saved = dict(cached or {})
-        semaphore = asyncio.Semaphore(min(2, max(1, int(config.get("concurrency", 2)))))
+        concurrency = config.get("concurrency")
+        semaphore = asyncio.Semaphore(concurrency) if concurrency else nullcontext()
         selected = select_replay_cases(job.get("replay_cases") or [])
         method = job.get("validation_method", "full_ab")
         lightweight = method == "candidate_execution"
@@ -61,7 +64,7 @@ class TrueReplayValidator:
                        for branch in (("candidate",) if lightweight else ("baseline", "candidate"))):
                     rejudge = getattr(self.gateway, "rejudge", None)
                     if rejudge:
-                        result = await asyncio.to_thread(rejudge, spec, case_index=index, result=result)
+                        result = await run_blocking(rejudge, spec, case_index=index, result=result)
                 pairs = result.get("cases") or []
                 if not result.get("comparison") and len(pairs) == 1 and result.get("checklist"):
                     result = {**result, "comparison": compare_replay_pair(
@@ -86,13 +89,13 @@ class TrueReplayValidator:
                         if result is None:
                             return window, None
                     else:
-                        result = await asyncio.to_thread(
+                        result = await run_blocking(
                             self.gateway.evaluate, spec, case_index=index,
                             timeout_seconds=int(job.get("execution_timeout_seconds", config.get(
                                 "timeout_seconds", config.get("replay_timeout_seconds",
                                                               DEFAULT_REPLAY_CONFIG["timeout_seconds"]),
                             ))),
-                            max_interactions=min(2 if lightweight else 20, max(1, spec.limits["max_interactions"])),
+                            max_interactions=spec.limits["max_interactions"],
                         )
                 except Exception as exc:
                     result = {

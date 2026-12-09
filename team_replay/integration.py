@@ -61,5 +61,5 @@ async def host_for(payload, services, tenant_id, *, task=None):
             tenant_id, lambda conn: ArtifactStore(services.tx, tenant_id).load(conn, ref), timeout=30,
         )
 
-    harness = {**harness, "load_artifact": load_artifact}
+    harness = {**harness, "tenant_id": tenant_id, "load_artifact": load_artifact}
     return FixedHost(factory, harness)

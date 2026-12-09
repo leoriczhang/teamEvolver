@@ -40,7 +40,7 @@ Evidence 和同源 Case，不恢复已归档的旧候选、Evidence 或自动数
 
 ### POST /api/skill-evolution/experience
 
-租户管理员指定 1–10 个可读的 Session 归档 ID、已发布的目标 `target_skill` 和可选的 `connection_id`。接口返回 `202`，并创建 `skill.experience` 任务，固定归档内容引用、哈希和配置。任务提炼可复用的交互、模型做法和结果检查，保留 Markdown 草稿及来源轮次，不运行正式进化规划，也不自动发布。
+租户管理员指定 1–10 个可读的 Session 归档 ID、已发布的目标 `target_skill` 和可选的 `connection_id`，手动从历史会话提炼。归档须来自目标 Skill 所在的同一连接；未传连接时按归档推断。这条路径可使用旧版本会话。接口返回 `202` 并固定归档引用、哈希及配置，结果保留 Markdown 和来源轮次，不自动发布。
 
 如果目标 Skill 存在待审候选或缺少按需经验入口，草稿仍可查看。用 `{"draft_job_id":"experience:..."}` 重试把已有草稿送入审核，无需再调用模型。
 
@@ -66,7 +66,7 @@ Evidence 和同源 Case，不恢复已归档的旧候选、Evidence 或自动数
 
 | 参数 | 说明 |
 | --- | --- |
-| `scope` | `open`（默认，含 `validating`）、`processed`、`all` |
+| `scope` | `open`（默认，含 `validating`）、`processed`、`published`（仅已发布，按实际发布时间倒序）、`all` |
 | `limit` | 1–200，默认 20 |
 | `offset` | ≥0 |
 | `compact` | `true` 时省略大字段 |
@@ -79,7 +79,7 @@ Evidence 和同源 Case，不恢复已归档的旧候选、Evidence 或自动数
 
 ### GET /api/skill-candidates/{candidate_id}/detail
 
-Candidate 详情：Skill 名称、基线版本、revision、bundle、变更说明、证据 Session、最近一次评估结果与事件历史。
+Candidate 详情：Skill 名称、基线版本、revision、bundle、变更说明、证据 Session、最近一次评估结果与事件历史。`source_datasets` 仅列出当前候选修订的可见来源数据集；`published_version` 对应已发布的正式版本。
 
 `include_replay` 默认 `true`，返回完整回放。控制台首次打开使用 `include_replay=false`，保留技能正文、差异、Checklist 逐项判定和客观结论，省略完整回放轨迹；`evaluation.replay_details_omitted=true` 表示可按需加载完整回放。详情中的存量评估标记为 `cached=true`。轮询仅复用 revision 与 `updated_at` 均一致的详情；详情加载中或请求失败时显示明确状态。
 
@@ -120,12 +120,13 @@ Candidate 详情：Skill 名称、基线版本、revision、bundle、变更说�
 | mode | 行为 |
 | --- | --- |
 | `auto` | 正式变更须完整 A/B 通过；经验变更须先完成同一 revision 的轻量检查，再由管理员审核发布 |
+| `confirm` | 管理员确认发布指定 `candidate_revision`，可填写 `confirmation_reason`。仍检查文件与当前基线，保留该内容发布时已有的回放结论。 |
 
 验证固定当前 Evidence、候选文件树、Replay Adapter revision 与 `replay` 模块配置。执行配置
 或用例缺失时无法通过 A/B 门禁。
 相同候选与执行指纹的完成记录直接复用。只有 `open` 状态的 Candidate 可以提交。
 
-发布为独立后台操作。受门禁阻止时保留详情并显示原因。
+发布为独立后台操作。受门禁阻止时保留详情并显示原因。发布后的 `publication` 独立记录内容来源、自动或手动触发、同包 Checklist 结论和回放记录。未完成和未判定的回放保留在详情，不计入通过比例。
 
 ### POST /api/skill-candidates/{candidate_id}/reject
 
@@ -172,7 +173,7 @@ Prompt 覆盖与阶段模型设置保存在租户 `skills` 模块配置的 `prom
 | `bundle_edit_max_bytes` | 262144 | 单个可编辑文件上限 |
 | `bundle_prompt_max_bytes` | 786432 | 放入 Prompt 的 bundle 上限 |
 | `auto_evaluate` | false | Candidate 生成后自动提交评估 |
-| `assessment_timeout_seconds` | 600 | `validation` 下的模型审阅总时限，整数 30–1800 秒 |
+| `assessment_timeout_seconds` | `null` | `validation` 下的模型审阅时限；`null` 为不限，也可设正整数秒 |
 | `publish_mode` | manual | 验证通过后自动发布或等待人工审核 |
 
 `assessment_timeout_seconds` 按租户保存，随验证命令的配置 revision 固定；修改仅影响新受理任务。

@@ -158,8 +158,6 @@ async def bounded_evidence(
             {"record_id": f"{depth}:{idx}", **record}
             for idx, record in enumerate(_records(current))
         ]
-        slots = asyncio.Semaphore(4)
-
         async def summarize_batch(index, batch):
             options = dict(call_options or {})
             messages = [
@@ -194,14 +192,13 @@ async def bounded_evidence(
                 # model's output budget. Retry just this chunk with more room;
                 # validated siblings are kept and never sent again.
                 options["max_tokens"] = 8192 * (2 ** attempt)
-                async with slots:
-                    raw = await llm.chat(
-                        messages,
-                        **options, trace_name=f"{trace_name}.evidence",
-                        trace_tags=["evidence", "bounded"],
-                        trace_metadata={"depth": depth, "batch": index, "records": len(batch),
-                                        "summary_attempt": attempt + 1},
-                    )
+                raw = await llm.chat(
+                    messages,
+                    **options, trace_name=f"{trace_name}.evidence",
+                    trace_tags=["evidence", "bounded"],
+                    trace_metadata={"depth": depth, "batch": index, "records": len(batch),
+                                    "summary_attempt": attempt + 1},
+                )
                 try:
                     summary = _validate_summary(raw, batch)
                     break

@@ -26,6 +26,7 @@ const SOURCE_MISSING: Record<string, string> = {
   requires_materials: "原始材料或共享工作区输入无法核实",
   no_self_contained_task: "原会话不能独立执行，或证据不足",
   source_or_checklist_unverified: "原会话或验收项引用未通过核验",
+  source_checklist_coverage_missing: "没有同时覆盖原始需求与候选进化点的可评估验收项",
   source_preparation_unavailable: "本次未能完成用例准备",
   duplicate_source_input: "与本组另一条来源使用同一任务和素材，已合并计数",
   historical_regression_overlap: "与历史回归使用同一原题，本次只执行一次",
@@ -44,7 +45,7 @@ function Pager({ page, total, onChange }: { page: number; total: number; onChang
 function Status({ status }: { status: string }) {
   const labels: Record<string, string> = {
     queued: "排队中", running: "运行中", cancelling: "停止中", cancelled: "已停止", interrupted: "已中断",
-    completed: "完成", succeeded: "完成", failed: "执行失败", skipped: "未执行",
+    completed: "完成", succeeded: "完成", failed: "执行失败", skipped: "未执行", assessment_pending: "证据不足",
   };
   return <Pill tone={["completed", "succeeded"].includes(status) ? "green" : status === "failed" ? "red" : isActiveRun(status) ? "blue" : "gray"}>{labels[status] || status}</Pill>;
 }
@@ -241,9 +242,9 @@ function DatasetContents({ datasetId, active, directoryRevision, onBack, onChang
   const datasetAvailable = !!data && !notFound;
   const generated = data?.source?.kind === "candidate_source";
   const candidateLink = data?.source?.candidate_id
-    ? `?view=dashboard&tab=candidates&candidate=${encodeURIComponent(data.source.candidate_id)}`
-    : "?view=dashboard&tab=candidates";
-  const forReview = generated || data?.source?.kind === "candidate_change_source";
+    ? `?view=candidates&candidate=${encodeURIComponent(data.source.candidate_id)}`
+    : "?view=candidates";
+  const forReview = !!data && datasetPurpose(data) === "candidate_source";
   useEffect(() => {
     if (data) onPurposeResolved?.(datasetPurpose(data));
   }, [data, onPurposeResolved]);
@@ -348,10 +349,10 @@ function DatasetContents({ datasetId, active, directoryRevision, onBack, onChang
           {forReview ? <Button size="sm" asChild><a href={candidateLink}>前往候选评审</a></Button>
             : <Button size="sm" disabled={!data?.case_count || hasActive}
                 onClick={() => setRunning(true)}><Repeat2 className="size-4" />批量重回放</Button>}
-          {!generated && <Button size="sm" variant="outline" disabled={!data || hasActive}
+          {!forReview && <Button size="sm" variant="outline" disabled={!data || hasActive}
             onClick={() => setAdding(true)}><Plus className="size-4" />添加 Session</Button>}
           <Button size="sm" variant="outline" disabled={!data || downloadBusy} onClick={download}><Download className="size-4" />{downloadBusy ? "导出中…" : "导出 ZIP"}</Button>
-          {!generated && <Button size="sm" variant="ghost" disabled={!data || hasActive}
+          {!forReview && <Button size="sm" variant="ghost" disabled={!data || hasActive}
             onClick={() => setEditing(true)}><Pencil className="size-4" />编辑</Button>}
         </div>
       </header>
@@ -363,6 +364,26 @@ function DatasetContents({ datasetId, active, directoryRevision, onBack, onChang
         <div><dt>创建时间</dt><dd>{fmtTime(data?.created_at)}</dd></div>
       </dl>
     </section>
+    {!!data?.source?.superseded_by?.length && <details className="workspace-panel dataset-coverage" open>
+      <summary>此批次已拆分，原修订和回放仍保留</summary>
+      <ul>{data.source.superseded_by.map(id => <li key={id}>
+        <a className="text-accent underline" href={`?view=datasets&dataset=${encodeURIComponent(id)}`}>{id}</a>
+      </li>)}</ul>
+    </details>}
+    {!!data?.source?.linked_regressions?.length && <details className="workspace-panel dataset-coverage" open>
+      <summary>复用历史原题 · {data.source.linked_regressions.length} 条</summary>
+      <ul>{data.source.linked_regressions.map(item => <li key={`${item.dataset_id}:${item.case_id}`}>
+        <a className="text-accent underline" href={`?view=datasets&dataset=${encodeURIComponent(item.dataset_id)}`}>
+          {item.dataset_name}
+        </a>{` · r${item.revision} · ${item.case_id}`}
+      </li>)}</ul>
+    </details>}
+    {!!data?.source?.duplicate_sources?.length && <details className="workspace-panel dataset-coverage">
+      <summary>重复来源 · {data.source.duplicate_sources.length} 条</summary>
+      <ul>{data.source.duplicate_sources.map(item => <li key={item.source_case_id}>
+        {item.native_session_id || item.source_case_id}{` · 归入 ${item.representative_case_id}`}
+      </li>)}</ul>
+    </details>}
     {!!data?.source?.missing?.length && <details className="workspace-panel dataset-coverage" open>
       <summary>未覆盖来源 · {data.source.missing.length}</summary>
       <ul>
@@ -383,10 +404,10 @@ function DatasetContents({ datasetId, active, directoryRevision, onBack, onChang
         <td className={td}><button className="block max-w-[180px] truncate font-mono text-xs text-accent" title={row.provenance.trace_id || row.provenance.session_id} onClick={() => openCase(row.case_id)}>{row.provenance.trace_id || row.provenance.session_id}</button><div className="mt-1 text-xs text-muted-foreground">{row.metadata.user_alias || "—"}</div></td>
         <td className={`${td} whitespace-nowrap text-xs`}><div>{fmtTime(row.provenance.timestamp)}</div><div className="mt-1 text-muted-foreground">拉取 {fmtTime(row.provenance.ingested_at)}</div></td>
         <td className={td}><div className="flex max-w-[200px] flex-wrap gap-1">{row.skill_ids.length ? row.skill_ids.map(skill => <Pill key={skill} tone="blue">{skill}</Pill>) : "—"}</div></td>
-        <td className={td}><div className="flex gap-1"><Button variant="ghost" size="icon-sm" disabled={busyCase === row.case_id} aria-label={`查看 Case ${row.provenance.session_id}`} onClick={() => openCase(row.case_id)}><Eye className="size-4" /></Button>{!generated && <Button variant="ghost" size="icon-sm" className="text-destructive" disabled={hasActive || busyCase === row.case_id} aria-label={`移除 Case ${row.provenance.session_id}`} onClick={() => removeCase(row)}><Trash2 className="size-4" /></Button>}</div></td>
+        <td className={td}><div className="flex gap-1"><Button variant="ghost" size="icon-sm" disabled={busyCase === row.case_id} aria-label={`查看 Case ${row.provenance.session_id}`} onClick={() => openCase(row.case_id)}><Eye className="size-4" /></Button>{!forReview && <Button variant="ghost" size="icon-sm" className="text-destructive" disabled={hasActive || busyCase === row.case_id} aria-label={`移除 Case ${row.provenance.session_id}`} onClick={() => removeCase(row)}><Trash2 className="size-4" /></Button>}</div></td>
       </tr>)}</tbody></table></div>
       {!data?.cases.length && <Empty>{!data ? "加载 Case 中…" : search ? "没有匹配的 Case"
-        : generated ? "没有可回放的来源，请查看未覆盖原因。" : "数据集为空，可添加 Session"}</Empty>}
+        : forReview ? "本组无新增用例，请查看关联的历史原题和未覆盖来源。" : "数据集为空，可添加 Session"}</Empty>}
       <Pager page={page} total={data?.total || 0} onChange={setPage} />
     </Box>
     {!forReview && <Box>
@@ -399,7 +420,7 @@ function DatasetContents({ datasetId, active, directoryRevision, onBack, onChang
             {runId && !runs.some(r => r.run_id === runId) && <option value={runId}>{runId}</option>}
             {runs.map(r => <option key={r.run_id} value={r.run_id}>{fmtTime(r.created_at)} · {r.run_id.slice(-8)}</option>)}
           </select>
-          {run && <><Status status={run.status} /><span className="text-muted-foreground">进度 {run.completed}/{run.total} · 成功 {run.succeeded} · 失败 {run.failed} · 未执行 {run.skipped}</span>
+          {run && <><Status status={run.status} /><span className="text-muted-foreground">进度 {run.completed}/{run.total} · 成功 {run.succeeded} · 失败 {run.failed}{!!run.unassessed && ` · 证据不足 ${run.unassessed}`} · 未执行 {run.skipped}</span>
             {run.finished_at && <span className="text-xs text-muted-foreground">结束于 {fmtTime(run.finished_at)}</span>}
             {isActiveRun(run.status) && <Button size="sm" variant="outline" disabled={stopping || run.status === "cancelling"} onClick={stop}><Square className="size-3" />停止</Button>}
           </>}
@@ -413,13 +434,13 @@ function DatasetContents({ datasetId, active, directoryRevision, onBack, onChang
               <td className={td}><Status status={row.status} /></td><td className={td}>{row.success == null ? <span className="text-muted-foreground">未判定</span> : <Pill tone={row.success ? "green" : "red"}>{row.success ? "成功" : "未通过"}</Pill>}</td>
               <td className={td}>{row.replay_trace_id ? <button className="max-w-[160px] truncate font-mono text-xs text-accent" title={row.replay_trace_id} onClick={() => openResult(row.case_id)}>{row.replay_trace_id}</button> : "—"}</td>
               <td className={td}><button className="max-w-[160px] truncate font-mono text-xs text-accent" title={row.trace_id || row.session_id} onClick={() => openCase(row.case_id, true)}>{row.trace_id || row.session_id}</button></td>
-              <td className={td}><Button variant="ghost" size="sm" disabled={busyCase === row.case_id || !["completed", "failed", "skipped"].includes(row.status)} onClick={() => openResult(row.case_id)}>结果</Button></td>
+              <td className={td}><Button variant="ghost" size="sm" disabled={busyCase === row.case_id || !["completed", "failed", "skipped", "assessment_pending"].includes(row.status)} onClick={() => openResult(row.case_id)}>结果</Button></td>
             </tr>)}</tbody></table></div><Pager page={runPage} total={run.total} onChange={setRunPage} /></>}
       </>}
     </Box>}
     {adding && data && <DatasetSelectionDialog appendTo={data} onClose={() => setAdding(false)} onSaved={() => { setAdding(false); onChanged(); }} />}
     {editing && data && <MetadataDialog dataset={data} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); onChanged(); }} />}
-    {selectedCase && <CaseDialog datasetCase={selectedCase} revision={data?.revision} path={path} readOnly={generated || hasActive || historicalItem} onClose={() => setSelectedCase(null)} onSaved={() => { setSelectedCase(null); setTick(t => t + 1); }} />}
+    {selectedCase && <CaseDialog datasetCase={selectedCase} revision={data?.revision} path={path} readOnly={forReview || hasActive || historicalItem} onClose={() => setSelectedCase(null)} onSaved={() => { setSelectedCase(null); setTick(t => t + 1); }} />}
     {running && <RunDialog path={path} count={data?.case_count || 0} onClose={() => setRunning(false)} onStarted={value => { setRunning(false); setRunId(value.run_id); setRunPage(1); setRunListPage(1); setRun(value); setRunTick(t => t + 1); }} />}
     {result && <ResultDialog result={result} onClose={() => setResult(null)} />}
   </div>;
@@ -446,14 +467,29 @@ function CaseDialog({ datasetCase, revision, path, readOnly, onClose, onSaved }:
   const [outputChecks, setOutputChecks] = useState(datasetCase.checks.filter(check => check.kind === "output").map(check => check.text).join("\n"));
   const [trajectoryChecks, setTrajectoryChecks] = useState(datasetCase.checks.filter(check => check.kind === "trajectory").map(check => check.text).join("\n"));
   const [busy, setBusy] = useState(false);
+  const evidenceLabels = { text: "回复", artifact: "交付文件", image: "画面", video: "连续画面", audio: "音频", audio_video: "音画对照" };
   async function save() {
     setBusy(true);
     const output = outputChecks.split("\n").map(text => text.trim()).filter(Boolean);
     const trajectory = trajectoryChecks.split("\n").map(text => text.trim()).filter(Boolean);
-    const checks = [
-      ...output.map((text, index) => ({ id: `R${String(index + 1).padStart(2, "0")}`, kind: "output", text })),
-      ...trajectory.map((text, index) => ({ id: `T${String(index + 1).padStart(2, "0")}`, kind: "trajectory", text })),
-    ];
+    const occupied = new Set(datasetCase.checks.map(item => item.id));
+    const preserve = (kind: "output" | "trajectory", texts: string[]) => {
+      const prior = datasetCase.checks.filter(item => item.kind === kind);
+      const unchanged = new Set(texts);
+      const used = new Set<string>();
+      return texts.map((text, index) => {
+        const current = prior.find(item => item.text === text && !used.has(item.id));
+        const edited = prior.length === texts.length && !unchanged.has(prior[index].text) && !used.has(prior[index].id)
+          ? prior[index] : null;
+        const check = current || edited;
+        if (check) { used.add(check.id); return { ...check, text }; }
+        let id = `${kind === "output" ? "R" : "T"}${index + 1}`;
+        while (occupied.has(id)) id += "_";
+        occupied.add(id);
+        return { id, kind, text };
+      });
+    };
+    const checks = [...preserve("output", output), ...preserve("trajectory", trajectory)];
     try { await api(`${path}/cases/${datasetCase.case_id}`, jsonBody({ query, checks, expected_revision: revision }, "PATCH")); toastOk("重回放 Case 已更新"); onSaved(); }
     catch (e: any) { toastErr("保存失败", e.message); }
     finally { setBusy(false); }
@@ -463,6 +499,11 @@ function CaseDialog({ datasetCase, revision, path, readOnly, onClose, onSaved }:
     <label className="space-y-2">初始 Query<Textarea aria-label="初始 Query" className="min-h-[120px]" disabled={readOnly} value={query} onChange={e => setQuery(e.target.value)} /></label>
     <label className="space-y-2">输出 Checklist（每行一条）<Textarea aria-label="输出 Checklist" className="min-h-[140px]" disabled={readOnly} value={outputChecks} onChange={e => setOutputChecks(e.target.value)} /></label>
     <label className="space-y-2">轨迹 Checklist（每行一条）<Textarea aria-label="轨迹 Checklist" className="min-h-[120px]" disabled={readOnly} value={trajectoryChecks} onChange={e => setTrajectoryChecks(e.target.value)} /></label>
+    {datasetCase.checks.some(check => check.evidence_mode) && <details className="rounded-lg border p-3">
+      <summary className="cursor-pointer font-semibold">逐项核验方式</summary>
+      <ul className="mt-2 space-y-2 text-sm">{datasetCase.checks.map(check => check.evidence_mode &&
+        <li key={check.id}><Pill tone="blue">{evidenceLabels[check.evidence_mode]}</Pill> {check.text}</li>)}</ul>
+    </details>}
     <details className="rounded-lg border p-3"><summary className="cursor-pointer font-semibold">原始 Session 快照</summary>
       {(datasetCase.provenance.session_snapshot?.turns || []).map((turn: any, index: number) => <div className="mt-3 space-y-2 border-t pt-3" key={index}><p className="text-xs font-semibold text-muted-foreground">第 {index + 1} 轮</p><p className="whitespace-pre-wrap break-words">{turn.prompt_text || "—"}</p><p className="whitespace-pre-wrap break-words rounded bg-muted/50 p-3">{turn.response_text || "—"}</p></div>)}
       <details className="mt-3"><summary className="cursor-pointer text-xs text-muted-foreground">完整 JSON（含工具调用）</summary><pre className="mt-2 max-h-[300px] overflow-auto whitespace-pre-wrap break-all text-xs">{JSON.stringify(datasetCase.provenance.session_snapshot, null, 2)}</pre></details>
@@ -471,9 +512,9 @@ function CaseDialog({ datasetCase, revision, path, readOnly, onClose, onSaved }:
   </DialogContent></Dialog>;
 }
 function RunDialog({ path, count, onClose, onStarted }: { path: string; count: number; onClose: () => void; onStarted: (run: DatasetRun) => void }) {
-  const [concurrency, setConcurrency] = useState(2);
-  const [timeout, setTimeoutValue] = useState(0);
-  const [interactions, setInteractions] = useState(20);
+  const [concurrency, setConcurrency] = useState<number | undefined>();
+  const [timeout, setTimeoutValue] = useState<number | undefined>();
+  const [interactions, setInteractions] = useState<number | undefined>();
   const [busy, setBusy] = useState(false);
   async function start() {
     setBusy(true);
@@ -482,22 +523,25 @@ function RunDialog({ path, count, onClose, onStarted }: { path: string; count: n
     finally { setBusy(false); }
   }
   return <Dialog open onOpenChange={open => !open && !busy && onClose()}><DialogContent><DialogTitle>批量重回放 · {count} 条</DialogTitle>
-    <DialogDescription>双方分别持续执行到全部完成条件满足，再比较效率。默认不设总时限，可在运行中取消。达到轮数或自定义时间上限仍未完成时，结果为未定。运行过程会调用 Agent 和模型。</DialogDescription>
-    <label className="space-y-2">并发数<Input type="number" aria-label="并发数" min={1} max={2} value={concurrency} onChange={e => setConcurrency(Number(e.target.value))} /></label>
-    <label className="space-y-2">分支总时限（秒，0 为不限）<Input type="number" aria-label="分支总时限" min={0} step={30} value={timeout} onChange={e => setTimeoutValue(Number(e.target.value))} /></label>
-    <label className="space-y-2">最多交互轮数<Input type="number" aria-label="最多交互轮数" min={1} max={20} value={interactions} onChange={e => setInteractions(Number(e.target.value))} /></label>
-    <div className="flex justify-end gap-2"><Button variant="outline" disabled={busy} onClick={onClose}>取消</Button><Button disabled={busy || !Number.isInteger(concurrency) || concurrency < 1 || concurrency > 2 || !Number.isInteger(timeout) || timeout < 0 || (timeout > 0 && timeout < 30) || !Number.isInteger(interactions) || interactions < 1 || interactions > 20} onClick={start}>{busy ? "提交中…" : "开始重回放"}</Button></div>
+    <DialogDescription>留空沿用租户设置，默认不限。可为本次回放填写限制，填 0 表示不限。</DialogDescription>
+    <label className="space-y-2">并发数<Input type="number" aria-label="并发数" min={0} placeholder="沿用租户设置" value={concurrency ?? ""} onChange={e => setConcurrency(e.target.value === "" ? undefined : e.target.valueAsNumber)} /></label>
+    <label className="space-y-2">分支总时限（秒）<Input type="number" aria-label="分支总时限" min={0} placeholder="沿用租户设置" value={timeout ?? ""} onChange={e => setTimeoutValue(e.target.value === "" ? undefined : e.target.valueAsNumber)} /></label>
+    <label className="space-y-2">交互轮数上限<Input type="number" aria-label="交互轮数上限" min={0} placeholder="沿用租户设置" value={interactions ?? ""} onChange={e => setInteractions(e.target.value === "" ? undefined : e.target.valueAsNumber)} /></label>
+    <div className="flex justify-end gap-2"><Button variant="outline" disabled={busy} onClick={onClose}>取消</Button><Button disabled={busy || [concurrency, timeout, interactions].some(value => value !== undefined && (!Number.isSafeInteger(value) || value < 0))} onClick={start}>{busy ? "提交中…" : "开始重回放"}</Button></div>
   </DialogContent></Dialog>;
 }
 function ResultDialog({ result, onClose }: { result: Record<string, any>; onClose: () => void }) {
+  const unassessed = result.status === "assessment_pending" || !!result.checklist_report?.unassessed_count;
   return <Dialog open onOpenChange={open => !open && onClose()}><DialogContent className="sm:max-w-[900px] max-h-[90vh] overflow-y-auto"><DialogTitle>重回放结果</DialogTitle><DialogDescription>{result.request_id || "此条未生成重回放 Trace"}</DialogDescription>
-    <div className="flex flex-wrap gap-3 text-sm"><Pill tone={result.completed ? "green" : result.ok ? "amber" : "red"}>{result.completed ? "Checklist 通过" : result.ok ? "Checklist 未通过" : "未完成执行"}</Pill><span>交互 {result.interaction_turns ?? "—"} 轮</span><span>用时 {result.elapsed_seconds ?? "—"} 秒</span></div>
+    <div className="flex flex-wrap gap-3 text-sm"><Pill tone={result.completed ? "green" : unassessed ? "gray" : result.ok ? "amber" : "red"}>{result.completed ? "Checklist 通过" : unassessed ? "Checklist 证据不足" : result.ok ? "Checklist 未通过" : "未完成执行"}</Pill><span>交互 {result.interaction_turns ?? "—"} 轮</span><span>用时 {result.elapsed_seconds ?? "—"} 秒</span></div>
     {result.error && <p className="whitespace-pre-wrap text-destructive">{result.error}</p>}
     <p className="whitespace-pre-wrap break-words rounded-lg bg-muted/40 p-4">{result.final_response || "暂无最终回复"}</p>
     <details open className="rounded-lg border p-3"><summary className="cursor-pointer font-semibold">Checklist 判定</summary>
       {result.checklist_report?.items?.length ? <ul className="mt-3 space-y-3">
         {result.checklist_report.items.map((entry: any, index: number) => <li key={entry.id || index} className="space-y-1 border-b pb-3 last:border-0">
-          <div className="flex items-start gap-2"><Pill tone={entry.satisfied ? "green" : "red"}>{entry.satisfied ? "通过" : "未通过"}</Pill><span className="whitespace-pre-wrap">{entry.text || entry.requirement || entry.id}</span></div>
+          <div className="flex items-start gap-2"><Pill tone={entry.satisfied ? "green" : entry.status === "unassessed" ? "gray" : "red"}>
+            {entry.satisfied ? "通过" : entry.status === "unassessed" ? "证据不足" : "未通过"}
+          </Pill><span className="whitespace-pre-wrap">{entry.text || entry.requirement || entry.id}</span></div>
           {(entry.evidence || entry.reason) && <p className="whitespace-pre-wrap text-xs text-muted-foreground">{typeof (entry.evidence || entry.reason) === "string" ? entry.evidence || entry.reason : JSON.stringify(entry.evidence || entry.reason)}</p>}
         </li>)}
       </ul> : <p className="mt-3 text-sm text-muted-foreground">{result.checklist_report?.judge === "unavailable" ? "裁判不可用，未能判定完成情况。" : "暂无逐项判定详情。"}</p>}

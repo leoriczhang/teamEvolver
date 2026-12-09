@@ -184,7 +184,7 @@ class MemoryTrueReplayRunner:
         normalized_checklist = self._normalize_checklist(checklist)
         if not normalized_checklist:
             raise ValueError("at least one checklist item is required")
-        interactions = max(1, min(20, int(max_interactions or DEFAULT_REPLAY_CONFIG["max_interactions"])))
+        interactions = max(0, int(max_interactions))
         timeout = max(30, min(1800, int(timeout_seconds or 600)))
 
         session = self._select_source_session(source_session_id)
@@ -227,7 +227,6 @@ class MemoryTrueReplayRunner:
             "progressive_disclosure": {
                 "enabled": True,
                 "initial_visibility": "query_only",
-                "batch_size": 4,
                 "stop_when": "all_checklist_items_satisfied",
             },
             "execution_manifest": manifest,

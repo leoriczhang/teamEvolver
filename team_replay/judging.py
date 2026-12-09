@@ -1,22 +1,28 @@
-"""Independent Checklist judge and user simulator with bounded model calls."""
+"""Independent Checklist judge and user simulator."""
 
 from __future__ import annotations
 
 import asyncio
 import json
 import re
+import subprocess
 import threading
-from concurrent.futures import ThreadPoolExecutor
+import time
 from typing import Any, Callable, Mapping
 from urllib.parse import urlsplit
 
+from teamEvolver.llm import _dispatcher_for
 from teamEvolver.prompts.replay.continuations import FEEDBACK_RETRY, JSON_SCHEMA_HEADER, JUDGE_RETRY
 from teamEvolver.prompts.replay.templates import (
     FEEDBACK_SYSTEM,
+    JUDGE_DISCLOSURE_SYSTEM,
     JUDGE_SYSTEM,
+    MEDIA_JUDGE_INSTRUCTIONS,
 )
 
-from .policy import normalize_checklist_report
+from .datasets.historical_inputs import archived_user_text, first_request
+from .media_judge import AV_MODEL, MEDIA_MODES, prepare_media
+from .policy import normalize_checklist_report, pending_disclosure_items
 from .trace_evidence import prepare_judge_payload
 from .visual_prompt import judge_content
 
@@ -27,8 +33,10 @@ JUDGE_SCHEMA = {
     "properties": {
         "items": {"type": "array", "items": {
             "type": "object", "additionalProperties": False,
-            "required": ["id", "satisfied", "evidence"],
-            "properties": {"id": {"type": "string"}, "satisfied": {"type": "boolean"}, "evidence": {"type": "string"}},
+            "required": ["id", "satisfied", "status", "evidence"],
+            "properties": {"id": {"type": "string"}, "satisfied": {"type": "boolean"},
+                           "status": {"enum": ["passed", "failed", "unassessed"]},
+                           "evidence": {"type": "string"}},
         }},
         "all_satisfied": {"type": "boolean"},
         "positive_observations": {"type": "array", "items": {"type": "string"}},
@@ -38,15 +46,25 @@ JUDGE_SCHEMA = {
     },
 }
 FEEDBACK_SCHEMA = {
-    "type": "object", "additionalProperties": False, "required": ["message"],
-    "properties": {"message": {"type": "string", "minLength": 1}},
+    "type": "object", "additionalProperties": False, "required": ["message", "coverage"],
+    "properties": {"message": {"type": "string", "minLength": 1},
+                   "coverage": {"type": "array", "items": {
+                       "type": "object", "additionalProperties": False, "required": ["id", "quote"],
+                       "properties": {"id": {"type": "string"}, "quote": {"type": "string", "minLength": 1}},
+                   }}},
+}
+DISCLOSURE_SCHEMA = {
+    "type": "object", "additionalProperties": False,
+    "required": ["ids", "source_turns", "reason"],
+    "properties": {
+        "ids": {"type": "array", "minItems": 1, "uniqueItems": True, "items": {"type": "string"}},
+        "source_turns": {"type": "array", "uniqueItems": True, "items": {"type": "integer"}},
+        "reason": {"type": "string", "minLength": 1},
+    },
 }
 
-_executor = ThreadPoolExecutor(max_workers=8, thread_name_prefix="replay-model")
-_submission_slots = threading.BoundedSemaphore(8)
 _start_lock = threading.Lock()
 _loop: asyncio.AbstractEventLoop | None = None
-_semaphore: asyncio.Semaphore | None = None
 
 
 def _model_loop() -> asyncio.AbstractEventLoop:
@@ -56,11 +74,10 @@ def _model_loop() -> asyncio.AbstractEventLoop:
             ready = threading.Event()
 
             def start():
-                global _loop, _semaphore
+                global _loop
                 loop = asyncio.new_event_loop()
                 asyncio.set_event_loop(loop)
                 _loop = loop
-                _semaphore = asyncio.Semaphore(8)
                 ready.set()
                 loop.run_forever()
 
@@ -75,21 +92,24 @@ def complete_json(
     *, harness: Mapping[str, Any], system: str, payload: dict[str, Any],
     schema: dict[str, Any], temperature: float,
 ) -> dict[str, Any]:
-    """Dedicated executor + process-wide semaphore, with at most eight submissions."""
-    if not _submission_slots.acquire(timeout=30):
-        raise RuntimeError("Replay model capacity exhausted")
-    timeout = max(30, min(600, int(harness.get("timeout_seconds") or 300)))
+    """Schedule synchronous callers through the tenant's live model policy."""
+    dispatcher = _dispatcher_for(str(harness.get("tenant_id") or "default"))
+    limits = [float(value) for value in (harness.get("timeout_seconds"), dispatcher.request_timeout) if value]
+    seconds = min(limits) if limits else None
 
-    def call():
+    def call(*, timeout=None):
+        import httpx
         from openai import OpenAI
 
         if not harness.get("model") or not harness.get("base_url"):
             raise ValueError("Replay model and base URL must be configured")
         with OpenAI(
             api_key=str(harness.get("api_key") or "not-configured"),
-            base_url=str(harness["base_url"]), timeout=timeout, max_retries=0,
+            base_url=str(harness["base_url"]), timeout=timeout or httpx.Timeout(None, connect=30), max_retries=0,
         ) as client:
             content = judge_content(payload, harness)
+            if media := harness.get("media_content"):
+                content = ([{"type": "text", "text": content}] if isinstance(content, str) else content) + media
             # Ark's default hidden reasoning can spend the whole bounded judge
             # deadline on long tool trajectories. This only affects the judge.
             extra = ({"extra_body": {"thinking": {"type": "disabled"}}}
@@ -112,17 +132,12 @@ def complete_json(
             return value
 
     async def run():
-        async with _semaphore:
-            return await asyncio.get_running_loop().run_in_executor(_executor, call)
+        deadline = time.monotonic() + seconds if seconds is not None else None
+        async with asyncio.timeout(seconds):
+            return await dispatcher.call(call, deadline=deadline)
 
-    try:
-        future = asyncio.run_coroutine_threadsafe(run(), _model_loop())
-    except BaseException:
-        _submission_slots.release()
-        raise
-    future.add_done_callback(lambda _: _submission_slots.release())
-    # Keep the slot until the real network call completes, even if the caller times out.
-    return future.result(timeout=timeout + 5)
+    loop = _model_loop()
+    return asyncio.run_coroutine_threadsafe(run(), loop).result()
 
 
 def judge_checklist(
@@ -130,20 +145,11 @@ def judge_checklist(
     interactions: list[dict[str, Any]], messages: list[dict[str, Any]], artifacts: list[Any],
     completion: Callable[..., dict[str, Any]] = complete_json,
 ) -> dict[str, Any]:
-    try:
-        expected = {item["id"] for item in checklist}
-        if not expected or len(expected) != len(checklist):
-            raise ValueError("Checklist must contain unique nonempty requirements")
-        system = str(harness.get("system_prompt") or JUDGE_SYSTEM)
-        payload = prepare_judge_payload({
-                "checklist": checklist,
-                "interactions": [{"user": item["prompt"], "agent": item["response"]} for item in interactions],
-                "messages": messages, "artifacts": artifacts,
-                "previous_report": harness.get("previous_checklist_report"),
-        }, harness, completion)
+    def ask(group, payload, settings, system):
+        expected = {item["id"] for item in group}
         for attempt in range(2):
             raw = completion(
-                harness=harness, system=system, temperature=float(harness.get("temperature", 0.0)),
+                harness=settings, system=system, temperature=float(settings.get("temperature", 0.0)),
                 schema=JUDGE_SCHEMA, payload=payload,
             )
             items = raw.get("items")
@@ -152,15 +158,53 @@ def judge_checklist(
                 and isinstance(items, list) and len(items) == len(expected)
                 and all(isinstance(item, dict) and isinstance(item.get("id"), str)
                         and type(item.get("satisfied")) is bool and isinstance(item.get("evidence"), str)
+                        and (("status" not in item and completion is not complete_json)
+                             or (item.get("status") in {"passed", "failed", "unassessed"}
+                                 and item["satisfied"] == (item["status"] == "passed")))
                         for item in items)
                 and {item["id"] for item in items} == expected
                 and isinstance(raw.get("positive_observations"), list)
                 and all(isinstance(value, str) for value in raw["positive_observations"])
             ):
-                break
-            if attempt:
-                raise ValueError("invalid Checklist judge output")
+                return raw
             system += JUDGE_RETRY
+        raise ValueError("invalid Checklist judge output")
+
+    try:
+        expected = {item["id"] for item in checklist}
+        if not expected or len(expected) != len(checklist):
+            raise ValueError("Checklist must contain unique nonempty requirements")
+        system = str(harness.get("system_prompt") or JUDGE_SYSTEM)
+        regular = [item for item in checklist if item.get("evidence_mode") not in MEDIA_MODES]
+        media = [item for item in checklist if item.get("evidence_mode") in MEDIA_MODES]
+        evidence = {
+            "interactions": [{"user": item["prompt"], "agent": item["response"]} for item in interactions],
+            "messages": messages, "artifacts": artifacts,
+            "previous_report": harness.get("previous_checklist_report"),
+        }
+        raw = {"items": [], "positive_observations": []}
+        if regular:
+            payload = prepare_judge_payload({**evidence, "checklist": regular}, harness, completion)
+            raw = ask(regular, payload, harness, system)
+        if media:
+            from openai import APIError
+
+            try:
+                proof, attachments = prepare_media(
+                    artifacts, evidence["interactions"][-1]["agent"] if interactions else "", harness, media,
+                )
+                media_model = harness.get("media_model") or AV_MODEL
+                av = ask(media, {"checklist": media, "verified_media": proof},
+                         {**harness, "model": media_model, "media_content": attachments},
+                         JUDGE_SYSTEM + MEDIA_JUDGE_INSTRUCTIONS)
+                raw["media_evidence"] = {**proof, "model": media_model, "check_ids": [item["id"] for item in media]}
+                raw["items"].extend(av["items"])
+                raw["positive_observations"].extend(av["positive_observations"])
+                raw["rule_violations"] = [*raw.get("rule_violations", []), *av.get("rule_violations", [])]
+            except (APIError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+                reason = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
+                raw["items"].extend({"id": item["id"], "status": "unassessed", "satisfied": False,
+                                     "evidence": f"成片媒体未能送达裁判：{reason}"} for item in media)
         report = normalize_checklist_report({"checklist_report": raw}, expected_checklist=checklist)
         report["judge"] = "model"
         if type(raw.get("external_blocked", False)) is not bool or any(
@@ -185,6 +229,76 @@ def judge_checklist(
         return report
 
 
+def original_user_turns(case, source=None):
+    snapshot = (case.get("provenance") or {}).get("session_snapshot") or source or {}
+    return [{"turn": i, "query": query} for i, turn in enumerate(snapshot.get("turns") or [], 1)
+            if isinstance(turn, Mapping) and (query := first_request(archived_user_text(turn)))]
+
+
+def _bounded_user_turns(rows):
+    """Keep chronological user messages; flag omitted history without breaking message groups."""
+    if not rows:
+        return {"turns": [], "turns_omitted": 0}
+    if sum(len(row["query"]) + 32 for row in rows) <= 48000:
+        return {"turns": rows, "turns_omitted": 0}
+    first = rows[0]
+    if len(first["query"]) > 24000:
+        first = {**first, "query": first["query"][:24000], "query_truncated": True}
+    remaining = 47968 - len(first["query"])
+    selected = []
+    for row in reversed(rows[1:]):
+        if remaining <= 32:
+            break
+        if len(row["query"]) > remaining - 32:
+            selected.append({**row, "query": row["query"][:remaining - 32], "query_truncated": True})
+            break
+        selected.append(row)
+        remaining -= len(row["query"]) + 32
+    return {"turns": [first, *reversed(selected)], "turns_omitted": len(rows) - len(selected) - 1}
+
+
+def plan_user_followup(
+    *, harness, checklist, report, original, interactions, initial_request,
+    disclosed_ids=(), completion=complete_json,
+):
+    """Ask the Judge to group next-turn requirements after all evidence is adjudicated."""
+    pending = {item["id"]: item for item in pending_disclosure_items(checklist, report)}
+    if not pending:
+        raise ValueError("Checklist has no actionable conditions")
+    if completion is complete_json and not (harness.get("model") and harness.get("base_url")):
+        # Embedded adapters can supply their own Judge without a model config.
+        return list(pending.values()), {"mode": "provided_judge", "source_turns": []}
+    original_history = _bounded_user_turns(original)
+    source_ids = {turn["turn"] for turn in original_history["turns"]}
+    payload = {
+        "initial_request": initial_request, "original_user_turns": original_history,
+        "replayed_user_turns": _bounded_user_turns([
+            {"turn": i, "query": item["prompt"]} for i, item in enumerate(interactions, 1)
+        ]),
+        "latest_response": interactions[-1]["response"][-16000:] if interactions else "",
+        "already_disclosed_ids": sorted(disclosed_ids), "pending_ids": list(pending),
+        "assessment": [{key: item[key] for key in ("id", "text", "status", "evidence") if key in item}
+                       for item in report["items"]],
+    }
+    from openai import APIError
+
+    for attempt in range(2):
+        try:
+            plan = completion(harness=harness, system=JUDGE_DISCLOSURE_SYSTEM, payload=payload,
+                              schema=DISCLOSURE_SCHEMA, temperature=0)
+            ids, turns, reason = plan.get("ids"), plan.get("source_turns"), plan.get("reason")
+            if (isinstance(ids, list) and ids and all(isinstance(i, str) and i in pending for i in ids)
+                    and len(ids) == len(set(ids)) and isinstance(turns, list)
+                    and all(type(i) is int and i in source_ids for i in turns) and len(turns) == len(set(turns))
+                    and isinstance(reason, str) and reason.strip()):
+                return [pending[i] for i in ids], {"mode": "judge", "source_turns": turns, "reason": reason.strip()}
+        except (APIError, TimeoutError, ValueError):
+            if attempt:
+                break
+        payload = {**payload, "validation_error": "Choose unique pending_ids and only available original turn numbers."}
+    raise ValueError("Judge could not select a valid next user follow-up")
+
+
 def render_user_feedback(
     *, harness: Mapping[str, Any], response: str, positive_observations: list[str],
     selected_items: list[dict[str, Any]], disclosed_requirements: list[str], round_number: int,
@@ -194,20 +308,33 @@ def render_user_feedback(
     payload = {
         "initial_request": initial_request, "latest_response": response,
         "positive_observations": positive_observations,
-        "allowed_requirements": [item["text"] for item in selected_items],
+        "allowed_requirements": [{"id": item["id"], "text": item["text"]} for item in selected_items],
+        "request_verifiable_deliverables_for": [
+            {"requirement": item["text"], "evidence_mode": item.get("evidence_mode", "artifact")}
+            for item in selected_items if item.get("request_evidence")
+        ],
         "previously_requested": disclosed_requirements, "interaction_number": round_number,
     }
+    selected_ids = {item["id"] for item in selected_items}
     for _ in range(2):
         raw = completion(harness=harness, system=FEEDBACK_SYSTEM, temperature=0.2,
                          schema=FEEDBACK_SCHEMA, payload=payload)
         message = raw.get("message")
-        if not isinstance(message, str) or not message.strip() or len(message) > 8000:
+        coverage = raw.get("coverage")
+        if not isinstance(message, str) or not message.strip() or len(message) > 24000:
             violation = "invalid user simulator output"
         elif re.search(r"\b(?:checklist|baseline|candidate)\b|评分|评测|第\s*\d+\s*轮", message, re.I):
             violation = "user simulator leaked evaluation terminology"
         elif any(re.search(r"(?<!\w)" + re.escape(str(item["id"])) + r"(?!\w)", message)
                  for item in selected_items):
             violation = "user simulator leaked a requirement ID"
+        elif (not isinstance(coverage, list) or len(coverage) != len(selected_ids)
+              or not all(isinstance(entry, dict) and isinstance(entry.get("id"), str)
+                         and isinstance(entry.get("quote"), str) and entry["quote"].strip()
+                         and entry["quote"] in message for entry in coverage)
+              or {entry["id"] for entry in coverage} != selected_ids
+              or len({entry["quote"].strip() for entry in coverage}) != len(coverage)):
+            violation = "user simulator did not cite all selected requirements in its message"
         else:
             return message.strip()
         payload = {**payload, "validation_error": violation,

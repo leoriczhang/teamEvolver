@@ -1,5 +1,4 @@
 """Stage evidence-derived notes in the Skill's single publication candidate."""
-import asyncio
 import logging
 
 from openai import APIError
@@ -26,6 +25,7 @@ from team_skills.library.publication_policy import (
     has_experience_entry,
 )
 from team_skills.library.repository import SkillLibraryError, validate_bundle
+from team_skills.library.store import evolution_skill_unmounted
 
 logger = logging.getLogger(__name__)
 
@@ -133,7 +133,7 @@ async def _topic_preview(
     async with tx.tenant_tx(task.tenant_id) as conn:
         await services.tasks.require_current(conn, task)
         repo, live, target, _, status = await _target(conn, tx, head, published)
-        if status or (topics_only and not live) or (candidate_id and (live or {}).get("candidate_id") != candidate_id):
+        if status or (candidate_id and (live or {}).get("candidate_id") != candidate_id):
             return None
         _, prior, _, pending = await _experience_inputs(
             conn, repo, head, live, published, target, notes,
@@ -146,11 +146,10 @@ async def _topic_preview(
             return None
         if not topics_only and not additions:
             return None
-        async with asyncio.timeout(420 if config.get("experience_topic_planning_max_bytes") else 340):
-            groups = await composer(
-                name=head["name"], bundle=bundle, config=config, topic_paths=topic_paths,
-                required_paths={note["path"] for note in additions},
-            )
+        groups = await composer(
+            name=head["name"], bundle=bundle, config=config, topic_paths=topic_paths,
+            required_paths={note["path"] for note in additions},
+        )
         if groups:
             merged, aliases = apply_experience_topics(bundle, groups, limits)
             validate_bundle(head["name"], merged, limits)
@@ -189,6 +188,8 @@ async def stage_distilled_experience(
         task, services, head=head, published=published, notes=notes, limits=limits, config=config,
         topics_only=topics_only, candidate_id=candidate_id,
     )
+    if await evolution_skill_unmounted(tx, head):
+        return None, "skill_unmounted", None, {}, {}
     async with tx.tenant_tx(task.tenant_id) as conn:
         await services.tasks.require_current(conn, task)
         latest = await library.lock_evolution_head(conn, head["name"])
@@ -200,8 +201,6 @@ async def stage_distilled_experience(
         repo, live, target, fusion, status = await _target(conn, tx, latest, baseline)
         if status:
             return live, status, None, {}, {}
-        if topics_only and not live:
-            return None, "no_open_candidate", None, {}, {}
         if candidate_id and (live or {}).get("candidate_id") != candidate_id:
             return None, "candidate_replaced", None, {}, {}
         previous, prior, operations, pending = await _experience_inputs(
@@ -317,7 +316,8 @@ async def _write(conn, repo, live, target, fusion, bundle, additions, status, *,
         candidate = await repo.rebase(conn, tenant_id=tenant_id, item=live, bundle=bundle, limits=limits,
                                       base_version=head["version"], detail=detail, actor=actor)
     else:
-        detail.update(rationale="Optional experience distilled from verified user turns",
+        detail.update(rationale=("Consolidate published experience by topic" if not additions
+                                 else "Optional experience distilled from verified user turns"),
                       session_ids=sorted({s["session_id"] for n in sources for s in n["sources"]}),
                       generation={"command_id": command_id, "actor": actor})
         if head.get("backend") == "managed-agents":

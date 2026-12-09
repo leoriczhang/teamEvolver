@@ -175,7 +175,7 @@ def skill_replay_spec(
             else {}
         ),
         limits={
-            "max_interactions": max(1, int(job.get("max_interactions") or DEFAULT_REPLAY_CONFIG["max_interactions"])),
+            "max_interactions": max(0, int(job.get("max_interactions", DEFAULT_REPLAY_CONFIG["max_interactions"]))),
         },
         metadata={
             "source": deepcopy(job.get("source") or {}),
@@ -205,8 +205,8 @@ def skill_job_from_spec(spec: ReplaySpec) -> dict[str, Any]:
         "replay_cases": [deepcopy(dict(case)) for case in spec.cases],
         "runtime_validation_policy": deepcopy(dict(spec.runtime)),
         "max_interactions": max(
-            1,
-            int(spec.limits.get("max_interactions") or DEFAULT_REPLAY_CONFIG["max_interactions"]),
+            0,
+            int(spec.limits.get("max_interactions", DEFAULT_REPLAY_CONFIG["max_interactions"])),
         ),
         "source": deepcopy(spec.metadata.get("source") or {}),
         "validation_method": spec.metadata.get("validation_method", "full_ab"),

@@ -30,6 +30,7 @@ import asyncio
 import contextlib
 import logging
 import random
+from collections import deque
 from dataclasses import dataclass
 from typing import Awaitable, Callable, Sequence
 
@@ -102,16 +103,18 @@ async def process_once(
                                kinds=kinds, **scope)
         if claimed is None:
             continue
-        stats.claimed += 1
-        # Cooperative cancellation observed at claim: finalize before any effect.
-        reconcile_cancel = claimed.kind in services.registry and getattr(
-            services.registry.get(claimed.kind), "reconcile_cancellation", False)
-        if claimed.cancel_requested and not reconcile_cancel:
-            await _write(
-                services, claimed, HandlerResult.cancelled(),
-                owner_id=owner_id, max_attempts=max_attempts, stats=stats, rand=rand,
-            )
-            return claimed
+        await _process_claimed(services, claimed, owner_id, lease_seconds, max_attempts, stats, rand)
+        return claimed
+    return None
+
+
+async def _process_claimed(services, claimed, owner_id, lease_seconds, max_attempts, stats, rand):
+    stats.claimed += 1
+    reconcile_cancel = claimed.kind in services.registry and getattr(
+        services.registry.get(claimed.kind), "reconcile_cancellation", False)
+    if claimed.cancel_requested and not reconcile_cancel:
+        result = HandlerResult.cancelled()
+    else:
         try:
             handler = services.registry.get(claimed.kind)
             token = set_current_tenant(TenantContext(tenant_id=claimed.tenant_id))
@@ -120,13 +123,76 @@ async def process_once(
             finally:
                 reset_current_tenant(token)
             if result is None:
-                return claimed  # Lost lease: neither domain nor task state may be written.
+                return  # Lost lease: neither domain nor task state may be written.
         except Exception as exc:  # noqa: BLE001 - handler errors become task retries
             logger.exception("worker.handler_error", extra={"task_id": claimed.task_id, "kind": claimed.kind})
             result = HandlerResult.retry(error_code=f"handler_exception:{type(exc).__name__}")
-        await _write(services, claimed, result, owner_id=owner_id, max_attempts=max_attempts, stats=stats, rand=rand)
-        return claimed
-    return None
+    await _write(services, claimed, result, owner_id=owner_id, max_attempts=max_attempts, stats=stats, rand=rand)
+
+
+@dataclass
+class WorkerLane:
+    kinds: tuple[str, ...]
+    limit: int | None
+
+
+async def run_lane(services, *, tenant, owner_id, lane, stop_event, on_health,
+                   lease_seconds=60.0, idle_sleep=1.0):
+    """Claim ready work up to the current tenant limit and drain on stop."""
+    running = set()
+    completed = deque()
+    stats, failures = WorkerStats(), 0
+    stopping = asyncio.create_task(stop_event.wait())
+
+    def observe(task):
+        try:
+            task.result()
+        except Exception:
+            logger.exception("worker.result_write_error", extra={"tenant": tenant})
+            on_health(False)
+
+    try:
+        while not stop_event.is_set():
+            while completed:
+                task = completed.popleft()
+                running.remove(task)
+                observe(task)
+            if lane.limit is not None and len(running) >= lane.limit:
+                await asyncio.wait(running | {stopping}, timeout=idle_sleep, return_when=asyncio.FIRST_COMPLETED)
+                continue
+            try:
+                claimed = await _claim(services, tenant, owner_id=owner_id, lease_seconds=lease_seconds,
+                                       kinds=lane.kinds)
+            except Exception:
+                logger.exception("worker.lane_claim_error", extra={"tenant": tenant})
+                on_health(False)
+                delay = min(LOOP_BACKOFF_MAX_SECONDS, 2 ** min(failures, 5))
+                failures += 1
+                await asyncio.wait({stopping}, timeout=delay)
+                continue
+            failures = 0
+            on_health(True)
+            if claimed is None:
+                await asyncio.wait(running | {stopping}, timeout=idle_sleep, return_when=asyncio.FIRST_COMPLETED)
+                continue
+            task = asyncio.create_task(_process_claimed(
+                services, claimed, owner_id, lease_seconds, DEFAULT_MAX_ATTEMPTS, stats, random.random,
+            ))
+            running.add(task)
+            task.add_done_callback(completed.append)
+            # Let each handler begin renewing its lease even if claim I/O completes immediately.
+            await asyncio.sleep(0)
+        for task in running:
+            try:
+                await asyncio.shield(task)
+            except Exception:
+                observe(task)
+    finally:
+        stopping.cancel()
+        for task in running:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(stopping, *running, return_exceptions=True)
 
 
 async def _run_renewing(handler, task, services, owner_id, lease_seconds):

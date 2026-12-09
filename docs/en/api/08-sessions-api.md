@@ -23,7 +23,7 @@ Keyset-paged list in descending `business_time` order.
 
 ## GET /api/sessions/page
 
-Console list in descending `ingested_at` order, with filters.
+Console list sorted by `business_time` descending by default, with unknown occurrence times last.
 
 | Parameter | Description |
 | --- | --- |
@@ -33,6 +33,8 @@ Console list in descending `ingested_at` order, with filters.
 | `decision` | `valuable` / `skipped` |
 | `skill` | Matches Skill names in metadata |
 | `start` / `end` | `business_time` range (ISO 8601) |
+| `connection_id` | Exact MA connection; an empty string selects team archives, while omission leaves all connections in scope |
+| `readable_only` | When true, returns only archives with a content reference and hash |
 
 ```json
 {"sessions": [{"session_id": "...", "user_id": "alice", "source": "push", "decision": "valuable",

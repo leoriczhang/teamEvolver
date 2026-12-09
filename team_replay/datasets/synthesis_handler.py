@@ -12,7 +12,7 @@ from teamEvolver.runtime import HandlerResult
 
 from .delivery_admission import admit_delivery_session
 from .historical import HistoricalSourceExcluded, has_input_materials, historical_case
-from .historical_inputs import freeze_first_images
+from .historical_inputs import prepare_inputs
 from .repository import DatasetRepository
 from .schema import make_document
 
@@ -37,19 +37,14 @@ async def synthesize(task, services, history, payload):
             continue
         if evidence is None:
             continue
-        attachments = []
-        if has_input_materials(session):
-            attachments = freeze_first_images(session)
-            recover = services.extras.get("dataset_recover_images")
-            if not attachments and recover:
-                try:
-                    recovered = await recover(task.tenant_id, session)
-                    attachments = freeze_first_images(session, recovered)
-                except (ValueError, OSError, asyncio.TimeoutError, MAError, httpx.HTTPError):
-                    pass
-            if not attachments:
-                missing_attachments += 1
-                continue
+        try:
+            attachments = await prepare_inputs(services, task.tenant_id, session)
+        except (ValueError, OSError, asyncio.TimeoutError, MAError, httpx.HTTPError):
+            missing_attachments += 1
+            continue
+        if not attachments and has_input_materials(session):
+            missing_attachments += 1
+            continue
         try:
             case = await historical_case(llm, session, fixed["skill_id"], materials=attachments)
         except HistoricalSourceExcluded:

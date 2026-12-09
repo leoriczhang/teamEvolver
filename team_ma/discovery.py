@@ -252,7 +252,7 @@ async def discover_cloud(task, services, client, connection, operation):
     replay_environment, resources = await prepare_replay_resources(task, services, client, connection, environment)
     checkpoint = {"graph": graph, "environment": environment,
                   "replay_environment": replay_environment, "replay_resources": resources, "skills": skills}
-    skill_count = sum(not item.get("deleted", False) for item in skills.values())
+    skill_count = sum(not (item.get("deleted") or item.get("evolution_retired")) for item in skills.values())
     manifest_hash = digest([(n, s["id"], s["latest_version"], s["bound_versions"])
                             for n, s in sorted(skills.items())])
     release_id = "ma-cloud:" + digest([connection["config_hash"], graph, skills, environment])[:40]
@@ -269,6 +269,7 @@ async def discover_cloud(task, services, client, connection, operation):
     async with services.tx.tenant_tx(task.tenant_id) as conn:
         await services.tasks.require_current(conn, task)
         changed = services.extras.get("cloud_skill_changed")
+        unmounted = services.extras.get("cloud_skill_unmounted")
         for name, item in skills.items():
             old = previous.get(name, {})
             if (old.get("skill_backend") != "managed-agents"
@@ -277,6 +278,8 @@ async def discover_cloud(task, services, client, connection, operation):
                 item["evolution_reset_at"] = (await conn.fetchval("SELECT clock_timestamp()")).isoformat()
                 if changed:
                     await changed(conn, task.tenant_id, name, item)
+            if unmounted and item.get("id") and not item.get("deleted") and not item.get("agents"):
+                await unmounted(conn, task.tenant_id, task.subject_id, name, item["id"])
             await repo.bind(conn, tenant_id=task.tenant_id, connection_id=task.subject_id,
                             kind="skill", name=name, record=item)
         for ident, agent in graph["agents"].items():
@@ -310,12 +313,20 @@ async def discover_cloud_skills(provider, tenant_id, connection, client, refs, s
     for old in previous.values():
         if old.get("id"):
             refs.setdefault(old["id"], {"agents": [], "bound_versions": {}})
-    skills = {}
+    skills, retired = {}, {}
+    retired_ids = set((connection.get("detail") or {}).get("retired_skill_ids") or ())
     previous_by_id = {item["id"]: item for item in previous.values() if item.get("id")}
     precedence = {ident: 2 if ident in session_refs else 1 if ref["agents"] else 0
                   for ident, ref in refs.items()}
     for ident, ref in sorted(refs.items(), key=lambda pair: -precedence[pair[0]]):
         old_id = previous_by_id.get(ident, {})
+        if not ref["agents"] and old_id and (old_id.get("deleted") or ident in retired_ids):
+            retired[old_id["name"]] = {
+                **old_id, **ref, "version": None, "source_version": None, "bound_version": None,
+                "latest_agents": [], "evolution_retired": ident in retired_ids,
+                "status": "deleted" if old_id.get("deleted") else "retired",
+            }
+            continue
         selected = skills.get(old_id.get("name"))
         if precedence[ident] == 0 and selected and precedence[selected["id"]] > 0:
             continue
@@ -350,7 +361,7 @@ async def discover_cloud_skills(provider, tenant_id, connection, client, refs, s
                and (not old.get("id") or old["id"] == ident)
                and (ref["agents"] or ident not in session_refs) else {}),
         }
-    return skills
+    return {**retired, **skills}
 
 
 def resolve_live_skill_versions(bound_versions, latest_agents, latest):

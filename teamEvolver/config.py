@@ -12,10 +12,6 @@ DEFAULT_LLM_MODEL_ID = "gpt-4o-mini"
 DEFAULT_LLM_API_MODE = "chat"
 DEFAULT_LLM_MAX_TOKENS = 16384
 DEFAULT_LLM_TEMPERATURE = 0.4
-DEFAULT_LLM_MAX_CONCURRENCY = 8
-LLM_CONCURRENCY_LIMIT = 16
-DEFAULT_LLM_QUEUE_CAPACITY = 64
-
 
 def resolve_viking_endpoint(deployment: str, endpoint: str = "") -> str:
     """Resolve the effective OpenViking endpoint for a deployment mode.
@@ -101,10 +97,9 @@ class TeamEvolverConfig:
     llm_api_mode: str = DEFAULT_LLM_API_MODE
     llm_max_tokens: int = DEFAULT_LLM_MAX_TOKENS
     llm_temperature: float = DEFAULT_LLM_TEMPERATURE
-    # Each tenant owns an independent bounded LLM dispatcher. These values are
-    # therefore per-tenant limits when supplied through tenant overrides.
-    llm_max_concurrency: int = DEFAULT_LLM_MAX_CONCURRENCY
-    llm_queue_capacity: int = DEFAULT_LLM_QUEUE_CAPACITY
+    llm_max_concurrency: int | None = None
+    llm_queue_capacity: int | None = None
+    llm_request_timeout_seconds: int | None = None
 
     # ------------------------------------------------------------------ #
     # Durable Skill storage and OpenViking integration                    #

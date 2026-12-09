@@ -11,9 +11,14 @@ import uuid
 from teamEvolver.storage.json_snapshots import JsonSnapshots, canonical
 
 from .._util import normalize_artifact_rel_path, stable_hash
-from .schema import normalize_document
+from .schema import CANDIDATE_SOURCE, CANDIDATE_SOURCE_KINDS, HISTORICAL_REGRESSION, normalize_document
 
 MAX_DATASET_BYTES = 64 * 1024 * 1024
+_PURPOSE_SQL = (
+    "CASE WHEN r.document #>> '{source,kind}' IN ('" + "','".join(CANDIDATE_SOURCE_KINDS)
+    + f"') THEN '{CANDIDATE_SOURCE}' ELSE '{HISTORICAL_REGRESSION}' END"
+)
+_LISTED = "NOT d.deleted AND NOT (COALESCE(r.document->'source','{}'::jsonb) ? 'superseded_by')"
 
 
 class DatasetError(ValueError):
@@ -73,11 +78,15 @@ class DatasetRepository:
         self.tx = tx
         self.schema = tx.pool.schema
 
-    async def get(self, conn, dataset_id, revision=None, *, include_deleted=False):
+    async def head(self, conn, dataset_id, *, include_deleted=False):
         safe_id(dataset_id)
         head = await conn.fetchrow(f"SELECT * FROM {self.schema}.datasets WHERE dataset_id=$1", dataset_id)
         if head is None or (head["deleted"] and not include_deleted):
             raise DatasetNotFound("Dataset not found")
+        return head
+
+    async def get(self, conn, dataset_id, revision=None, *, include_deleted=False):
+        head = await self.head(conn, dataset_id, include_deleted=include_deleted)
         version = head["revision"] if revision is None else revision
         row = await conn.fetchrow(
             f"SELECT * FROM {self.schema}.dataset_revisions WHERE dataset_id=$1 AND revision=$2",
@@ -91,37 +100,144 @@ class DatasetRepository:
         return {**document, "revision": version, "document_hash": row["document_hash"],
                 "case_count": len(document["cases"]), "ingested_at": row["created_at"]}
 
-    async def list(self, conn, *, search="", skill_id="", limit=100, offset=0):
+    async def page(self, conn, dataset_id, *, search="", limit=100, offset=0):
+        """Project the table rows without loading any archived Session snapshots."""
+        head = await self.head(conn, dataset_id)
+        identity = (head["tenant_id"], dataset_id, head["revision"])
+        row = await conn.fetchrow(
+            f"SELECT document - 'cases' AS header, jsonb_array_length(document->'cases') AS case_count,"
+            f" document_hash, created_at FROM {self.schema}.dataset_revisions"
+            " WHERE tenant_id=$1 AND dataset_id=$2 AND revision=$3", *identity,
+        )
+        if row is None:
+            raise DatasetNotFound("Dataset revision not found")
+        page = await conn.fetchrow(
+            f"""
+            WITH matches AS (
+                SELECT position, payload FROM {self.schema}.dataset_cases
+                WHERE tenant_id=$1 AND dataset_id=$2 AND revision=$3 AND (
+                    $4='' OR strpos(lower(payload->>'query'), lower($4))>0
+                    OR strpos(lower(payload#>>'{{provenance,session_id}}'), lower($4))>0
+                    OR strpos(lower(payload#>>'{{provenance,trace_id}}'), lower($4))>0
+                )
+            ), page AS (
+                SELECT position, payload FROM matches ORDER BY position LIMIT $5 OFFSET $6
+            )
+            SELECT (SELECT count(*) FROM matches) AS total,
+                   COALESCE(jsonb_agg(jsonb_build_object(
+                       'case_id', payload->'case_id', 'query', payload->'query',
+                       'skill_ids', payload->'skill_ids', 'checks', payload->'checks',
+                       'provenance', jsonb_strip_nulls(jsonb_build_object(
+                           'session_id', payload#>'{{provenance,session_id}}',
+                           'trace_id', payload#>'{{provenance,trace_id}}',
+                           'timestamp', payload#>'{{provenance,timestamp}}',
+                           'ingested_at', payload#>'{{provenance,ingested_at}}'
+                       )),
+                       'metadata', jsonb_strip_nulls(jsonb_build_object(
+                           'title', payload#>'{{metadata,title}}', 'user_alias', payload#>'{{metadata,user_alias}}'
+                       ))
+                   ) ORDER BY position), '[]'::jsonb) AS cases FROM page
+            """,
+            *identity, search, min(500, max(1, limit)), max(0, offset),
+        )
+        archived = await self.archives(conn, dataset_id, head["revision"])
+        return {**unpack(row["header"]), "revision": head["revision"], "document_hash": row["document_hash"],
+                "case_count": row["case_count"], "ingested_at": row["created_at"], "total": page["total"],
+                "cases": unpack(page["cases"]), "archived_cases": archived, "archived_case_count": len(archived)}
+
+    async def get_case(self, conn, dataset_id, case_id):
+        head = await self.head(conn, dataset_id)
+        row = await conn.fetchrow(
+            f"SELECT payload,case_hash FROM {self.schema}.dataset_cases"
+            " WHERE tenant_id=$1 AND dataset_id=$2 AND revision=$3 AND case_id=$4",
+            head["tenant_id"], dataset_id, head["revision"], case_id,
+        )
+        if row is None:
+            raise DatasetNotFound("Case not found")
+        case = await JsonSnapshots(self.tx, head["tenant_id"]).hydrate(conn, unpack(row["payload"]))
+        if stable_hash(case) != row["case_hash"]:
+            raise DatasetError("Case hash mismatch")
+        return case
+
+    async def list(self, conn, *, search="", skill_id="", limit=100, offset=0, purpose=""):
         rows = await conn.fetch(
             f"SELECT d.dataset_id,d.revision,d.document_hash,d.name,d.description,d.created_at,d.updated_at,"
             f"jsonb_array_length(r.document->'cases') AS case_count, "
+            f"({_PURPOSE_SQL}) AS purpose, r.document #>> '{{source,kind}}' AS source_kind, "
             f"(SELECT count(*) FROM {self.schema}.dataset_case_archives a "
             "WHERE a.tenant_id=d.tenant_id AND a.dataset_id=d.dataset_id AND a.revision=d.revision) "
             f"AS archived_case_count FROM {self.schema}.datasets d "
             f"JOIN {self.schema}.dataset_revisions r ON r.tenant_id=d.tenant_id "
             "AND r.dataset_id=d.dataset_id AND r.revision=d.revision "
-            "WHERE NOT d.deleted AND ($1='' OR d.name ILIKE '%'||$1||'%' OR d.description ILIKE '%'||$1||'%') "
+            f"WHERE {_LISTED} AND ($1='' OR d.name ILIKE '%'||$1||'%' OR d.description ILIKE '%'||$1||'%') "
             "AND ($2='' OR r.document->'skills' @> jsonb_build_array(jsonb_build_object('skill_id',$2::text))) "
+            f"AND ($5='' OR ({_PURPOSE_SQL})=$5) "
             "ORDER BY d.updated_at DESC,d.dataset_id LIMIT $3 OFFSET $4",
-            search, skill_id, min(500, max(1, limit)), max(0, offset),
+            search, skill_id, min(500, max(1, limit)), max(0, offset), purpose,
         )
         return [dict(row) for row in rows]
 
-    async def count(self, conn, *, search=""):
+    async def count(self, conn, *, search="", purpose=""):
         return await conn.fetchval(
-            f"SELECT count(*) FROM {self.schema}.datasets WHERE NOT deleted "
-            "AND ($1='' OR name ILIKE '%'||$1||'%' OR description ILIKE '%'||$1||'%')", search,
+            f"SELECT count(*) FROM {self.schema}.datasets d JOIN {self.schema}.dataset_revisions r "
+            "ON r.tenant_id=d.tenant_id AND r.dataset_id=d.dataset_id AND r.revision=d.revision "
+            f"WHERE {_LISTED} AND ($1='' OR d.name ILIKE '%'||$1||'%' OR d.description ILIKE '%'||$1||'%') "
+            f"AND ($2='' OR ({_PURPOSE_SQL})=$2)", search, purpose,
         )
+
+    async def candidate_sources(self, conn, candidate_id, revision):
+        rows = await conn.fetch(
+            f"SELECT d.dataset_id, d.name FROM {self.schema}.datasets d "
+            f"JOIN {self.schema}.dataset_revisions r ON r.tenant_id=d.tenant_id "
+            "AND r.dataset_id=d.dataset_id AND r.revision=d.revision "
+            f"WHERE {_LISTED} AND ({_PURPOSE_SQL})=$1 "
+            "AND r.document #>> '{source,candidate_id}'=$2 AND r.document #>> '{source,revision}'=$3 "
+            "ORDER BY d.created_at, d.dataset_id",
+            CANDIDATE_SOURCE, candidate_id, str(revision),
+        )
+        return [dict(row) for row in rows]
 
     async def recorded_dataset_sources(self, conn):
         """Include old revisions and deleted datasets so curation is respected."""
         rows = await conn.fetch(
-            "SELECT DISTINCT COALESCE(NULLIF(payload#>>'{provenance,native_session_id}',''),"
-            "NULLIF(payload#>>'{provenance,source_runtime_context,source_session_id}',''),"
-            "payload#>>'{provenance,session_id}') AS source "
-            f"FROM {self.schema}.dataset_cases"
+            "SELECT DISTINCT COALESCE(NULLIF(c.payload#>>'{provenance,native_session_id}',''),"
+            "NULLIF(c.payload#>>'{provenance,source_runtime_context,source_session_id}',''),"
+            "c.payload#>>'{provenance,session_id}') AS source "
+            f"FROM {self.schema}.dataset_cases c JOIN {self.schema}.dataset_revisions r "
+            "ON r.tenant_id=c.tenant_id AND r.dataset_id=c.dataset_id AND r.revision=c.revision "
+            f"WHERE ({_PURPOSE_SQL})=$1", HISTORICAL_REGRESSION,
         )
         return {row["source"] for row in rows if row["source"]}
+
+    async def matching_regression_cases(self, conn, *, skill_id, connection_id, excluded_sources):
+        rows = await conn.fetch(
+            f"SELECT d.tenant_id,d.dataset_id,d.name,d.revision,d.document_hash,c.payload AS case "
+            f"FROM {self.schema}.datasets d JOIN {self.schema}.dataset_revisions r "
+            "ON r.tenant_id=d.tenant_id AND r.dataset_id=d.dataset_id AND r.revision=d.revision "
+            f"JOIN {self.schema}.dataset_cases c ON c.tenant_id=d.tenant_id "
+            "AND c.dataset_id=d.dataset_id AND c.revision=d.revision "
+            f"WHERE NOT d.deleted AND ({_PURPOSE_SQL})=$1 "
+            "AND c.payload#>>'{provenance,baseline_mode}'='original_session' "
+            "AND c.payload#>>'{provenance,source_runtime,connection_id}'=$2 "
+            "AND NULLIF(c.payload#>>'{provenance,native_session_id}','') IS NOT NULL "
+            "AND COALESCE(c.payload#>>'{provenance,session_id}','')<>ALL($3::text[]) "
+            "AND COALESCE(c.payload#>>'{provenance,native_session_id}','')<>ALL($3::text[]) "
+            "AND (c.payload->'skill_ids' ? $4 OR c.payload#>'{provenance,session_snapshot,used_skills}' ? $4 "
+            "OR c.payload#>'{provenance,session_snapshot,meta,used_skills}' ? $4 "
+            "OR c.payload#>'{provenance,session_snapshot}' ? '$session_snapshot_object') "
+            f"AND NOT EXISTS (SELECT 1 FROM {self.schema}.dataset_case_archives a WHERE "
+            "a.tenant_id=c.tenant_id AND a.dataset_id=c.dataset_id AND a.revision=c.revision AND a.case_id=c.case_id) "
+            "ORDER BY d.updated_at DESC,d.dataset_id,c.case_id LIMIT 100",
+            HISTORICAL_REGRESSION, connection_id, list(excluded_sources), skill_id,
+        )
+        result = []
+        for row in await self._hydrate_cases(conn, rows):
+            case = row["case"]
+            snapshot = (case.get("provenance") or {}).get("session_snapshot") or {}
+            if (skill_id in case["skill_ids"] or skill_id in (snapshot.get("used_skills") or [])
+                    or skill_id in ((snapshot.get("meta") or {}).get("used_skills") or [])):
+                result.append(row)
+        return result
 
     async def historical_cases(self, conn, *, skill_id, before_dataset_id):
         from team_skills.library.queries import evolution_boundary
@@ -144,6 +260,9 @@ class DatasetRepository:
             "ORDER BY d.dataset_id,c.case_id",
             skill_id, safe_id(before_dataset_id), boundary,
         )
+        return await self._hydrate_cases(conn, rows)
+
+    async def _hydrate_cases(self, conn, rows):
         stores = {}
         result = []
         for row in rows:

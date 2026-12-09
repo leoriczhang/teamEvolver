@@ -41,7 +41,8 @@ def test_branch_continues_for_every_unmet_item_despite_claimed_completion():
     def judge(**kwargs):
         done = int((kwargs["harness"].get("previous_checklist_report") or {}).get("rounds", 0)) + 1 >= 9
         return {"judge": "model", "all_satisfied": True, "items": [
-            {"id": "R1", "satisfied": done, "evidence": "actual output" if done else ""},
+            {"id": "R1", "satisfied": done, "status": "passed" if done else "failed",
+             "evidence": "actual output" if done else "Agent reports rendering is still in progress"},
         ]}
 
     context = ReplayContext(
@@ -58,21 +59,36 @@ def test_branch_continues_for_every_unmet_item_despite_claimed_completion():
     assert len(sent) == 9 and len(closed) == 1
 
 
-def test_final_delivery_case_sends_only_query_and_judges_final_reply():
+def test_final_delivery_continues_past_twenty_rounds_and_requests_missing_evidence():
     sent = []
+    selected = []
 
     class Session:
         def send(self, message):
             sent.append(message)
-            return AgentObservation("The video is incomplete.", messages=[{"role": "assistant", "content": "Draft"}])
+            return AgentObservation(
+                f"Delivery {len(sent)}", messages=[{"role": "assistant", "content": "Not final evidence"}]
+            )
 
         def close(self):
             pass
 
     def judge(**kwargs):
         assert kwargs["messages"] == []
-        assert kwargs["interactions"][0]["response"] == "The video is incomplete."
-        return {"judge": "model", "items": [{"id": "R1", "satisfied": False}]}
+        assert kwargs["interactions"][0]["response"] == f"Delivery {len(sent)}"
+        if len(sent) == 1:
+            status, evidence = "unassessed", "The delivered file could not be opened"
+        elif len(sent) < 22:
+            status, evidence = "failed", "The submitted video is missing captions"
+        else:
+            status, evidence = "passed", "The submitted video has readable captions"
+        return {"judge": "model", "items": [{"id": "R1", "satisfied": status == "passed",
+                                             "status": status, "evidence": evidence}]}
+
+    def feedback(**kwargs):
+        [item] = kwargs["selected_items"]
+        selected.append(item)
+        return ("请重新附上可以打开的成片。" if item.get("request_evidence") else "请补上字幕再交付。")
 
     context = ReplayContext(
         request_id="final", runtime_type="fake", treatment=ReplayTreatment("candidate", None),
@@ -84,9 +100,15 @@ def test_final_delivery_case_sends_only_query_and_judges_final_reply():
         "provenance": {"evaluation_scope": "final_delivery"},
         "validation_method": "candidate_execution",
     }
-    result = run_branch(None, context, case, harness={}, max_interactions=9, judge=judge, session=Session())
-    assert not result["completed"]
-    assert sent == [case["query"]]
+    from team_replay.config import run_options
+
+    limit = run_options({})["max_interactions"]
+    result = run_branch(None, context, case, harness={}, max_interactions=limit,
+                        judge=judge, feedback=feedback, session=Session())
+    assert result["completed"] and result["interaction_turns"] == 22
+    assert sent[:3] == [case["query"], "请重新附上可以打开的成片。", "请补上字幕再交付。"]
+    assert selected[0]["request_evidence"] and "request_evidence" not in selected[1]
+    assert result["stop_reason"] == "checklist_satisfied"
 
 
 @pytest.mark.parametrize("incomplete", ["baseline", "candidate", "both"])

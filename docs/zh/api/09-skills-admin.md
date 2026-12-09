@@ -45,7 +45,7 @@ Agent 拉取见 [Skill 拉取](./06-skill-sync.md)。个人 Skill（`/api/users/
 
 `versions` 不含删除产生的墓碑版本，`history` 包含全部版本。
 
-每条 `history` 记录包含 `provenance`：`kind` 为 `manual`（用户上传、修改、导入或回滚）、`te`（TE 候选发布）或 `unknown`（来源未记录），并提供 `source`、`actor`、`action`、`base_version`、`candidate_id` 和 `user_modified`。来源按该版本对应的发布记录判断；管理员强制发布 TE 候选仍属于 `te`。MA 仅使用同租户、同连接及同原生 Skill ID 的已回读确认发布回执，不能从缺少候选记录推断为用户上传。
+每条 `history` 记录包含 `provenance`：`kind` 为 `manual`（用户上传、修改、导入或回滚）、`te`（TE 候选发布）或 `unknown`（来源未记录），并提供 `source`、`actor`、`action`、`base_version`、`candidate_id` 和 `user_modified`。`publication` 分开记载内容来源、发布触发方式和回放结论；人工确认 TE 候选不改变内容来源。MA 仅使用同租户、同连接及同原生 Skill ID 的已回读确认发布回执，不能从缺少候选记录推断为用户上传。
 
 ### GET /api/skills/{name}/versions/{version}
 

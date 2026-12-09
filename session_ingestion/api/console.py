@@ -21,7 +21,7 @@ def create_router(services):
     tx = services.tx
 
     async def listing(request, limit, offset, search="", decision="", skill="", start="", end="",
-                      *, oldest_first=False):
+                      *, oldest_first=False, connection_id=None, readable_only=False):
         _require_tenant_admin(request)
         if not 1 <= limit <= 200 or offset < 0:
             raise HTTPException(400, "invalid Session page")
@@ -29,9 +29,11 @@ def create_router(services):
             "WHERE ($1='' OR session_id ILIKE '%'||$1||'%' OR meta::text ILIKE '%'||$1||'%') "
             "AND ($2='' OR decision=$2) AND ($3='' OR meta::text ILIKE '%'||$3||'%') "
             "AND ($4::text='' OR business_time>=$4::timestamptz) "
-            "AND ($5::text='' OR business_time<=$5::timestamptz)"
+            "AND ($5::text='' OR business_time<=$5::timestamptz) "
+            "AND ($6::text IS NULL OR coalesce(meta->>'ma_connection_id','')=$6) "
+            "AND (NOT $7::boolean OR (content_ref<>'' AND content_hash<>''))"
         )
-        params = (search, decision, skill, start, end)
+        params = (search, decision, skill, start, end, connection_id, readable_only)
         direction = "ASC" if oldest_first else "DESC"
         async with tx.tenant_tx(current_tenant_id()) as conn:
             rows = await conn.fetch(
@@ -39,7 +41,7 @@ def create_router(services):
                 f"business_time,ingested_at "
                 f"FROM {tx.pool.schema}.sessions {where} "
                 f"ORDER BY business_time {direction} NULLS LAST, session_id {direction} "
-                "LIMIT $6 OFFSET $7", *params, limit, offset)
+                "LIMIT $8 OFFSET $9", *params, limit, offset)
             total = await conn.fetchval(f"SELECT count(*) FROM {tx.pool.schema}.sessions {where}", *params)
 
         semaphore = asyncio.Semaphore(8)
@@ -95,9 +97,11 @@ def create_router(services):
 
     @router.get("/api/sessions/page")
     async def page(request: Request, limit: int = 20, offset: int = 0, search: str = "", decision: str = "",
-                   skill: str = "", start: str = "", end: str = "", sort_by: str = "", order: str = ""):
+                   skill: str = "", start: str = "", end: str = "", sort_by: str = "", order: str = "",
+                   connection_id: str | None = None, readable_only: bool = False):
         return await listing(request, limit, offset, search, decision, skill, start, end,
-                             oldest_first=sort_by == "time" and order == "asc")
+                             oldest_first=sort_by == "time" and order == "asc",
+                             connection_id=connection_id, readable_only=readable_only)
 
     @router.get("/api/sessions/analysis")
     async def analysis(request: Request):

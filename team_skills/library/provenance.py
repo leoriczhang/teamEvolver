@@ -7,6 +7,13 @@ def version_provenance(*, source="", actor="", action="", base_version=None, met
     kind = "te" if source == "candidate-review" else "manual" if source in {
         "console", "transfer", "workbench",
     } else "unknown"
+    publication = metadata.get("publication")
+    if not publication and (action == "rollback" or kind == "manual"):
+        publication = {
+            "origin": "rollback" if action == "rollback" else "imported" if source == "transfer" else "human_authored",
+            "trigger": "manual", "actor": actor, "verification": "unrecorded",
+            "passed": 0, "failed": 0, "total": 0, "runs": [],
+        }
     return {
         "kind": kind, "source": source, "actor": actor, "action": action,
         "base_version": int(base_version) if base_version is not None else None,
@@ -14,6 +21,7 @@ def version_provenance(*, source="", actor="", action="", base_version=None, met
         "candidate_revision": metadata.get("revision"),
         "user_modified": bool(metadata.get("user_modified")),
         "record_id": record_id,
+        **({"publication": publication} if publication else {}),
     }
 
 

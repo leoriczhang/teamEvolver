@@ -34,11 +34,8 @@ async def _client(services, tenant_id, connection_id):
 
 
 async def _versions(client, ids):
-    limit = asyncio.Semaphore(4)
-
     async def read(ident):
-        async with limit:
-            head = await client.request("GET", f"skills/{ident}")
+        head = await client.request("GET", f"skills/{ident}")
         version = str(head.get("latest_version") or "")
         if head.get("id") != ident or not version.isdecimal() or int(version) < 1:
             raise ValueError("An online MA Skill has no verifiable latest version")

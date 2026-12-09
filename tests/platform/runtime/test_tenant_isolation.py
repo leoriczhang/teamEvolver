@@ -15,8 +15,10 @@ from teamEvolver.runtime.tasks import HandlerResult
 async def test_full_model_capacity_does_not_block_other_tenant():
     release = threading.Event()
     started = threading.Barrier(9)
-    first = llm._dispatcher_for("isolation-first", 8, 16)
-    second = llm._dispatcher_for("isolation-second", 1, 2)
+    llm.configure_tenant_model_capacity("isolation-first", 8, 16)
+    llm.configure_tenant_model_capacity("isolation-second", 1, 2)
+    first = llm._dispatcher_for("isolation-first")
+    second = llm._dispatcher_for("isolation-second")
 
     def blocked():
         started.wait(timeout=3)
@@ -35,7 +37,8 @@ async def test_full_model_capacity_does_not_block_other_tenant():
 @pytest.mark.asyncio
 async def test_model_resize_keeps_inflight_calls_in_same_budget():
     release, started = threading.Event(), threading.Event()
-    original = llm._dispatcher_for("resize", 2, 8)
+    llm.configure_tenant_model_capacity("resize", 2, 8)
+    original = llm._dispatcher_for("resize")
 
     def blocked():
         started.set()
@@ -44,7 +47,8 @@ async def test_model_resize_keeps_inflight_calls_in_same_budget():
     task = asyncio.create_task(original.call(blocked))
     try:
         await asyncio.to_thread(started.wait, 1)
-        resized = llm._dispatcher_for("resize", 1, 4)
+        llm.configure_tenant_model_capacity("resize", 1, 4)
+        resized = llm._dispatcher_for("resize")
         assert resized is original
         waiting = asyncio.create_task(resized.call(lambda: "finished"))
         await asyncio.sleep(0.05)
@@ -60,7 +64,8 @@ async def test_model_resize_keeps_inflight_calls_in_same_budget():
 @pytest.mark.asyncio
 async def test_cancelled_model_request_keeps_slot_until_http_call_finishes():
     release, started = threading.Event(), threading.Event()
-    dispatcher = llm._dispatcher_for("cancelled-request", 1, 1)
+    llm.configure_tenant_model_capacity("cancelled-request", 1, 1)
+    dispatcher = llm._dispatcher_for("cancelled-request")
 
     def blocked():
         started.set()
@@ -126,6 +131,40 @@ async def test_tenant_lanes_new_tenant_and_replicas(tx, db):
         blocked.set()
         stop.set()
         await asyncio.gather(*runners)
+
+
+@pytest.mark.asyncio
+async def test_default_lane_claims_all_ready_tasks_while_earlier_tasks_are_blocked(tx, db):
+    from teamEvolver.runtime.tenant_workers import run_tenant_workers
+
+    release, all_started, stop = (asyncio.Event() for _ in range(3))
+    calls = []
+
+    async def analyze(task, services):
+        calls.append(task.task_id)
+        if len(calls) == 5:
+            all_started.set()
+        await release.wait()
+        return HandlerResult.succeed()
+
+    services = build_services(role="worker", tx=tx, handlers={"session.analyze": analyze},
+                              extras={"config_repo": SimpleNamespace(read_tenant_module=AsyncMock(
+                                  return_value=SimpleNamespace(config={}, revision=1)))})
+    async with tx.tenant_tx("unlimited") as conn:
+        for index in range(5):
+            await services.tasks.enqueue(conn, tenant_id="unlimited", task_id=str(index), kind="session.analyze")
+    runner = asyncio.create_task(run_tenant_workers(
+        services, owner_id="owner", stop_event=stop, tenant_source=AsyncMock(return_value=("unlimited",)),
+        on_health=lambda _: None, refresh_seconds=0.01,
+    ))
+    try:
+        await asyncio.wait_for(all_started.wait(), 1)
+        assert all(row.status == "running" for row in db.tasks.values())
+    finally:
+        release.set()
+        stop.set()
+        await runner
+    assert all(row.status == "succeeded" for row in db.tasks.values())
 
 
 @pytest.mark.asyncio

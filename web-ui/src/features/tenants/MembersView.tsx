@@ -114,7 +114,7 @@ export default function MembersView({ active, tenantId }: { active: boolean; ten
   }
   async function saveCapacity() {
     if (!runtime || !validRuntimeCapacity(runtime.config)) {
-      toastErr("执行容量格式不正确", "并发须为范围内的正整数，模型队列容量须不小于模型并发。");
+      toastErr("执行限制格式不正确", "可留空或填正整数；两项均设置时，模型队列容量须不小于模型并发。");
       return;
     }
     setBusy(true);

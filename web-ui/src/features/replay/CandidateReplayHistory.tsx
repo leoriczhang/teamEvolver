@@ -27,7 +27,7 @@ type Detail = CandidateReplayRun & {
 };
 
 const PAGE_SIZE = 20;
-const PENDING = ["queued", "running", "reconciling", "retry_wait"];
+const PENDING = ["queued", "running", "reconciling", "retry_wait", "waiting_external"];
 const METRICS = [
   ["interaction_turns", "交互轮次"],
   ["total_tokens", "Token 消耗"],
@@ -90,11 +90,14 @@ function Side({ side, baseline }: { side?: ReplaySide; baseline: boolean }) {
     {side?.error && <p className="mb-3 break-words text-xs text-destructive">{side.error}</p>}
     {side?.status === "historical_waiting" && <p className="mb-3 text-xs text-muted-foreground">回放仍在执行，指标只计已完成的轮次。</p>}
     {checklist?.total ? <details open className="text-xs">
-      <summary className="cursor-pointer font-semibold">验收清单 · {checklist.satisfied_count ?? "—"}/{checklist.total}</summary>
+      <summary className="cursor-pointer font-semibold">验收清单 · {checklist.satisfied_count ?? "—"}/{checklist.total}
+        {!!checklist.unassessed_count && ` · ${checklist.unassessed_count} 项证据不足`}</summary>
       <ul className="mt-2 space-y-2">
         {checklist.items?.map((item, index) => <li key={item.id || index} className="border-l-2 border-border pl-2">
           <div className="flex items-start gap-2">
-            <Pill tone={item.satisfied ? "green" : "amber"}>{item.satisfied ? "通过" : "未通过"}</Pill>
+            <Pill tone={item.satisfied ? "green" : item.status === "unassessed" ? "gray" : "amber"}>
+              {item.satisfied ? "通过" : item.status === "unassessed" ? "证据不足" : "未通过"}
+            </Pill>
             <span>{item.text}</span>
           </div>
           {item.evidence && <p className="mt-1 text-muted-foreground">{item.evidence}</p>}
@@ -108,7 +111,9 @@ function Side({ side, baseline }: { side?: ReplaySide; baseline: boolean }) {
   </section>;
 }
 
-export default function CandidateReplayHistory({ active, initialRunId }: { active: boolean; initialRunId?: string }) {
+export default function CandidateReplayHistory({ active, initialRunId, candidateId, validating }: {
+  active: boolean; initialRunId?: string; candidateId?: string; validating?: boolean;
+}) {
   const [page, setPage] = useState(0);
   const [selected, setSelected] = useState<string | null>(initialRunId ?? null);
   const [list, setList] = useState<{ runs: CandidateReplayRun[]; has_more: boolean } | null>(null);
@@ -124,18 +129,19 @@ export default function CandidateReplayHistory({ active, initialRunId }: { activ
     async function load() {
       try {
         const value = await api<{ runs: CandidateReplayRun[]; has_more: boolean }>(
-          `/api/replays/skill?limit=${PAGE_SIZE}&offset=${page * PAGE_SIZE}`, { signal: controller.signal });
+          `/api/replays/skill?limit=${PAGE_SIZE}&offset=${page * PAGE_SIZE}${candidateId ? `&candidate_id=${encodeURIComponent(candidateId)}` : ""}`,
+          { signal: controller.signal });
         if (controller.signal.aborted) return;
         setList(value);
         setListError("");
-        if (value.runs.some(run => PENDING.includes(run.status))) timer = setTimeout(load, 15_000);
+        if (validating || value.runs.some(run => PENDING.includes(run.status))) timer = setTimeout(load, 15_000);
       } catch (e) {
         if (!controller.signal.aborted) setListError(e instanceof Error ? e.message : "读取回放记录失败");
       }
     }
     void load();
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [active, page, refresh]);
+  }, [active, page, refresh, candidateId, validating]);
   useEffect(() => {
     if (!active || !selected) return;
     const controller = new AbortController();
@@ -158,13 +164,16 @@ export default function CandidateReplayHistory({ active, initialRunId }: { activ
     return () => { controller.abort(); clearTimeout(timer); };
   }, [active, selected, refresh]);
 
-  return <div className="workspace-page">
-    <WorkspaceHero icon={History} label="REPLAY HISTORY" title="候选回放记录"
+  return <div className={candidateId ? "candidate-replay-history" : "workspace-page"}>
+    {!candidateId && <WorkspaceHero icon={History} label="REPLAY HISTORY" title="候选回放记录"
       description="每条记录保留当时提交的候选组合和结果，后续更新不会覆盖历史。"
-      actions={<Button variant="outline" size="sm" onClick={() => setRefresh(n => n + 1)}>刷新</Button>} />
-    <div className="workspace-library">
+      actions={<Button variant="outline" size="sm" onClick={() => setRefresh(n => n + 1)}>刷新</Button>} />}
+    <div className={candidateId && !selected ? "" : "workspace-library"}>
       <aside className="workspace-panel workspace-directory" aria-label="回放目录">
-        <WorkspacePanelHeading title="回放目录" actions={<span className="workspace-caption">第 {page + 1} 页</span>} />
+        <WorkspacePanelHeading title="回放目录" actions={<>
+          <span className="workspace-caption">第 {page + 1} 页</span>
+          {candidateId && <Button variant="outline" size="sm" onClick={() => setRefresh(n => n + 1)}>刷新回放</Button>}
+        </>} />
         {listError && <p role="alert" className="workspace-directory-notice text-destructive">{listError}</p>}
         <ul className="workspace-directory-list">
           {list?.runs.map(run => <li key={run.run_id}><button type="button" aria-pressed={run.run_id === selected}
@@ -186,7 +195,7 @@ export default function CandidateReplayHistory({ active, initialRunId }: { activ
           <Button size="sm" variant="outline" disabled={!list?.has_more} onClick={() => { setList(null); setPage(n => n + 1); }}>下一页</Button>
         </div>}
       </aside>
-      <div className="dataset-detail-stack" aria-label="回放详情">
+      {(!candidateId || selected) && <div className="dataset-detail-stack" aria-label="回放详情">
         {selected && <div className="workspace-tools"><Button variant="outline" size="sm" onClick={() => { setSelected(null); setError(""); }}>
           <ArrowLeft aria-hidden="true" className="size-4" />返回回放记录
         </Button></div>}
@@ -226,7 +235,7 @@ export default function CandidateReplayHistory({ active, initialRunId }: { activ
       <div className="workspace-panel workspace-placeholder"><History size={26} aria-hidden="true" />
         <h2>原会话与候选对照</h2><p>选择一条回放，查看用例、验收结果和原始会话。</p>
       </div>}
-      </div>
+      </div>}
     </div>
   </div>;
 }

@@ -159,64 +159,53 @@ async def merge_experience_topics(llm, *, name, bundle, topic_paths=(), required
     except UnicodeDecodeError as exc:
         raise MethodologyOutputError("Topic input was not valid UTF-8") from exc
     chat_options = _topic_chat_options(llm)
-    try:
-        async with asyncio.timeout(180 if planning_max_bytes else 100):
-            instruction = MERGE_EXPERIENCE_TOPICS
-            for attempt in range(2):
-                groups = await _ask(llm, instruction, payload, "topics",
-                                    timeout_seconds=150 if planning_max_bytes else 75,
-                                    max_tokens=8192 if planning_max_bytes else 4096, chat_options=chat_options)
-                try:
-                    plans = _topic_plans(groups, paths, established, repeated)
-                    break
-                except MethodologyOutputError as exc:
-                    if attempt:
-                        raise
-                    instruction += (
-                        f"\n上次分组未通过核验：{exc}。重新分组。每个 ID 最多出现一次，"
-                        "有多个可能归属时选主任务，宁可保留独立条目。只返回多条归并的组。"
-                    )
-    except TimeoutError as exc:
-        raise TimeoutError("Topic planning exceeded its budget") from exc
-    gate = asyncio.Semaphore(6)
+    instruction = MERGE_EXPERIENCE_TOPICS
+    for attempt in range(2):
+        groups = await _ask(llm, instruction, payload, "topics",
+                            max_tokens=8192 if planning_max_bytes else 4096, chat_options=chat_options)
+        try:
+            plans = _topic_plans(groups, paths, established, repeated)
+            break
+        except MethodologyOutputError as exc:
+            if attempt:
+                raise
+            instruction += (
+                f"\n上次分组未通过核验：{exc}。重新分组。每个 ID 最多出现一次，"
+                "有多个可能归属时选主任务，宁可保留独立条目。只返回多条归并的组。"
+            )
 
     async def compose(title, ids):
         payload_for_topic = {"topic": title, "inputs": {i: originals[i] for i in ids}}
         correction = ""
-        async with gate:
-            for attempt in range(2):
-                try:
-                    result = await _ask(llm, COMPOSE_TOPIC + correction, payload_for_topic, "notes",
-                                        timeout_seconds=75, max_tokens=8192, chat_options=chat_options)
-                    body = _covered_body(result, ids)
-                    _validate_topic_markdown(title, body.strip())
-                    decision, reason = await review_topic(
-                        llm, {**payload_for_topic, "skill_md": payload["skill_md"], "draft": body},
-                        chat_options=chat_options,
-                    )
-                    if decision == "reject":
-                        logger.warning("Retained %s original notes in %s after Topic review", len(ids), name)
-                        return None
-                    if decision == "revise":
-                        if attempt:
-                            logger.warning("Retained %s original notes in %s after Topic revision", len(ids), name)
-                            return None
-                        payload_for_topic["review_feedback"] = reason
-                        continue
-                    return {"paths": [paths[i] for i in ids], "title": title, "markdown": body}
-                except MethodologyOutputError as exc:
+        for attempt in range(2):
+            try:
+                result = await _ask(llm, COMPOSE_TOPIC + correction, payload_for_topic, "notes",
+                                    max_tokens=8192, chat_options=chat_options)
+                body = _covered_body(result, ids)
+                _validate_topic_markdown(title, body.strip())
+                decision, reason = await review_topic(
+                    llm, {**payload_for_topic, "skill_md": payload["skill_md"], "draft": body},
+                    chat_options=chat_options,
+                )
+                if decision == "reject":
+                    logger.warning("Retained %s original notes in %s after Topic review", len(ids), name)
+                    return None
+                if decision == "revise":
                     if attempt:
-                        raise
-                    correction = (
-                        f"\n上一次未通过核验：{exc}。从原始输入重新组织正文；"
-                        "逐个复制全部输入 ID；section 填正文中相应二级或三级标题的原文。"
-                    )
+                        logger.warning("Retained %s original notes in %s after Topic revision", len(ids), name)
+                        return None
+                    payload_for_topic["review_feedback"] = reason
+                    continue
+                return {"paths": [paths[i] for i in ids], "title": title, "markdown": body}
+            except MethodologyOutputError as exc:
+                if attempt:
+                    raise
+                correction = (
+                    f"\n上一次未通过核验：{exc}。从原始输入重新组织正文；"
+                    "逐个复制全部输入 ID；section 填正文中相应二级或三级标题的原文。"
+                )
 
-    async def bounded_compose(title, ids):
-        async with asyncio.timeout(215):
-            return await compose(title, ids)
-
-    results = await asyncio.gather(*(bounded_compose(title, ids) for title, ids in plans), return_exceptions=True)
+    results = await asyncio.gather(*(compose(title, ids) for title, ids in plans), return_exceptions=True)
     completed, skipped = [], 0
     for (_, ids), result in zip(plans, results, strict=True):
         if isinstance(result, (APIError, RuntimeError, TimeoutError, ValueError)):
@@ -236,8 +225,7 @@ async def merge_experience_topics(llm, *, name, bundle, topic_paths=(), required
 
 
 async def review_topic(llm, payload, *, chat_options):
-    rows = await _ask(llm, REVIEW_TOPIC, payload, "checks",
-                      timeout_seconds=24, max_tokens=1024, chat_options=chat_options)
+    rows = await _ask(llm, REVIEW_TOPIC, payload, "checks", max_tokens=1024, chat_options=chat_options)
     decision = rows[0].get("decision") if len(rows) == 1 else None
     reason = rows[0].get("reason") if len(rows) == 1 else None
     if decision not in ("accept", "reject", "revise") or not isinstance(reason, str) or not reason.strip():

@@ -6,7 +6,8 @@ import random
 
 from .._util import stable_hash
 from .repository import DatasetRepository
-from .schema import make_document
+from .schema import CANDIDATE_SOURCE, make_document
+from .task_identity import task_keys
 
 HISTORICAL_CASE_COUNT = 3
 
@@ -22,14 +23,17 @@ def case_fingerprint(case):
 def sample_history(rows, current, *, seed, count=HISTORICAL_CASE_COUNT):
     """Sample without replacement, covering different Datasets before repeats."""
     rng = random.Random(seed)
-    excluded = {case_fingerprint(case) for case in current}
+    excluded = set().union(*(task_keys(case) for case in current))
+    exact = {case_fingerprint(case) for case in current}
     groups = {}
     for row in rows:
         case = row["case"]
         fingerprint = case_fingerprint(case)
-        if fingerprint in excluded:
+        keys = task_keys(case)
+        if keys & excluded or fingerprint in exact:
             continue
-        excluded.add(fingerprint)
+        excluded.update(keys)
+        exact.add(fingerprint)
         groups.setdefault(row["dataset_id"], []).append(row)
     keys = sorted(groups)
     rng.shuffle(keys)
@@ -157,6 +161,43 @@ async def freeze_candidate_cases(conn, tx, *, tenant_id, candidate_id, skill_nam
             "historical_dataset_count": len({row["dataset_id"] for row in sampled}),
         },
     }
+
+
+async def freeze_source_evaluation(conn, tx, *, dataset_id, candidate, seed):
+    """Pin two separate pools without remaking the source Dataset."""
+    repo = DatasetRepository(tx)
+    frozen = await repo.freeze(conn, dataset_id, revision=1)
+    document = frozen["document"]
+    source = document["source"]
+    if source.get("kind") != CANDIDATE_SOURCE or any(source.get(key) != candidate[key]
+            for key in ("candidate_id", "revision", "tree_sha256", "skill_name")):
+        raise ValueError("Source Dataset does not match the Candidate revision")
+    current = frozen["execution_document"]["cases"]
+    excluded = {
+        p.get(key) for p in [*(case["provenance"] for case in current),
+                             *source["missing"], *source.get("duplicate_sources", [])]
+        for key in ("session_id", "native_session_id") if p.get(key)
+    }
+    rows = await repo.matching_regression_cases(
+        conn, skill_id=candidate["skill_name"], connection_id=source["connection_id"], excluded_sources=excluded,
+    )
+    sampled = sample_history(rows, current, seed=seed)
+    cases = [attach_dataset(case, {**document, **frozen}, selection="current") for case in current]
+    for row in sampled:
+        case = row["case"]
+        case["skill_ids"] = [candidate["skill_name"]]
+        case["materials"] = [await repo.material(conn, item) for item in case["materials"]]
+        cases.append(attach_dataset(case, row, selection="historical"))
+    # Formal publication retains its existing controlled A/B requirement.
+    # Only the execution copies switch baseline; the saved archive is unchanged.
+    for case in cases:
+        case["provenance"].update(baseline_mode="controlled_ab", evaluation_scope="final_delivery")
+    return {"replay_cases": cases, "replay_sampling": {
+        "seed": seed, "current_dataset_id": dataset_id, "current_case_count": len(current),
+        "historical_requested": HISTORICAL_CASE_COUNT, "historical_selected": len(sampled),
+        "historical_dataset_count": len({row["dataset_id"] for row in sampled}),
+        "source_missing": source["missing"],
+    }}
 
 
 def dataset_groups(cases):

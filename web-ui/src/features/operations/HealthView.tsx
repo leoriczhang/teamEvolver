@@ -60,7 +60,7 @@ export default function HealthView({
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [skills, setSkills] = useState<SkillListResp | null>(null);
   const [health, setHealth] = useState<{ status?: string; ok?: boolean } | null>(null);
-  const [queueCount, setQueueCount] = useState<number | null>(null);
+  const [archivedSessionCount, setArchivedSessionCount] = useState<number | null>(null);
   const [candidateCount, setCandidateCount] = useState<number | null>(null);
   const [sharing, setSharing] = useState<SharingConfig | null>(null);
   const [replay, setReplay] = useState<ReplayAdapterInfo | null>(null);
@@ -101,10 +101,10 @@ export default function HealthView({
       }
       if (replayInfo.status === "fulfilled") setReplay(replayInfo.value);
       setLogs(logInfo.status === "fulfilled" ? logInfo.value : null);
-      setQueueCount(
+      setArchivedSessionCount(
         sess.status === "fulfilled"
-          ? Number(sess.value.total ?? (sess.value.sessions || []).length)
-          : queueCount
+          ? sess.value.total ?? null
+          : archivedSessionCount
       );
       setCandidateCount(
         cands.status === "fulfilled"
@@ -123,7 +123,7 @@ export default function HealthView({
     health,
     model,
     onSharingConfigChange,
-    queueCount,
+    archivedSessionCount,
     sharing,
     skills,
     status,
@@ -266,7 +266,7 @@ export default function HealthView({
       <div className="mb-5 grid grid-cols-[repeat(auto-fit,minmax(170px,1fr))] gap-3.5">
         <StatCard label="健康项" value={`${okCount}/${checks.length}`} />
         <StatCard label="运行状态" value={status ? (status.running ? "进化中" : "空闲") : "不可达"} />
-        <StatCard label="排队会话" value={queueCount ?? status?.pending_sessions ?? "—"} />
+        <StatCard label="已归档会话" value={archivedSessionCount ?? "—"} />
         <StatCard label="待评审候选" value={candidateCount ?? "—"} />
         <StatCard label="注册技能" value={status?.registered_skills ?? "—"} />
       </div>

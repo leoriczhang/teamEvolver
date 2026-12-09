@@ -15,10 +15,10 @@ async def guard(conn, tx, task, request):
     if (item["revision"] != metadata["revision"] or item["status"] != "validating"
             or item["validate_task_id"] != task.task_id):
         raise CandidateStateError("Cloud publication Candidate changed; preserve the pending proposal")
-    if metadata.get("publish_mode") == "force":
+    if metadata.get("publish_mode") in {"confirm", "force"}:
         if (request.get("source") == "candidate-review" and request.get("actor") != "evolution"
                 and metadata.get("operator_replay_skipped") is True and metadata.get("operator_decision")
-                and (item.get("decision") or {}).get("mode") == "force"):
+                and (item.get("decision") or {}).get("mode") == metadata["publish_mode"]):
             return
         raise CandidateStateError(REPLAY_REQUIRED)
     replay = (item["evaluation"] or {}).get("replay") or {}
@@ -45,7 +45,7 @@ async def finalize(conn, tx, task, request, result, binding):
     binding["evolution_reset_at"] = boundary.isoformat()
     if metadata.get("candidate_id"):
         decision = {**result, **{key: metadata[key] for key in (
-            "review_overridden", "validation_overridden", "validation_verdict", "operator_decision",
+            "review_overridden", "validation_overridden", "validation_verdict", "operator_decision", "publication",
         )
                                 if key in metadata}}
         if metadata.get("publish_mode"):

@@ -158,7 +158,7 @@ compiled_skill/<skill-name>/BENCHMARK.md
 
 提交候选时，服务为文档案例设置 `replay.execution`：`kind: "document"`、`runtime_type: "document"`、`binding: "tenant_replay_adapter"`。执行器由当前租户的 ReplayAdapterFactory 配置决定，不由模型选择。原文档 URI 保留为 Evidence 引用，不作为可恢复的 Session。Baseline 与 Candidate 分别开启独立 Agent 会话；新建 Skill 的 Baseline 不加载候选，修订 Skill 的 Baseline 使用已发布版本。执行时不向 Agent 提供包中的评测定义或完整 Checklist，完成条件只通过渐进反馈披露。
 
-候选评估响应的 `status` 和 `replay.status` 区分 `completed`、`skipped`、`not_run`、`failed`，并保留 `replay.reason` 与实际双分支案例数量 `replay.case_count`。未绑定执行器时显示跳过及原因；未观测的指标不计为零或持平。只有真实完成且通过发布门禁的结果可按回放 Publish；未完成时调用自动发布返回 HTTP 409 `replay_incomplete`，候选保持待评审，可配置执行器后重新评估。管理员显式强制发布沿用原有权限与确认流程。
+候选评估响应的 `status` 和 `replay.status` 区分 `completed`、`skipped`、`not_run`、`failed`，并保留 `replay.reason` 与实际双分支案例数量 `replay.case_count`。未绑定执行器时显示跳过及原因；未观测的指标不计为零或持平。只有真实完成且通过发布门禁的结果可按回放 Publish；未完成时调用自动发布返回 HTTP 409 `replay_incomplete`，候选保持待评审，可配置执行器后重新评估。人工确认发布仍需要管理员权限，并保留当时的回放记录。
 
 ## 保存补证附件
 

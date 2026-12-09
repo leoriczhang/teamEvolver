@@ -4,6 +4,8 @@ from __future__ import annotations
 import asyncio
 import copy
 import hashlib
+import json
+from contextlib import nullcontext
 from datetime import datetime, timezone
 
 from team_replay.fingerprints import execution_provenance
@@ -32,9 +34,9 @@ from team_skills.evolution.replay_case_synthesis import CrossSessionCaseSynthesi
 from team_skills.evolution.repository import EvolutionRepository, evidence_projection
 from team_skills.evolution.session_processing import (
     after_reset,
+    evidence_counts,
     evidence_gap,
     groups,
-    independent_session_id,
     load_sessions,
 )
 from team_skills.library.bundle import (
@@ -47,11 +49,9 @@ from team_skills.library.repository import SkillLibraryRepository
 from teamEvolver.observability.langfuse import private_trace_content
 from teamEvolver.prompts.replay.templates import RECURRENCE_REPLAY_GUIDANCE
 from teamEvolver.runtime import HandlerResult
+from teamEvolver.runtime.capacity import TenantCapacity, read_capacity
 from teamEvolver.runtime.leases import LeaseGuard
 
-PLANNER_TIMEOUT_SECONDS = 1_800
-CASE_SYNTHESIS_TIMEOUT_SECONDS = 1_800
-SOURCE_REPAIR_CASE_SYNTHESIS_TIMEOUT_SECONDS = 150
 RESOURCE_HEARTBEAT_SECONDS = 15
 MAX_EVOLUTION_RETRIES = 2
 
@@ -84,7 +84,7 @@ def _native_identity(head):
 
 async def _prepare_branch(task, services, *, name, planning, current, names, context,
                           working_bundle, editable, config, planner, case_synthesizer, library_reader,
-                          guard, handle, pending, published=None):
+                          guard, handle, pending, published=None, stage_timeout=None):
     """Fork from frozen Evidence and join before any Candidate write."""
     async def propose():
         try:
@@ -92,7 +92,7 @@ async def _prepare_branch(task, services, *, name, planning, current, names, con
                 result = await asyncio.wait_for(
                     planner(name=name, sessions=planning, current=current, names=names, context=context,
                             config=config, library_reader=library_reader,
-                            candidate_reader=pending.read if pending.items else None), timeout=PLANNER_TIMEOUT_SECONDS,
+                            candidate_reader=pending.read if pending.items else None), timeout=stage_timeout,
                 )
         except TimeoutError as exc:
             raise PlanningDeferred("Candidate planner could not finish within its request budget") from exc
@@ -125,7 +125,7 @@ async def _prepare_branch(task, services, *, name, planning, current, names, con
                         "target_editable_files": target_editable,
                         "file_conflicts_requiring_explicit_upsert": sorted(conflicts),
                     },
-                ), timeout=PLANNER_TIMEOUT_SECONDS)
+                ), timeout=stage_timeout)
                 if not merged:
                     raise CandidateStateError("Merge stage returned no consolidated Skill")
                 proposed = {**target_current, **merged}
@@ -225,7 +225,6 @@ async def _prepare_branch(task, services, *, name, planning, current, names, con
     # The planner may mutate its working context; synthesis gets the same
     # Evidence snapshot, without this round's proposal or classification.
     methods = context.get("corroborated_methodologies") or []
-    source_failure = bool(context.get("repeated_owned_failures"))
 
     def synthesize(method_subset, *, require_coverage=False, promotion=False):
         relevant = {row["session_id"] for method in method_subset for row in method["evidence"]}
@@ -244,8 +243,7 @@ async def _prepare_branch(task, services, *, name, planning, current, names, con
             case_synthesizer(
                 skill_name=name, sessions=copy.deepcopy(replay_evidence), candidate_skill={},
                 evidence_context=copy.deepcopy(evidence_context),
-            ), timeout=(SOURCE_REPAIR_CASE_SYNTHESIS_TIMEOUT_SECONDS if source_failure and not method_subset
-                        else CASE_SYNTHESIS_TIMEOUT_SECONDS),
+            ), timeout=stage_timeout,
         ))
 
     # Reference review has no Dataset. When there are experience drafts, wait
@@ -329,17 +327,17 @@ async def _prepare_branch(task, services, *, name, planning, current, names, con
 
 
 def linked_methodologies(result, methods, sessions):
+    from .session_processing import supports_method
+
     claims = (result.get("evidence_classification") or {}).get("team_skill") or []
-    sources = {s["session_id"]: independent_session_id(s) for s in sessions}
+    sources = {s["session_id"]: s for s in sessions}
     selected = []
     for method in methods:
-        available = {row["session_id"] for row in method["evidence"]}
         for claim in claims:
             if not isinstance(claim, dict) or claim.get("methodology_id") != method["methodology_id"]:
                 continue
             ids = claim.get("supporting_session_ids")
-            if (isinstance(ids, list) and all(isinstance(i, str) and i in available for i in ids)
-                    and len({sources[i] for i in ids if i in sources}) >= 2):
+            if supports_method(method, ids, sources):
                 selected.append(method)
                 break
     return selected
@@ -368,7 +366,7 @@ def _nonformal(result):
 
 
 async def _checkpoint_evidence(task, services, repo, guard, handle, *, key, planning, field, run,
-                               identity=None):
+                               identity=None, stage_timeout=None):
     async with services.tx.tenant_tx(task.tenant_id) as conn:
         saved = await repo.branch(conn, task.task_id, key)
     inputs = sorted((s["session_id"], s.get("content_hash", "")) for s in planning)
@@ -378,7 +376,7 @@ async def _checkpoint_evidence(task, services, repo, guard, handle, *, key, plan
         if "evidence_inputs" not in saved and field == "methods":
             return saved[field] if set(saved["input_session_ids"]) == {sid for sid, _ in inputs} else []
         return []  # This command's checkpoint is stale.
-    work = asyncio.create_task(asyncio.wait_for(run(), timeout=PLANNER_TIMEOUT_SECONDS))
+    work = asyncio.create_task(asyncio.wait_for(run(), timeout=stage_timeout))
     try:
         while not work.done():
             await asyncio.wait({work}, timeout=RESOURCE_HEARTBEAT_SECONDS)
@@ -477,21 +475,46 @@ async def run_cycle(task, services) -> HandlerResult:
             owner_id=f"{task.task_id}:{task.fence}", lease_seconds=600,
         )
     if handle is None:
-        return HandlerResult.retry("evolution_busy")
+        # Concurrent commands can share evidence and candidates. Wait for the
+        # current owner without treating time spent waiting as a failed run.
+        return HandlerResult.defer("evolution_busy")
     try:
-        return await _cycle(task, services, p, config, planner, case_synthesizer, payloads, guard, handle)
+        _, capacity = await read_capacity(services, task.tenant_id)
+        return await _cycle(task, services, p, config, planner, case_synthesizer, payloads, guard, handle,
+                            capacity=capacity)
     finally:
         async with services.tx.tenant_tx(task.tenant_id) as conn:
             await guard.release(conn, handle)
 
 
-async def _cycle(task, services, p, config, planner, case_synthesizer, payloads, guard, handle):
+async def _cycle(task, services, p, config, planner, case_synthesizer, payloads, guard, handle,
+                 *, capacity=TenantCapacity()):
     repo = EvolutionRepository(services.tx)
     library = SkillLibraryRepository(services.tx)
     cands = CandidateRepository(services.tx)
     await recover_failed_validations(services, task.tenant_id)
     pending_catalog = await PendingCandidates.load(cands, services.tx, task.tenant_id, config)
-    signal_cache = TurnSignalCache()
+    stage_timeout = capacity.evolution_stage_timeout_seconds
+    signal_command = p.get("signal_checkpoint_command") or task.task_id
+
+    async def signal_checkpoint(batch, extract, prompt):
+        keys = ["__signals__:" + hashlib.sha256(json.dumps(
+            [row, prompt, config.get("model")], ensure_ascii=False, sort_keys=True,
+        ).encode()).hexdigest() for row in batch]
+        async with services.tx.tenant_tx(task.tenant_id) as conn:
+            saved = await repo.branches(conn, signal_command, keys)
+        missing = [(key, row) for key, row in zip(keys, batch, strict=True) if key not in saved]
+        if missing:
+            rows = await extract([row for _, row in missing])
+            async with services.tx.tenant_tx(task.tenant_id) as conn:
+                await services.tasks.require_current(conn, task)
+                for (key, _), signals in zip(missing, rows, strict=True):
+                    await repo.save_branch(conn, tenant_id=task.tenant_id, command_id=signal_command,
+                                           key=key, session_ids=[], result={"signals": signals})
+                    saved[key] = {"signals": signals}
+        return [saved[key]["signals"] for key in keys]
+
+    signal_cache = TurnSignalCache(signal_checkpoint)
     manual_ids = set(p.get("session_ids") or []) if p.get("reprocess") is True else set()
     descriptors = await _inputs(task, services, p, repo)
     sessions = await load_sessions(descriptors, payloads)
@@ -513,6 +536,16 @@ async def _cycle(task, services, p, config, planner, case_synthesizer, payloads,
         return bundle["SKILL.md"].decode()
 
     async def prepare_group(name, group):
+        from team_skills.library.store import evolution_skill_unmounted, snapshot
+
+        cloud = snapshot(services.tx)
+        if cloud and cloud.retired(name, connection_id=cloud.selected):
+            return {"skill_name": name, "session_ids": [], "action": "skip",
+                    "rationale": "Cloud Skill retired on the selected MA connection"}
+        current_head = cloud.head(name) if cloud else None
+        if await evolution_skill_unmounted(services.tx, current_head):
+            return {"skill_name": name, "session_ids": [], "action": "skip",
+                    "rationale": "Cloud Skill is not mounted on the current MA Agent"}
         async with services.tx.tenant_tx(task.tenant_id) as conn:
             if not await guard.heartbeat(conn, handle, lease_seconds=600):
                 raise RuntimeError("evolution resource lease lost")
@@ -667,8 +700,9 @@ async def _cycle(task, services, p, config, planner, case_synthesizer, payloads,
                 context["recurring_query_context"] = queries
             context["total_evidence_sessions"] = len(planning)
             context["execution_provenance"] = [item for s in planning if (item := execution_provenance(s))]
-        gap = evidence_gap(planning, config)
-        identity_only = gap == "insufficient distinct users for team evidence"
+        counts = evidence_counts(planning, config)
+        gap = evidence_gap(planning, config, counts=counts)
+        identity_only = gap == "insufficient distinct users for team evidence" and counts["users"] == 0
         miner = getattr(services, "extras", {}).get("skill_methodology_miner")
         if fusion_issue:
             gap, identity_only = fusion_issue, False
@@ -684,9 +718,10 @@ async def _cycle(task, services, p, config, planner, case_synthesizer, payloads,
             methods = await _checkpoint_evidence(
                 task, services, repo, guard, handle, key=f"__methodology__:{name}", planning=planning,
                 field="methods", run=lambda: miner(
-                    name=name, sessions=planning, config=config, min_sessions=int(config.get("min_group_sessions")),
-                    min_users=int(config.get("min_group_users")), signal_cache=signal_cache,
+                    name=name, sessions=planning, config=config, min_sessions=counts["min_sessions"],
+                    min_users=counts["min_users"], signal_cache=signal_cache,
                 ),
+                stage_timeout=stage_timeout,
             )
         anonymous_draft = identity_only and bool(methods)
         recurrence_draft = identity_only and bool(context.get(CONTEXT_KEY))
@@ -706,11 +741,12 @@ async def _cycle(task, services, p, config, planner, case_synthesizer, payloads,
                 task, services, name=name, planning=planning, current=current, names=names, context=context,
                 working_bundle=working_bundle, published=published, editable=editable, config=config, planner=planner,
                 case_synthesizer=case_synthesizer, library_reader=library_reader, guard=guard, handle=handle,
-                pending=pending_catalog,
+                pending=pending_catalog, stage_timeout=stage_timeout,
             )
         record = {
             "skill_name": name, "session_ids": [s["session_id"] for s in group],
             "action": "skip", "rationale": str(result.get("rationale") or ""),
+            "evidence_counts": counts,
             "evolution_reset_at": boundary.isoformat() if boundary else None,
             "execution_provenance": context["execution_provenance"],
             "agent_audit": result.get("agent_audit") or [],
@@ -727,10 +763,12 @@ async def _cycle(task, services, p, config, planner, case_synthesizer, payloads,
         if selected_methods:
             record["selected_methodology_ids"] = [method["methodology_id"] for method in selected_methods]
             record["identity_limited"] = identity_limited
-        from team_skills.library.store import snapshot
-        cloud = snapshot(services.tx)
-        if cloud and cloud.managed(material["name"] if material else name):
-            await cloud.provider.refresh(cloud, material["name"] if material else name)
+        refresh_name = material["name"] if material else name
+        if cloud and cloud.managed(refresh_name):
+            await cloud.provider.refresh(cloud, refresh_name)
+            if await evolution_skill_unmounted(services.tx, cloud.head(refresh_name)):
+                return {"skill_name": name, "session_ids": [], "action": "skip",
+                        "rationale": "Cloud Skill was unmounted before Candidate persistence"}
         async with services.tx.tenant_tx(task.tenant_id) as conn:
             await services.tasks.require_current(conn, task)
             if not await guard.heartbeat(conn, handle, lease_seconds=600):
@@ -855,7 +893,8 @@ async def _cycle(task, services, p, config, planner, case_synthesizer, payloads,
             )
         return record
 
-    slots = asyncio.Semaphore(min(8, max(1, int(config.get("evolution_parallel_groups")))))
+    group_limit = capacity.evolution_parallel_groups
+    slots = asyncio.Semaphore(group_limit) if group_limit else nullcontext()
 
     async def bounded_group(name, group):
         async with slots:
@@ -900,6 +939,7 @@ async def _cycle(task, services, p, config, planner, case_synthesizer, payloads,
             if not work.done():
                 work.cancel()
         await asyncio.gather(*pending, return_exceptions=True)
+        await signal_cache.close()
     async with services.tx.tenant_tx(task.tenant_id) as conn:
         await services.tasks.require_current(conn, task)
         failed = [r for r in records if r["action"] in {"evidence_extraction_failed", "planning_deferred"}]
@@ -934,6 +974,7 @@ async def _cycle(task, services, p, config, planner, case_synthesizer, payloads,
                     "accepted_at": p.get("accepted_at") or datetime.now(timezone.utc).isoformat(),
                     "retry_round": retry_round + 1,
                     "retry_groups": retry_groups,
+                    "signal_checkpoint_command": signal_command,
                 },
             )
         await repo.finish(conn, task.task_id, {

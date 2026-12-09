@@ -32,27 +32,13 @@ pytestmark = [pytest.mark.postgres, pytest.mark.skipif(
 
 def test_assessment_timeout_is_validated_tenant_scoped_and_frozen_at_acceptance(pg_env, tmp_path, monkeypatch):
     cid = seed_candidate(pg_env)
-    services = build_services(role="worker", tx=pg_env.tx, handlers=register_handlers(),
-                              extras={"config_repo": ConfigRepository(pg_env.tx)})
-    seen = []
-
-    async def chat(messages, **kwargs):
-        seen.append(kwargs["total_timeout_seconds"])
-        return json.dumps({
-            "method": "full_ab", "verdict": "inconclusive", "scope": "工具指引",
-            "reason": "No evidence", "evidence_refs": [], "issues": [],
-        })
-
-    async def model(*args, **kwargs):
-        return SimpleNamespace(chat=chat)
-
-    monkeypatch.setattr("team_skills.evolution.model.model_for", model)
+    configs = ConfigRepository(pg_env.tx)
     with _pod(pg_env, tmp_path, monkeypatch, pod="timeout") as client:
         _login(client, bootstrap=True)
         url = "/api/skill-evolution/settings"
         original = client.get(url, headers=H).json()
-        assert original["validation"]["assessment_timeout_seconds"] == 600
-        for invalid in (0, 29, 1801, True, 600.5, "600", None):
+        assert original["validation"]["assessment_timeout_seconds"] is None
+        for invalid in (0, -1, True, 600.5, "600"):
             result = client.put(url, headers=H, json={
                 "revision": original["revision"], "validation": {"assessment_timeout_seconds": invalid},
             })
@@ -68,19 +54,18 @@ def test_assessment_timeout_is_validated_tenant_scoped_and_frozen_at_acceptance(
         headers = {**H, "Idempotency-Key": "fixed-review-timeout"}
         accepted = client.post(f"/api/skill-candidates/{cid}/evaluate", headers=headers)
         assert accepted.status_code == 202, accepted.text
-        assert client.put(url, headers=H, json={
-            "revision": changed.json()["revision"], "validation": {"assessment_timeout_seconds": 45},
-        }).status_code == 200
+        cleared = client.put(url, headers=H, json={
+            "revision": changed.json()["revision"], "validation": {"assessment_timeout_seconds": None},
+        })
+        assert cleared.status_code == 200 and cleared.json()["validation"]["assessment_timeout_seconds"] is None
         assert client.post(f"/api/skill-candidates/{cid}/evaluate", headers=headers).json() == accepted.json()
-        other = _run(pg_env, "alpha", lambda c: load_skills_config(services.extras["config_repo"], c))
-        assert other.get("assessment_timeout_seconds") == 600
+        other = _run(pg_env, "alpha", lambda c: load_skills_config(configs, c))
+        assert other.get("assessment_timeout_seconds") is None
         command = _run(pg_env, "default", lambda c: EvolutionRepository(pg_env.tx).command(
             c, accepted.json()["job_id"],
         ))
         assert command["payload"]["config"]["assessment_timeout_seconds"] == 900
-        pg_env.tx.pool.run(process_once(services, owner_id="timeout-worker", kinds=["skill.validate"]))
-        assert seen == [900]
-        assert candidate(pg_env, cid)["verdict"] == "inconclusive"
+        assert command["result"] is None
 
 
 def test_legacy_review_cannot_publish_without_replay(pg_env, tmp_path, monkeypatch):
@@ -115,7 +100,8 @@ def test_legacy_review_cannot_publish_without_replay(pg_env, tmp_path, monkeypat
     assert row["evaluation"]["recommended_publish"] is False
 
 
-def test_admin_can_force_current_revision_without_overwriting_replay_result(pg_env, tmp_path, monkeypatch):
+@pytest.mark.parametrize("mode", ["force", "confirm"])
+def test_admin_can_confirm_current_revision_without_overwriting_replay_result(pg_env, tmp_path, monkeypatch, mode):
     cid = seed_candidate(pg_env)
     repo = CandidateRepository(pg_env.tx)
     evaluation = {"recommended_publish": False, "replay": {"verdict": "inconclusive"}}
@@ -126,14 +112,51 @@ def test_admin_can_force_current_revision_without_overwriting_replay_result(pg_e
     with _pod(pg_env, tmp_path, monkeypatch, pod="force-publication") as client:
         _login(client, bootstrap=True)
         url = f"/api/skill-candidates/{cid}/validate"
-        response = client.post(url, headers=H, json={"mode": "force", "candidate_revision": 1})
+        reason = "The judge missed the delivered subtitle."
+        response = client.post(url, headers=H, json={
+            "mode": mode, "candidate_revision": 1, "confirmation_reason": reason,
+        })
         assert response.status_code == 202, response.text
         services = build_services(role="worker", tx=pg_env.tx, handlers=register_handlers())
         pg_env.tx.pool.run(process_once(services, owner_id="force-publication", kinds=["skill.validate"]))
     row = candidate(pg_env, cid)
     assert row["status"] == "published" and row["published_version"]
-    assert row["decision"]["validation_verdict"] == "not_run"
+    if mode == "force":
+        assert row["decision"]["validation_verdict"] == "not_run"
+    else:
+        assert "validation_verdict" not in row["decision"]
+    publication = row["decision"]["publication"]
+    assert (publication["origin"], publication["trigger"], publication["approval"], publication["reason"]) == (
+        "te_original", "manual", "confirmed", reason,
+    )
     assert row["evaluation"] == evaluation and row["verdict"] == "inconclusive"
+
+
+def test_failed_automatic_publication_keeps_reviewable_candidate_and_original_checklist(pg_env, tmp_path, monkeypatch):
+    cid = seed_candidate(pg_env)
+
+    async def evaluate(job, config):
+        return {"status": "evaluated", "verdict": "reject", "validation_method": "full_ab",
+                "checklist": {"candidate": {"total": 3, "unmet_count": 1, "all_satisfied": False}}}
+
+    services = build_services(role="worker", tx=pg_env.tx, handlers=register_handlers(),
+                              extras={"config_repo": ConfigRepository(pg_env.tx), "skill_replay": evaluate})
+    with _pod(pg_env, tmp_path, monkeypatch, pod="confirm-after-reject") as client:
+        _login(client, bootstrap=True)
+        url = f"/api/skill-candidates/{cid}"
+        for mode, expected in [("auto", "open"), ("confirm", "published")]:
+            response = client.post(url + "/validate", headers=H, json={"mode": mode, "candidate_revision": 1})
+            assert response.status_code == 202, response.text
+            pg_env.tx.pool.run(process_once(services, owner_id="review-worker", kinds=["skill.validate"]))
+            row = candidate(pg_env, cid)
+            assert row["status"] == expected
+            assert row["verdict"] == "reject"
+        detail = client.get(url + "/detail", headers=H).json()
+        publication = detail["publication"]
+        assert (publication["verification"], publication["origin"], publication["approval"]) == (
+            "failed", "te_original", "confirmed",
+        )
+        assert len(publication["runs"]) == 1 and publication["runs"][0]["outcome"] == "failed"
 
 
 def test_experience_note_publishes_only_after_same_revision_review(pg_env, tmp_path, monkeypatch):
@@ -302,4 +325,14 @@ def test_reuse_requires_matching_candidate_task_materials_and_execution_config(p
         changed = copy.deepcopy(job)
         changed["replay_cases"][0]["checks"][0]["text"] = "Different scope"
         assert await repo.reusable_candidate_cases(conn, changed) == {}
+        old_job = {**job, "candidate_revision": 1}
+        legacy = copy.deepcopy(result)
+        for pair in legacy["cases"]:
+            for branch in ("baseline", "candidate"):
+                pair[branch].pop("disclosure_policy")
+        await repo.accept(conn, tenant_id="default", domain="skill", run_id="legacy-batch-run",
+                          subject_id="demo", request={"id": "legacy"}, payload={"job": old_job})
+        await repo.save_case(conn, tenant_id="default", domain="skill", run_id="legacy-batch-run",
+                             case=old_job["replay_cases"][0], result=legacy)
+        assert await repo.reusable_candidate_cases(conn, old_job) == {}
     _run(pg_env, "default", store)

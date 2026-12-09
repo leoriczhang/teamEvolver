@@ -55,7 +55,8 @@ def create_router(services):
         if not required <= set(raw) or set(raw) - required - {"options"}:
             raise HTTPException(400, "expected subject_id, dataset, baseline, candidate, runtime and optional options")
         try:
-            options = run_options(raw.get("options", {}))
+            options = raw.get("options", {})
+            run_options(options)
             document = normalize_document(raw["dataset"])
             if domain == "memory":
                 for treatment in (raw["baseline"], raw["candidate"]):
@@ -101,9 +102,11 @@ def create_router(services):
             raise error(exc) from exc
 
     @router.get("/api/replays/skill")
-    async def history(limit: int = 20, offset: int = 0):
+    async def history(limit: int = 20, offset: int = 0, candidate_id: str = ""):
         async with tx.tenant_tx(current_tenant_id()) as conn:
-            return await skill_history(conn, services, limit=min(100, max(1, limit)), offset=max(0, offset))
+            return await skill_history(
+                conn, services, limit=min(100, max(1, limit)), offset=max(0, offset), candidate_id=candidate_id,
+            )
 
     @router.get("/api/replays/{domain}/{run_id}")
     async def detail(domain: str, run_id: str, view: str = ""):

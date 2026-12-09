@@ -30,16 +30,16 @@ Checklist 来自 Test Dataset Case 的 `checks` 字段（`team_replay/policy.py:
 每轮交互后由独立裁判评估（`team_replay/judging.py:judge_checklist`）：
 
 1. **输入**：Checklist、逐轮交互、完整消息轨迹和产物。
-2. **输出**：`{items:[{id, satisfied, evidence}], all_satisfied, positive_observations}`。输出必须覆盖全部 `id`，且每项都有布尔 `satisfied` 和字符串 `evidence`。
-3. **证据要求**：`satisfied=true` 但 `evidence` 为空的项按未满足处理。
-4. **fail closed**：模型不可用或输出不合法时，所有项标记为未满足，报告 `judge="unavailable"`，本分支终止。
+2. **输出**：`{items:[{id, satisfied, status, evidence}], all_satisfied, positive_observations}`。每项通过与否用 `satisfied` 表示，`status` 进一步区分确认未通过与证据不足。
+3. **证据要求**：只有具体证据才能通过。确认未通过就提出修正；证据不足就追问可核验的交付物。
+4. **裁判故障**：先重试评估；持续不可用时保留技术原因，不模拟虚假反馈、不算通过。
 
 裁判的系统提示词为 `JUDGE_SYSTEM`，可通过 Replay 裁判配置覆盖。
 
 ## 渐进披露
 
 1. 首轮只发送 Case 的 `query`。
-2. 每轮裁判评估后，`select_disclosure_items` 从未满足且未披露的项中按顺序选一批（`replay.progressive_disclosure.batch_size`，默认 4）。
+2. 每轮裁判评估后，Judge 根据原用户怎样分轮提出需求、回放已提出哪些要求及当前交付还缺什么，选择下一轮可一起追问的未通过项。已通过项不会再次披露，每轮没有固定数量。
 3. 用户模拟器只看到这一批要求和已披露的要求，生成自然的用户反馈作为下一轮输入；反馈不含条目 ID 或评分。
 4. 全部满足时结束；已披露但仍未完成的要求继续反馈。达到轮数/时间保护上限时保存未完成证据，结论未定。
 

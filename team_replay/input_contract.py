@@ -15,7 +15,7 @@ async def resolve(client, case):
         [{"role": "system", "content": SYSTEM},
          {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}],
         response_format={"type": "json_object"}, max_tokens=2048,
-        trace_name="replay.input_contract", total_timeout_seconds=120,
+        trace_name="replay.input_contract",
     )
     value = json.loads(response)
     if value.get("mode") not in {"self_contained", "source_materials"}:

@@ -113,7 +113,7 @@ curl -fsS "$url/api/auth/status" | python3.11 -c 'import json,sys; print("需要
 
 **创建连接前先验证分析模型。** 后续请求均带 `X-Tenant-Id: <上一步的租户 ID>`。读 `GET /api/model-settings`，用返回的 `revision` 保存模型 ID、Base URL 和模型 Key（`PUT /api/model-settings`）。已有配置可直接验证：`POST /api/model-settings/test` 提交 `{}`，轮询返回的 `status_url`，直到 `status` 为 `succeeded`。失败、超时或仍在排队时，不创建连接。MA 接通后 Worker 会自动采集并分析历史 Session，即使进化策略是手动。
 
-**接入前提醒用户可以设置 Session 分析并发。** 先读取目标租户当前值，告诉用户「现在最多同时分析几条会话，其余会排队」，并询问是否要调整。新租户默认是 2，可设 1–32；接入后也能调整。租户管理员在「成员与接入 → 租户执行容量」修改「Session 分析」，点击「保存执行容量」。约 5 秒后，Worker 会按新上限领取排队任务，无需重启或重新提交。同一页面的「模型并发」单独限制本租户同时执行的模型请求数，默认 8，可设 1–16。调整 Session 分析并发不会自动修改模型并发。
+**按租户设置使用 Session 分析并发。** 新租户默认不限，无需在接入时设置。租户管理员可在「成员与接入 → 租户执行容量」填写正整数限制 Session 分析或模型并发，清空后恢复不限。约 5 秒后，Worker 会使用更新后的并发设置，无需重启或重新提交。
 
 由 Agent 代办时，读 `GET /api/tenants/{tenant_id}/runtime-config`，取 `config.analysis_concurrency` 和 `revision`。用户指定新值后，向同一路径 `PUT`，例如从 2 调到 8 只提交 `{"expected_revision": <刚读到的 revision>, "config": {"analysis_concurrency": 8}}`。保存后再 GET 核对；未要求调整时保留原值。
 
@@ -147,7 +147,7 @@ args=(--config "$spec" --env-file "$HOME/.arkagent/config.env")
    | 问用户什么 | 字段与取值 |
    |---|---|
    | 哪个连接、哪个 Skill、哪些版本和业务时间可作为证据？ | `evolve.ma_evidence_ranges`。按本节的范围预览给出版本下限、时间起点及其时区。最近 5 版加七天前零点是首次建议，不是已保存规则。 |
-   | 同一条做法至少要几个独立会话、几位可识别用户支持？ | `evolve.min_group_sessions`、`evolve.min_group_users`，新租户均为 2，接口均允许 1–100。单条跨会话做法至少要 `max(2, min_group_sessions)` 个独立来源；标记跨用户至少要 `max(2, min_group_users)` 位已知用户。全部身份未知的独立 MA 来源只能标记为跨会话。达到门槛仍需提案判断是否值得改。 |
+   | 同一条做法至少要几个独立会话、几位可识别用户支持？ | `evolve.min_group_sessions`、`evolve.min_group_users`，新租户均为 2，接口均允许 1–100。管理员可在「运行总览 → 进化审计」编辑；周期判定与改进、新建 Skill 提示词使用同一份配置。单条跨会话做法至少要 `max(2, min_group_sessions)` 个独立来源；用户门槛为 1 时，允许同一用户的独立任务共证，仍不标作跨用户。全部身份未知的独立 MA 来源只能作为待验证的跨会话证据。 |
    | 这轮最多取多少？要不要自动跑下一轮？ | `evolve.evolution_max_sessions` 默认 100，Worker 实际限制 1–200。`evolve.evolution_trigger_mode` 默认 `manual`；`automatic` 下 `evolve.evolution_interval_seconds` 默认 600 秒，可设 60–604800 秒。间隔到达仍须满足调度条件。 |
    | 有候选以后，自动提交评估吗？评估后自动发布吗？ | `validation.auto_evaluate` 默认 `false`；`validation.publish_mode` 默认 `manual`，也可设 `automatic`。分别确认；自动提交评估不代表已经运行 True Replay。 |
 

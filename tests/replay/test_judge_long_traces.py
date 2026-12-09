@@ -17,7 +17,8 @@ def test_feedback_rewrites_internal_terms_without_losing_product_field_names():
             return {"message": "请完成 checklist 中要求的回读"}
         assert payload["initial_request"] == "只审查并记录，不要发布。"
         assert payload["validation_error"] == "user simulator leaked evaluation terminology"
-        return {"message": "请完整回读记录，并核对 candidate_video 字段。"}
+        return {"message": "请完整回读记录，并核对 candidate_video 字段。",
+                "coverage": [{"id": "T03", "quote": "完整回读记录"}]}
 
     message = render_user_feedback(
         harness={}, response="已经写入验收记录", initial_request="只审查并记录，不要发布。",

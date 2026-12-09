@@ -1,4 +1,6 @@
 import asyncio
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
 
 import pytest
 
@@ -9,6 +11,7 @@ from team_ma.discovery import (
     latest_skill_observation,
     resolve_live_skill_versions,
 )
+from team_ma.skill_store import CloudSkillProvider
 
 
 def custom(ident, version):
@@ -126,3 +129,48 @@ def test_latest_business_session_requires_pinned_agent_readback():
         with pytest.raises(ValueError, match="pinned Agent version"):
             await latest_skill_observation(Native(ignore_pin=True), "root", {"replay"})
     asyncio.run(run())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("deleted", [False, True])
+async def test_retirement_keeps_historical_identity_without_requerying_ma(deleted):
+    native = Native()
+    previous = {"shared": {"id": "session", "name": "shared", "latest_version": "9", "deleted": deleted}}
+    config = {"detail": {"retired_skill_ids": [] if deleted else ["session"]}}
+    skills = await discover_cloud_skills(native, "studio", config, native, {}, {"session": binding(2)}, previous)
+    assert skills["shared"]["status"] == ("deleted" if deleted else "retired")
+    assert skills["shared"]["id"] == "session" and skills["shared"]["agents"] == []
+    assert not native.requests
+    if not deleted:
+        foreign = await discover_cloud_skills(native, "other", {}, native,
+                                              {"session": binding(3)}, {}, previous)
+        assert foreign["shared"]["agents"] == ["root"] and foreign["shared"]["status"] == "managed"
+
+
+@pytest.mark.asyncio
+async def test_evolution_mount_check_uses_current_graph_instead_of_historical_binding(monkeypatch):
+    class Live(Native):
+        skills = []
+
+        async def request(self, method, path, *, params=None):
+            assert (method, path, params) == ("GET", "agents/root", {})
+            return {"id": "root", "version": 6, "skills": self.skills}
+
+    live = Live()
+
+    @asynccontextmanager
+    async def client(tenant, connection):
+        assert tenant == "studio" and connection["connection_id"] == "studio"
+        yield live
+
+    provider = object.__new__(CloudSkillProvider)
+    monkeypatch.setattr(provider, "client", client)
+    scope = SimpleNamespace(tenant="studio", bindings={"shared": {
+        "connection": {"connection_id": "studio", "enabled": True, "config": {"entry_agent_id": "root"}},
+        "record": {"id": "session", "agents": ["root"], "session_bound_versions": {"root": "5"}},
+    }})
+    assert not await provider.is_mounted(scope, "shared")
+    live.skills = [custom("different-resource", 5)]
+    assert not await provider.is_mounted(scope, "shared")
+    live.skills = [{"type": "custom", "skill_id": "session"}]
+    assert await provider.is_mounted(scope, "shared")

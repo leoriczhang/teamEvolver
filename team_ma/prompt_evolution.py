@@ -203,7 +203,7 @@ async def handle_prompt(task, services):
                 response = await llm.chat(
                     [{"role": "system", "content": SYSTEM_PROMPT_EVOLUTION},
                      {"role": "user", "content": canonical(prompt_input)}],
-                    response_format={"type": "json_object"}, max_tokens=6000, total_timeout_seconds=150,
+                    response_format={"type": "json_object"}, max_tokens=6000,
                     trace_name="ma.prompt.evolution", **options,
                 )
             proposal = validate_proposal(baseline["system"], cases, json.loads(response))

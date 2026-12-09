@@ -74,6 +74,14 @@ export interface StaticValidation {
   }>;
 }
 
+export function recordedStaticValidation(...results: (StaticValidation | undefined)[]): StaticValidation | undefined {
+  return results.find(result => typeof result?.passed === "boolean");
+}
+
+export function recordedCandidateEvaluation(result?: EvalResult | null): EvalResult | undefined {
+  return result && Object.keys(result).length > 0 ? result : undefined;
+}
+
 export type CandidateFeedbackField = "reviewed" | "adopted" | "rejected";
 
 export interface CandidateFeedback {
@@ -110,6 +118,8 @@ export interface Candidate {
   replay_progress?: { total: number; completed: number; succeeded: number; failed: number; waiting_for_ma?: boolean };
   feedback?: CandidateFeedback;
   rationale?: string;
+  session_ids?: string[];
+  source_datasets?: Array<{ dataset_id: string; name: string }>;
   execution_provenance?: Array<{
     session_id?: string;
     business_time?: string;
@@ -160,8 +170,10 @@ export interface Candidate {
   test_dataset_ids?: string[];
   evaluation?: EvalResult;
   decision?: CandidateDecision;
+  publication?: SkillPublication;
   decision_reason?: string;
   decided_at?: string;
+  published_version?: number | null;
   decision_accepted?: boolean | null;
 }
 
@@ -175,6 +187,20 @@ export interface CandidateDecision {
   version?: number;
   evaluation?: EvalResult;
   [key: string]: any;
+}
+
+export interface SkillPublication {
+  origin: "te_original" | "human_revised" | "human_authored" | "imported" | "rollback";
+  trigger: "automatic" | "manual" | "unknown";
+  approval?: "confirmed" | "validated";
+  verification: "passed" | "partial" | "failed" | "inconclusive" | "not_run" | "unrecorded" | "experience_checked";
+  actor?: string;
+  reason?: string;
+  candidate_revision?: number;
+  passed: number;
+  failed: number;
+  total: number;
+  runs: { run_id: string; status?: string; outcome: "passed" | "failed" | "inconclusive" }[];
 }
 
 export interface SkillBaseline {
@@ -194,6 +220,7 @@ export interface SkillVersionProvenance {
   candidate_id?: string;
   candidate_revision?: number;
   user_modified?: boolean;
+  publication?: SkillPublication;
 }
 
 export interface SkillVersionResp {
@@ -220,6 +247,7 @@ export interface SkillVersionResp {
   files?: Array<{ path: string; sha256?: string; size?: number }>;
   evolution?: {
     job_id?: string;
+    publication?: SkillPublication;
     proposed_action?: string;
     base_version?: number;
     baseline?: SkillBaseline;
@@ -259,6 +287,7 @@ export interface EvolveHistoryResult {
     skill_name?: string;
     action?: string;
     uploaded?: boolean;
+    evidence_counts?: { sessions: number; users: number; min_sessions: number; min_users: number };
     reason?: string;
     rationale?: string;
     evidence_classification?: EvidenceClassification;

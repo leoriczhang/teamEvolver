@@ -45,7 +45,7 @@ async def test_historical_checklist_validates_structured_assistant_delivery():
             return json.dumps({
                 "query": turns["1"]["user"],
                 "request_sources": [{"turn": 1, "quote": turns["1"]["user"]}], "final_reply_turn": 1,
-                "checks": [{"kind": "output", "text": "Retain a stable view",
+                "checks": [{"kind": "output", "text": "Retain a stable view", "evidence_mode": "text",
                             "turn": 1, "role": "assistant", "quote": turns["1"]["assistant"]}],
             })
 
@@ -94,7 +94,7 @@ async def test_historical_case_admits_self_contained_final_output_checks(scenari
                                     {"turn": 3, "quote": "invented" if scenario == "fake_quote" else "free admission"}],
                 "final_reply_turn": 3,
                 "checks": [{"kind": "trajectory" if scenario == "trajectory" else "output",
-                            "text": "The final announcement states admission is free.",
+                            "text": "The final announcement states admission is free.", "evidence_mode": "text",
                             "turn": 3, "role": "user", "quote": "free admission"}],
             }
             if scenario in {"public_podcast", "truncated_url", "public_with_scratch"}:
@@ -131,4 +131,4 @@ async def test_historical_case_admits_self_contained_final_output_checks(scenari
     assert case["provenance"]["session_snapshot"] == source
     assert case["provenance"]["evaluation_scope"] == "final_delivery"
     assert case["provenance"]["final_reply_turn"] == 3
-    assert case["replay"]["progressive_disclosure"]["enabled"] is False
+    assert case["replay"]["progressive_disclosure"]["enabled"] is True

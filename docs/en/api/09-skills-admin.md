@@ -49,7 +49,7 @@ Current version, with `body`, `skill_md` (full `SKILL.md`), `files`, `file_count
 
 The given version's `content`, `raw_md`, `files` (`path`, `sha256`, `size`), `tree_sha256`, `is_current`, and `evolution`: which evolution cycle or Candidate produced it.
 
-Each history row includes `provenance`: `kind` is `manual` (user upload, edit, import or rollback), `te` (TE Candidate publication), or `unknown` (origin not recorded). It also provides `source`, `actor`, `action`, `base_version`, `candidate_id` and `user_modified`. A force publication of a TE Candidate remains `te`. MA provenance requires a verified publication receipt for the same tenant, connection and native Skill ID; missing Candidate history does not imply a manual upload.
+Each history row includes `provenance`: `kind` is `manual` (user upload, edit, import or rollback), `te` (TE Candidate publication), or `unknown` (origin not recorded). It also provides `source`, `actor`, `action`, `base_version`, `candidate_id` and `user_modified`. The `publication` record separates content origin, publication trigger and replay results. Manual confirmation of a TE Candidate does not change its origin. MA provenance requires a verified publication receipt for the same tenant, connection and native Skill ID; missing Candidate history does not imply a manual upload.
 
 The selected-version response also includes its `provenance` and full `history`, retaining the numeric `versions` array. Candidate lists and details expose `base_version` and `baseline` (`skill_name`, `version`, `kind`, plus recorded MA resource identity). This identifies the Skill version used during generation and does not follow the latest version; `kind: "new"` identifies a new Skill without a baseline.
 

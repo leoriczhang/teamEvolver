@@ -118,14 +118,14 @@ return (
               ))}
             </select>
           </Field>
-          <Field label="最大交互轮次">
+          <Field label="交互轮数上限（0 为不限）">
             <Input
               className="w-28"
               type="number"
-              min={1}
+              min={0}
               max={20}
               value={maxInteractions}
-              onChange={(event) => setMaxInteractions(Number(event.target.value) || 1)}
+              onChange={(event) => setMaxInteractions(Number(event.target.value))}
             />
           </Field>
           <Field label="分支总时限（秒，0 为不限）">

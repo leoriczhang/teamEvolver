@@ -1,4 +1,5 @@
 """User evidence reaches the Worker independently of faults or user attribution."""
+import asyncio
 import json
 from unittest.mock import AsyncMock
 
@@ -62,6 +63,43 @@ async def test_uses_verifiable_later_turns_from_independent_successful_sessions(
 
 
 @pytest.mark.asyncio
+async def test_slow_batch_does_not_block_other_groups_or_discard_their_completed_batch(monkeypatch):
+    monkeypatch.setattr("team_skills.evolution.methodology.BATCH_SIZE", 1)
+    started, release = asyncio.Event(), asyncio.Event()
+    counts = {}
+
+    async def chat(messages, **kwargs):
+        [row] = json.loads(messages[1]["content"])["user_turns"]
+        sid = row["session_id"]
+        counts[sid] = counts.get(sid, 0) + 1
+        if sid == "slow" and counts[sid] == 1:
+            started.set()
+            await release.wait()
+            raise TimeoutError("slow batch unavailable")
+        return json.dumps({"signals": [{**row, "quote": row["text"], "signal": "request",
+                                        "kind": "requirement"}]})
+
+    model = AsyncMock()
+    model.chat = chat
+    sources = {sid: {"_sop_turns": [{"turn": 1, "text": sid}]} for sid in ("slow", "shared")}
+    cache = TurnSignalCache()
+    first = asyncio.create_task(cache.get(model, sources))
+    try:
+        await asyncio.wait_for(started.wait(), 1)
+        rows = await asyncio.wait_for(cache.get(model, {"shared": sources["shared"]}), 1)
+        assert [row["session_id"] for row in rows] == ["shared"]
+        release.set()
+        with pytest.raises(TimeoutError):
+            await first
+        assert len(await cache.get(model, sources)) == 2
+        assert counts == {"slow": 2, "shared": 1}
+    finally:
+        release.set()
+        await asyncio.gather(first, return_exceptions=True)
+        await cache.close()
+
+
+@pytest.mark.asyncio
 async def test_bad_signal_shape_is_repaired_without_restarting_evolution():
     model = Model()
     valid = [{"session_id": "s", "turn": 2}]
@@ -93,3 +131,19 @@ async def test_fragments_and_repeated_known_user_do_not_manufacture_independence
     for records in (single_parent, single_user):
         assert await discover(Model(), name="direction", sessions=records, min_sessions=2, min_users=2) == []
     assert not evidence_user("operator", {"meta": {"user_attribution": "connection_default"}})
+
+
+@pytest.mark.asyncio
+async def test_configured_user_minimum_allows_same_user_evidence_without_claiming_cross_user():
+    records = [session(str(i), f"native-{i}", "Turn the marker", user="alice") for i in range(3)]
+    model = Model()
+    model.chat = AsyncMock(wraps=model.chat)
+    [method] = await discover(model, name="direction", sessions=records, min_sessions=3, min_users=1)
+    assert method["identity_scope"] == "cross_session_single_user"
+    prompt = model.chat.await_args.args[0][0]["content"]
+    assert "至少 3 个不同实际会话" in prompt and "至少需要 1 位不同用户" in prompt
+    assert await discover(model, name="direction", sessions=records, min_sessions=3, min_users=3) == []
+    result = {"evidence_classification": {"team_skill": [{
+        "methodology_id": method["methodology_id"], "supporting_session_ids": ["0", "1"],
+    }]}}
+    assert linked_methodologies(result, [method], records) == []

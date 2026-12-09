@@ -84,7 +84,9 @@ export function BranchEvidence({ title, branch }: { title: string; branch?: Repl
           {(branch.checklist_report?.items || []).map((item, index) => (
             <div key={item.id || index} className="rounded border border-border p-2 text-[11px]">
               <div className="flex items-start gap-2">
-                <Pill tone={item.satisfied ? "green" : "amber"}>{item.satisfied ? "满足" : "未满足"}</Pill>
+                <Pill tone={item.satisfied ? "green" : item.status === "unassessed" ? "gray" : "amber"}>
+                  {item.satisfied ? "满足" : item.status === "unassessed" ? "证据不足" : "未满足"}
+                </Pill>
                 <span>{item.id} {item.text}</span>
               </div>
               {item.evidence && <div className="mt-1 text-muted-foreground">{item.evidence}</div>}
@@ -117,14 +119,14 @@ export default function CandidateReplayEvidence({ datasets, sampling, candidateO
           <span>回放覆盖 {datasets.length} 个数据集 · {datasets.reduce((sum, dataset) => sum + dataset.total, 0)} 个 Case</span>
         </div>
         <div className="mt-1 text-muted-foreground">
-          本次所选场景 · 历史采样 {sampling?.historical_selected ?? datasets.filter(d => d.selection === "historical").reduce((n, d) => n + d.total, 0)}/{sampling?.historical_requested ?? 0} 条
+          历史回归 {sampling?.historical_selected ?? datasets.filter(d => d.selection === "historical").reduce((n, d) => n + d.total, 0)}/{sampling?.historical_requested ?? 0} 条
         </div>
       </div>
       {datasets.map(dataset => (
         <details open key={dataset.dataset_id} className="min-w-0 overflow-hidden rounded-lg border border-border">
           <summary className="flex cursor-pointer flex-wrap items-center gap-2 bg-surface-subtle px-4 py-3 text-xs">
             <Pill tone={dataset.selection === "historical" ? "gray" : "blue"}>
-              {dataset.selection === "historical" ? "历史采样" : "当次数据集"}
+              {dataset.selection === "historical" ? "历史回归" : "候选来源"}
             </Pill>
             <span className="font-bold">{dataset.name}</span>
             <span className="text-muted-foreground">v{dataset.revision ?? 1} · {dataset.completed}/{dataset.total} Case</span>

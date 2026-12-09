@@ -1,4 +1,5 @@
 import type { Candidate, SkillVersionProvenance } from "./api/client";
+import { publicationOrigin } from "./PublicationRecord";
 
 export function candidateBaseline(candidate?: Pick<Candidate, "baseline" | "base_version" | "proposed_action"> | null): string {
   const version = candidate?.baseline?.version ?? candidate?.base_version;
@@ -11,6 +12,7 @@ export function candidateBaseline(candidate?: Pick<Candidate, "baseline" | "base
 }
 
 export function versionOrigin(provenance?: SkillVersionProvenance): string {
+  if (provenance?.publication) return publicationOrigin(provenance.publication);
   if (provenance?.kind === "te") {
     return provenance.user_modified ? "TE 生成 · 用户修改后发布" : "TE 修改并发布";
   }

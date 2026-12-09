@@ -23,7 +23,7 @@ Keyset 分页列表，按 `business_time` 倒序。
 
 ## GET /api/sessions/page
 
-控制台列表，按 `ingested_at` 倒序，支持过滤。
+控制台列表，默认按 `business_time` 倒序，未知发生时间排在最后。
 
 | 参数 | 说明 |
 | --- | --- |
@@ -33,6 +33,8 @@ Keyset 分页列表，按 `business_time` 倒序。
 | `decision` | `valuable` / `skipped` |
 | `skill` | 匹配元数据中的 Skill 名称 |
 | `start` / `end` | `business_time` 范围（ISO 8601） |
+| `connection_id` | 精确匹配 MA 连接；空字符串只查团队归档，不传则不限连接 |
+| `readable_only` | 为 `true` 时只返回有归档内容引用与哈希的会话 |
 
 ```json
 {"sessions": [{"session_id": "...", "user_id": "alice", "source": "push", "decision": "valuable",

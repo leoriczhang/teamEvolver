@@ -126,7 +126,7 @@ Baseline and Candidate must resolve to the same Skill set; an experiment can rep
 | --- | --- | --- |
 | GET | `/api/datasets?search=&limit=100&offset=0` | List |
 | POST | `/api/datasets` | Create (201). Send a full document, or `{"name", "description", "session_ids" / "filters"}` to generate Cases from Sessions |
-| GET | `/api/datasets/{dataset_id}?search=&limit=&offset=` | Detail, Cases paged up to 500 |
+| GET | `/api/datasets/{dataset_id}?search=&limit=&offset=` | Dataset details and Case summaries, up to 500 per page. Search by query, Trace ID, or Session ID. Use the single Case endpoint for the full Case and its Session snapshot. |
 | PATCH | `/api/datasets/{dataset_id}` | Change `name`, `description`, `skills`, `cases`, optionally with `expected_revision` |
 | DELETE | `/api/datasets/{dataset_id}` | Delete |
 | POST | `/api/datasets/{dataset_id}/cases` | Append Cases from Sessions |
@@ -149,7 +149,7 @@ Baseline and Candidate must resolve to the same Skill set; an experiment can rep
 | `dataset` | Yes | Inline dataset document |
 | `baseline` / `candidate` | Yes | Skill: `{"revision", "payload"}`; Memory: `{"revision", "uri", "content"}`, and both branch URIs must match |
 | `runtime` | Yes | `{"type": "<runtime_type>", ...}` |
-| `options` | No | `concurrency` (1–2), `timeout_seconds` (default 0 disables the total deadline; positive integers must be at least 30 seconds), `max_interactions` (1–20) |
+| `options` | No | `concurrency`, `timeout_seconds`, and `max_interactions` accept non-negative integers. Omitted settings inherit tenant defaults; zero means unlimited. |
 
 ```json
 {"status": "queued", "run_id": "skill:...", "job_id": "skill:...", "status_url": "/api/jobs/skill:..."}
@@ -157,7 +157,7 @@ Baseline and Candidate must resolve to the same Skill set; an experiment can rep
 
 | Method | Path | Description |
 | --- | --- | --- |
-| GET | `/api/replays/skill` | Skill replay history for the current tenant, newest run first; paginated with `limit` and `offset` |
+| GET | `/api/replays/skill` | Skill replay history for the current tenant, newest run first. Paginate with `limit` and `offset`, or use `candidate_id` to filter to runs that included any revision of that candidate. |
 | GET | `/api/replays/{domain}/{run_id}` | Run status and results. For Skill runs, `?view=history` returns pinned candidate revisions, session identifiers, and observed metrics for both sides |
 | GET | `/api/replays/{domain}/{run_id}/input` | `spec`, `job` and `input_hash` pinned at acceptance |
 

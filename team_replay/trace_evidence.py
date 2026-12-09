@@ -93,7 +93,7 @@ def prepare_judge_payload(payload, harness, completion):
                 ))
             return {"chunk_index": index, "sha256": hashlib.sha256(text.encode()).hexdigest(), "quotes": verified}
 
-        with ThreadPoolExecutor(max_workers=4, thread_name_prefix="replay-evidence") as executor:
+        with ThreadPoolExecutor(max_workers=len(parts), thread_name_prefix="replay-evidence") as executor:
             chunks = list(executor.map(extract, enumerate(parts)))
         result = {**payload, "messages": {
             "representation": "source_verified_quotes", "source_chars": len(source),

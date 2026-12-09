@@ -17,7 +17,6 @@ import json
 import os
 from typing import Any, Optional
 
-from team_skills.prompt_studio.entity_references import with_entity_references
 from teamEvolver.evidence import unique_evidence
 from teamEvolver.llm import AsyncLLMClient
 from teamEvolver.prompts.skills.evolution import (
@@ -28,7 +27,6 @@ from teamEvolver.prompts.skills.evolution import (
     EVOLVE_FROM_SESSIONS_TEMPLATE,
     HISTORICAL_EVIDENCE_GUIDANCE,
     RECONSIDERATION_GUIDANCE,
-    SOP_EVOLUTION_FOCUS,
 )
 from teamEvolver.prompts.skills.evolution import (
     EVIDENCE_ROUTING_RULES as _EVIDENCE_ROUTING_RULES,
@@ -61,14 +59,9 @@ _CREATE_FROM_SESSIONS_SYSTEM = _inject_shared_blocks(CREATE_FROM_SESSIONS_TEMPLA
 
 def _effective_system(stage_id: str, fallback: str) -> str:
     """Apply any Prompt Studio override, with the built-in prompt as fallback."""
-    try:
-        from team_skills.prompt_studio.catalog import effective_prompt
+    from team_skills.prompt_studio.catalog import effective_prompt
 
-        return effective_prompt(stage_id, fallback)
-    except Exception:  # noqa: BLE001 - never let studio wiring break the pipeline
-        if stage_id in {"evolve_skill", "create_skill"}:
-            fallback = f"{fallback}\n\n{SOP_EVOLUTION_FOCUS}"
-        return with_entity_references(stage_id, fallback)
+    return effective_prompt(stage_id, fallback)
 
 
 def _stage_call_options(
@@ -208,12 +201,11 @@ async def evolve_skill_from_sessions(
     candidate_reader: Optional[Any] = None,
 ) -> Optional[dict]:
     """Agent-loop decision + execution for one existing-skill session group."""
-    from team_skills.evolution.agent.runner import PLANNING_BUDGET_SECONDS, run_skill_agent
+    from team_skills.evolution.agent.runner import run_skill_agent
 
     return await run_skill_agent(
         llm,
         stage="evolve_skill",
-        planning_budget=PLANNING_BUDGET_SECONDS,
         system_prompt=_effective_system("evolve_skill", _EVOLVE_FROM_SESSIONS_SYSTEM),
         skill_name=skill_name,
         sessions=sessions,
@@ -249,12 +241,11 @@ async def create_skill_from_sessions(
     callable the orchestrator wires to shared storage so the loop's
     read_library_skill tool can differentiate against existing skills.
     """
-    from team_skills.evolution.agent.runner import PLANNING_BUDGET_SECONDS, run_skill_agent
+    from team_skills.evolution.agent.runner import run_skill_agent
 
     return await run_skill_agent(
         llm,
         stage="create_skill",
-        planning_budget=PLANNING_BUDGET_SECONDS,
         system_prompt=_effective_system("create_skill", _CREATE_FROM_SESSIONS_SYSTEM),
         sessions=sessions,
         existing_skill_names=existing_skill_names,

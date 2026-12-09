@@ -1,6 +1,7 @@
 import { api,getActiveTenantId,setActiveTenantId,setTenantHeaderAllowed } from "@/api/client";
 import { PageHeader,Term } from "@/components/common";
-import { WorkspaceHero } from "@/components/WorkspaceSections";
+import ConsoleSidebarNavigation from "@/components/ConsoleSidebarNavigation";
+import { navSections, useConsoleLocation, type ViewKey } from "@/consoleNavigation";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Toaster } from "@/components/ui/sonner";
@@ -21,6 +22,7 @@ import SessionFilterView from "@/features/sessions/SessionFilterView";
 import AuditView from "@/features/skills/AuditView";
 import CandidateReviewView from "@/features/skills/CandidateReviewView";
 import CandidateReplayHistory from "@/features/replay/CandidateReplayHistory";
+import ConsoleHome from "@/features/skills/ConsoleHome";
 import DashboardView from "@/features/skills/DashboardView";
 import DailyEvolutionReportView from "@/features/skills/DailyEvolutionReportView";
 import EvolutionCalendarView from "@/features/skills/EvolutionCalendarView";
@@ -36,112 +38,16 @@ import { toastErr,toastOk } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import KnowledgeBaseMiningView from "@knowledge-miner/KnowledgeBaseMiningView";
 import MiningView, { type MinePage } from "@skill-miner/MiningView";
-import { Activity,BookOpenText,Building2,CalendarDays,ChevronRight,ChevronsUpDown,ClipboardCheck,Database,DownloadCloud,Filter,FolderTree,HardDrive,History,Layers,ListChecks,LayoutDashboard,LogOut,PanelLeft,RefreshCw,SlidersHorizontal,TerminalSquare,Users } from "lucide-react";
+import { Building2,ChevronRight,ChevronsUpDown,Layers,LogOut,PanelLeft,RefreshCw } from "lucide-react";
 import { useCallback,useEffect,useRef,useState,type ReactNode } from "react";
 
-type ViewKey =
-  | "mine-overview"
-  | "mine-sources"
-  | "mine-jobs"
-  | "mine-knowledge-base"
-  | "review-center"
-  | "dashboard"
-  | "evolution-calendar"
-  | "daily-evolution-report"
-  | "datasource"
-  | "managed-agents"
-  | "datasets"
-  | "observability"
-  | "prompt-studio"
-  | "health"
-  | "workspace"
-  | "memory-library"
-  | "experience-library"
-  | "resource-library"
-  | "platform"
-  | "tenants"
-  | "users"
-  | "members"
-  | "identity-audit"
-  | "model";
-type DashTab = "overview" | "candidates" | "audit" | "filter";
 type MiningViewKey = "mine-overview" | "mine-sources" | "mine-jobs";
-type StandaloneViewKey = Exclude<ViewKey, MiningViewKey | "dashboard" | "evolution-calendar">;
+type StandaloneViewKey = Exclude<ViewKey, MiningViewKey | "home" | "dashboard" | "skills" | "evolution-calendar"
+  | "candidates" | "publications" | "replay-history" | "evolution-audit" | "filter-audit">;
 const MINE_PAGES: { key: MiningViewKey; page: MinePage }[] = [
   { key: "mine-overview", page: "overview" },
   { key: "mine-sources", page: "sources" },
   { key: "mine-jobs", page: "jobs" },
-];
-
-const NAV_SECTIONS: {
-  id: string;
-  label: string;
-  items: {
-    key: ViewKey;
-    label: string;
-    icon: typeof LayoutDashboard;
-    adminOnly?: boolean;
-    platformOnly?: boolean;
-    requiresOpenViking?: boolean;
-  }[];
-}[] = [
-  { id: "workspace", label: "工作台", items: [
-    { key: "evolution-calendar", label: "进化日历", icon: CalendarDays },
-    { key: "dashboard", label: "运行总览", icon: LayoutDashboard },
-    { key: "workspace", label: "实验工作台", icon: FolderTree },
-    { key: "health", label: "运行状态", icon: Activity, adminOnly: true },
-  ] },
-  { id: "knowledge", label: "Agent 上下文", items: [
-    { key: "memory-library", label: "记忆库", icon: BookOpenText },
-    { key: "experience-library", label: "经验库", icon: ClipboardCheck },
-    { key: "resource-library", label: "资源库", icon: FolderTree },
-  ] },
-  { id: "evolution", label: "进化与实验", items: [
-    { key: "daily-evolution-report", label: "进化日报", icon: CalendarDays, adminOnly: true },
-    { key: "datasets", label: "数据集", icon: FolderTree },
-    { key: "prompt-studio", label: "进化链路", icon: TerminalSquare, adminOnly: true },
-  ] },
-  { id: "review", label: "审查与发布", items: [
-    { key: "review-center", label: "审查与发布入口", icon: ListChecks },
-    { key: "identity-audit", label: "权限审计", icon: History, platformOnly: true },
-    { key: "observability", label: "链路观测", icon: Activity, platformOnly: true },
-  ] },
-  { id: "agents", label: "智能体与能力", items: [
-    { key: "platform", label: "平台资产", icon: HardDrive, adminOnly: true },
-    { key: "members", label: "成员与接入", icon: Users, adminOnly: true },
-  ] },
-  { id: "mining", label: "技能挖掘", items: [
-    { key: "mine-overview", label: "挖掘总览", icon: LayoutDashboard, adminOnly: true, requiresOpenViking: true },
-    { key: "mine-sources", label: "知识源", icon: Database, adminOnly: true, requiresOpenViking: true },
-    { key: "mine-jobs", label: "Skill 挖掘", icon: ListChecks, adminOnly: true, requiresOpenViking: true },
-    { key: "mine-knowledge-base", label: "知识库挖掘", icon: BookOpenText, adminOnly: true, requiresOpenViking: true },
-  ] },
-  { id: "settings", label: "设置与接入", items: [
-    { key: "users", label: "平台用户", icon: Users, platformOnly: true },
-    { key: "tenants", label: "租户管理", icon: Building2, platformOnly: true },
-    { key: "model", label: "模型配置", icon: SlidersHorizontal, adminOnly: true },
-    { key: "datasource", label: "数据源接入", icon: DownloadCloud, adminOnly: true },
-    { key: "managed-agents", label: "MA 接入", icon: DownloadCloud, adminOnly: true },
-  ] },
-];
-
-const VIEW_KEYS = new Set<ViewKey>(
-  NAV_SECTIONS.flatMap(({ items }) => items.map(({ key }) => key))
-);
-
-function initialView(): ViewKey {
-  const params = new URLSearchParams(window.location.search);
-  const requested = params.get("view") as ViewKey | null;
-  if (params.get("view") === "agent-assets") return "memory-library";
-  return requested && VIEW_KEYS.has(requested) ? requested : "evolution-calendar";
-}
-
-// Operational views stay together under the evolution overview.
-const DASH_TABS: { key: DashTab; label: string; icon: typeof LayoutDashboard }[] = [
-  { key: "overview", label: "总览", icon: LayoutDashboard },
-  { key: "audit", label: "进化审计", icon: History },
-  { key: "candidates", label: "候选评审", icon: ClipboardCheck },
-  { key: "filter", label: "过滤审计", icon: Filter },
 ];
 
 type StandalonePageConfig = {
@@ -173,23 +79,6 @@ const STANDALONE_PAGES: StandalonePageConfig[] = [
     badge: "Managed Agents", scope: "tenant",
     render: ({ active, user }) => <ManagedAgentsView active={active} canManage={user?.role === "admin"} />,
   },
-  {key: "review-center", title: "审查与发布", description: "按资产类型进入现有审查入口，保留各自的发布规则。", scope: "tenant", badge: "治理",
-   render: ({user}) => <div className="workspace-page">
-     <WorkspaceHero icon={ClipboardCheck} tone="honey" label="REVIEW & RELEASE" title="选择要核对的资产"
-       description={user?.role === "admin" ? "查看 Skill 候选和验证记录，或浏览团队资产。" : "当前为普通读者，可读取授权版本。"} />
-     <div className="review-entry-grid">
-       {user?.role === "admin" && <a className="workspace-panel workspace-directory-item" href="?view=dashboard&tab=candidates">
-         <span className="workspace-icon workspace-honey"><ClipboardCheck size={16} aria-hidden="true" /></span>
-         <span className="workspace-directory-copy"><strong>Skill Candidate 与 True Replay</strong><small>候选评审、回放与发布历史</small></span>
-         <ChevronRight size={14} aria-hidden="true" />
-       </a>}
-       <a className="workspace-panel workspace-directory-item" href="?view=agent-assets">
-         <span className="workspace-icon workspace-sage"><Layers size={16} aria-hidden="true" /></span>
-         <span className="workspace-directory-copy"><strong>团队 Skill / Memory</strong><small>浏览已发布和可读取的版本</small></span>
-         <ChevronRight size={14} aria-hidden="true" />
-       </a>
-     </div>
-   </div>},
   {
     key: "members", title: "成员与接入", description: "管理当前租户的成员角色和 Agent 接入凭证。",
     badge: "租户治理", scope: "tenant",
@@ -240,7 +129,7 @@ const STANDALONE_PAGES: StandalonePageConfig[] = [
   },
   {
     key: "prompt-studio",
-    title: "进化链路",
+    title: "进化规则",
     description: (
       <>
         统一管理 Skills 自进化与团队 Memory 自进化（<Term term="memory-maintenance" />
@@ -301,7 +190,7 @@ const STANDALONE_PAGES: StandalonePageConfig[] = [
   {
     key: "model",
     title: "模型配置",
-    description: "配置当前租户的默认模型、Base URL 和 API Key；阶段可在进化链路中使用独立模型连接。",
+    description: "配置当前租户的默认模型、Base URL 和 API Key；各阶段也可在「进化规则」里使用独立模型。",
     badge: "租户配置",
     scope: "tenant",
     render: ({ active, user }) => <ModelSettingsView active={active} user={user} />,
@@ -339,32 +228,9 @@ const STANDALONE_PAGES: StandalonePageConfig[] = [
   },
 ];
 
-const DASH_PAGE_META: Record<DashTab, { title: string; description: string }> = {
-  overview: {
-    title: "运行总览",
-    description: "监控会话进入、技能进化、候选评审和版本发布的完整闭环。",
-  },
-  candidates: {
-    title: "候选评审",
-    description: "集中处理待发布技能候选，核对 True Replay 证据后再发布。",
-  },
-  audit: {
-    title: "进化审计",
-    description: "追踪每次进化周期消费的会话、生成的候选和上传的技能变更。",
-  },
-  filter: {
-    title: "过滤审计",
-    description: "查看会话入队前的 valuable / chitchat 判别结果，用于校准进化入口。",
-  },
-};
-
 export default function App() {
-  const [view, setView] = useState<ViewKey>(initialView);
+  const [{ view, candidate: candidateId, replayRun, candidateScope }, navigate] = useConsoleLocation();
   const [mineInputDir, setMineInputDir] = useState("");
-  const [dashTab, setDashTab] = useState<DashTab>(() => {
-    const tab = new URLSearchParams(window.location.search).get("tab");
-    return DASH_TABS.some(item => item.key === tab) ? tab as DashTab : "overview";
-  });
   const [auth, setAuth] = useState<AuthStatus | null>(null);
   const [checkingAuth, setCheckingAuth] = useState(true);
   const [authCheckFailed, setAuthCheckFailed] = useState(false);
@@ -379,35 +245,19 @@ export default function App() {
   // Tenant switches reload the app (see switchTenant), so plain state read at
   // mount is enough; there is no in-place mutation to track.
   const [activeTenantId, setCurrentTenant] = useState(() => getActiveTenantId());
-  const [candidatePage, setCandidatePage] = useState<"review" | "history">("review");
-  const [linkedCandidate, setLinkedCandidate] = useState(() =>
-    view === "dashboard" && dashTab === "candidates" ? new URLSearchParams(window.location.search).get("candidate") : null);
-  const [calendarEvent, setCalendarEvent] = useState<CalendarEvent | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const mainRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
     if (mainRef.current) mainRef.current.scrollTop = 0;
-  }, [view, dashTab, candidatePage]);
+  }, [view, candidateId, replayRun]);
 
   function openCalendarEvent(event: CalendarEvent) {
-    setLinkedCandidate(null);
-    setCalendarEvent(event);
-    setView("dashboard");
-    setDashTab(event.kind === "cycle" ? "audit" : "candidates");
-    setCandidatePage(event.kind === "replay" ? "history" : "review");
+    if (event.kind === "cycle") navigate("evolution-audit");
+    else if (event.kind === "replay") navigate("replay-history", { replayRun: event.id });
+    else if (event.kind === "publication") navigate("publications", { candidate: event.id });
+    else navigate("candidates", { candidate: event.id, candidateScope: event.processed ? "processed" : undefined });
   }
-
-  useEffect(() => {
-    const url = new URL(window.location.href);
-    url.searchParams.set("view", view);
-    if (view === "dashboard" && dashTab !== "overview") url.searchParams.set("tab", dashTab);
-    else url.searchParams.delete("tab");
-    if (!linkedCandidate || view !== "dashboard" || dashTab !== "candidates") url.searchParams.delete("candidate");
-    if (url.href !== window.location.href) {
-      window.history.replaceState(window.history.state, "", url);
-    }
-  }, [view, dashTab, linkedCandidate]);
 
   const refreshAuth = useCallback(async (silent = false) => {
     setCheckingAuth(true);
@@ -497,7 +347,7 @@ export default function App() {
   const canManageMining = auth?.user?.tenant_role === "tenant_admin" || isPlatform;
   const tenants = auth?.available_tenants || [];
   const canView = (key: ViewKey) => {
-    const item = NAV_SECTIONS.flatMap(s => s.items).find(i => i.key === key);
+    const item = navSections.flatMap(s => s.items).find(i => i.key === key);
     if (item?.platformOnly) return isPlatform;
     if (key.startsWith("mine-")) return hasTenant && canManageMining;
     return hasTenant && (!item?.adminOnly || isAdmin);
@@ -516,8 +366,9 @@ export default function App() {
     if (tenantId === activeTenantId) return;
     setActiveTenantId(tenantId);
     const url = new URL(window.location.href);
-    url.searchParams.set("view", view);
-    url.searchParams.set("tab", dashTab);
+    for (const key of ["candidate", "candidate_scope", "replay_run", "session_ref", "skill_ref", "dataset", "replay"]) {
+      url.searchParams.delete(key);
+    }
     window.location.assign(url.toString());
   }
 
@@ -582,16 +433,9 @@ export default function App() {
     );
   }
 
-  const navSection = NAV_SECTIONS.find(({ items }) => items.some(item => item.key === view));
+  const navSection = navSections.find(({ items }) => items.some(item => item.key === view));
   const navItem = navSection?.items.find(item => item.key === view);
-  const replayHistoryActive = view === "dashboard" && dashTab === "candidates" && candidatePage === "history";
-  const CurrentIcon = replayHistoryActive ? History
-    : view === "dashboard" ? DASH_TABS.find(item => item.key === dashTab)?.icon : navItem?.icon;
-  const currentLabel = replayHistoryActive ? "回放记录"
-    : view === "dashboard" ? DASH_PAGE_META[dashTab].title : navItem?.label;
-  const candidateId = calendarEvent?.kind === "candidate" || calendarEvent?.kind === "publication"
-    ? calendarEvent.id : linkedCandidate ?? undefined;
-  const replayId = calendarEvent?.kind === "replay" ? calendarEvent.id : undefined;
+  const CurrentIcon = navItem?.icon;
   return (
     <div className="app-shell flex overflow-hidden" data-sidebar-collapsed={sidebarCollapsed}>
       <aside className="app-sidebar flex shrink-0 flex-col" id="console-sidebar">
@@ -620,61 +464,9 @@ export default function App() {
             onSelect={switchTenant}
           />
         )}
-        <nav className="sidebar-nav flex flex-1 flex-col gap-0.5 overflow-auto px-2.5 py-3" aria-label="主导航">
-          {NAV_SECTIONS.map(({ id, label, items }) => {
-            const visibleItems = items.filter(({ key }) => canView(key));
-            if (!visibleItems.length) return null;
-            return (
-              <section key={id} className="sidebar-nav-section mb-1.5" aria-labelledby={`nav-section-${id}`}>
-                <div
-                  id={`nav-section-${id}`}
-                  className="sidebar-group-label px-3 pb-1 pt-2.5 text-[10px] font-[800] uppercase tracking-[0.08em] text-muted-soft"
-                >
-                  {label}
-                </div>
-                {visibleItems.map(({ key, label: itemLabel, icon: Icon, requiresOpenViking }) => {
-                  // OpenViking-backed entries stay visible when it is not
-                  // configured: they carry a badge and their page explains how
-                  // to enable it, instead of silently disappearing.
-                  const notConfigured =
-                    !!requiresOpenViking && openVikingConfigChecked && !openVikingConfigured;
-                  return (
-                    <button
-                      key={key}
-                      type="button"
-                      aria-current={view === key ? "page" : undefined}
-                      aria-label={notConfigured ? `${itemLabel}（未配置 OpenViking）` : itemLabel}
-                      onClick={() => {
-                        setCalendarEvent(null);
-                        setLinkedCandidate(null);
-                        setView(key);
-                        setUserMenuOpen(false);
-                      }}
-                      title={notConfigured ? `${itemLabel}：需先在运行状态中配置 OpenViking` : itemLabel}
-                      className={cn(
-                        "sidebar-nav-item flex w-full items-center gap-2.5 rounded-full px-3 py-2 text-[13px] font-semibold",
-                        view === key
-                          ? "bg-sidebar-primary text-sidebar-primary-foreground"
-                          : "text-sidebar-foreground hover:bg-sidebar-accent hover:text-foreground"
-                      )}
-                    >
-                      <Icon className="size-4 shrink-0 opacity-85" />
-                      <span className="sidebar-item-label">{itemLabel}</span>
-                      {notConfigured && (
-                        <span
-                          aria-hidden="true"
-                          className="sidebar-item-label ml-auto shrink-0 rounded-full bg-amber-400/25 px-1.5 py-0.5 text-[9.5px] font-bold text-amber-700"
-                        >
-                          未配置
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </section>
-            );
-          })}
-        </nav>
+        <ConsoleSidebarNavigation view={view} canView={canView}
+          openVikingMissing={openVikingConfigChecked && !openVikingConfigured}
+          onSelect={key => { navigate(key); setUserMenuOpen(false); }} />
         <UserMenu
           user={auth.user}
           open={userMenuOpen}
@@ -688,9 +480,9 @@ export default function App() {
 
       {/* ---- Content ---- */}
       <main ref={mainRef} className="app-main min-w-0 flex-1 overflow-auto">
-        {navItem && navSection && <div className="console-breadcrumb" aria-label="当前位置">
+        {view !== "home" && navItem && navSection && <div className="console-breadcrumb" aria-label="当前位置">
           <span>{navSection.label}</span><ChevronRight aria-hidden="true" size={12} />
-          {CurrentIcon && <CurrentIcon aria-hidden="true" size={14} />}<strong>{currentLabel}</strong>
+          {CurrentIcon && <CurrentIcon aria-hidden="true" size={14} />}<strong>{navItem.label}</strong>
         </div>}
         {!canView(view) && <div className="m-6 rounded-xl border p-6">
           <p className="font-semibold">{hasTenant ? "当前身份无权管理此页面" : "尚未进入可访问的租户"}</p>
@@ -700,7 +492,7 @@ export default function App() {
         {MINE_PAGES.map(({ key, page }) => canView(key) && (
           <div key={`${key}:${activeTenantId}:${auth.user?.id}`} className={cn(view !== key && "hidden")}>
             {openVikingConfigChecked && !openVikingConfigured && view === key ? (
-              <OpenVikingRequiredNotice onConfigure={() => setView("health")} />
+              <OpenVikingRequiredNotice onConfigure={() => navigate("health")} />
             ) : openVikingConfigured ? (
               <MiningView
                 active={view === key}
@@ -710,79 +502,44 @@ export default function App() {
                 onInputDirChange={setMineInputDir}
                 onNavigate={(destination) => {
                   if (destination === "candidates") {
-                    setDashTab("candidates");
-                    setView("dashboard");
+                    navigate("candidates");
                     return;
                   }
                   if (destination === "skills") {
-                    setView("workspace");
+                    navigate("workspace");
                     return;
                   }
-                  setView(`mine-${destination}` as MiningViewKey);
+                  navigate(`mine-${destination}` as MiningViewKey);
                 }}
               />
             ) : null}
           </div>
         ))}
-        {canView("evolution-calendar") && view === "evolution-calendar" && (
+        {canView(view) && view === "home" && <ConsoleHome key={activeTenantId} canManage={isAdmin} navigate={navigate} />}
+        {canView(view) && view === "evolution-calendar" && <>
+          <div className="console-page-shortcut"><Button size="sm" variant="outline" onClick={() => navigate("home")}>返回工作台</Button></div>
           <EvolutionCalendarView key={activeTenantId} onOpen={openCalendarEvent} />
-        )}
-        {canView("dashboard") && view === "dashboard" && <div>
-          <PageHeader
-            title={DASH_PAGE_META[dashTab].title}
-            description={DASH_PAGE_META[dashTab].description}
-            badge="进化闭环"
-          />
-          {/* Operational detail views for the evolution loop. */}
-          <div className="section-tabs pt-2.5">
-            <div className="workspace-switch" role="tablist" aria-label="进化运行页面">
-              {DASH_TABS.map(({ key, label, icon: Icon }) => (
-                <button
-                  key={key}
-                  type="button"
-                  role="tab"
-                  aria-selected={dashTab === key}
-                  onClick={() => setDashTab(key)}
-                >
-                  <Icon className="size-4 opacity-80" />
-                  {label}
-                </button>
-              ))}
-            </div>
-          </div>
-          <div className={cn(dashTab !== "overview" && "hidden")}>
-            <DashboardView
-              active={view === "dashboard" && dashTab === "overview"}
-              canManage={isAdmin}
-              onNavigate={(next) => setView(next as ViewKey)}
-            />
-          </div>
-          <div className={cn(dashTab !== "candidates" && "hidden")}>
-            <div className="workspace-subnav">
-              <nav className="workspace-switch" aria-label="候选评审子页面">
-                {([["review", "评审队列"], ["history", "回放记录"]] as const).map(([key, label]) => (
-                  <button key={key} type="button" aria-pressed={candidatePage === key}
-                    onClick={() => setCandidatePage(key)}>{label}</button>
-                ))}
-              </nav>
-            </div>
-            <div hidden={candidatePage !== "review"}>
-              <CandidateReviewView key={candidateId} initialCandidateId={candidateId}
-                initialScope={calendarEvent?.processed ? "processed" : "open"}
-                active={view === "dashboard" && dashTab === "candidates" && candidatePage === "review"} canManage={isAdmin} />
-            </div>
-            <div hidden={candidatePage !== "history"}>
-              <CandidateReplayHistory key={`${activeTenantId}:${replayId ?? ""}`} initialRunId={replayId}
-                active={view === "dashboard" && dashTab === "candidates" && candidatePage === "history"} />
-            </div>
-          </div>
-          <div className={cn(dashTab !== "audit" && "hidden")}>
-            <AuditView active={view === "dashboard" && dashTab === "audit"} />
-          </div>
-          <div className={cn(dashTab !== "filter" && "hidden")}>
-            <SessionFilterView active={view === "dashboard" && dashTab === "filter"} />
-          </div>
-        </div>}
+        </>}
+        {canView(view) && view === "daily-evolution-report" &&
+          <div className="console-page-shortcut"><Button size="sm" variant="outline" onClick={() => navigate("home")}>返回工作台</Button></div>}
+        {canView(view) && (view === "dashboard" || view === "skills") && <>
+          <PageHeader title={view === "dashboard" ? "会话" : "Skill 版本"}
+            description={view === "dashboard" ? "查看实际会话、分析结果与进化来源。" : "查看正式版本与 Agent 挂载状态。"} />
+          <DashboardView key={`${activeTenantId}:${view}`} active canManage={isAdmin}
+            mode={view === "skills" ? "skills" : "sessions"} onNavigate={next => navigate(next as ViewKey)} />
+        </>}
+        {canView(view) && (view === "candidates" || view === "publications") &&
+          <CandidateReviewView key={`${activeTenantId}:${view}:${candidateId ?? ""}:${candidateScope ?? ""}`}
+            initialCandidateId={candidateId} initialScope={view === "publications" ? "published" : candidateScope ?? "open"}
+            active canManage={isAdmin}
+            onSelectCandidate={(candidate, scope) => navigate(view, { candidate, candidateScope: scope === "processed" ? scope : undefined })}
+            onOpenHistory={() => navigate("replay-history")} />}
+        {canView(view) && view === "replay-history" && <>
+          <div className="console-page-shortcut"><Button size="sm" variant="outline" onClick={() => navigate("candidates")}>返回候选</Button></div>
+          <CandidateReplayHistory key={`${activeTenantId}:${replayRun ?? ""}`} initialRunId={replayRun} active />
+        </>}
+        {canView(view) && view === "evolution-audit" && <AuditView key={activeTenantId} active canManage={isAdmin} />}
+        {canView(view) && view === "filter-audit" && <SessionFilterView key={activeTenantId} active />}
         {STANDALONE_PAGES.filter(({ key }) => canView(key) && view === key).map(({ key, title, description, badge, scope, render }) => {
           const active = view === key;
           return (
@@ -794,7 +551,7 @@ export default function App() {
                 openVikingConfigured,
                 openVikingConfigChecked,
                 onSharingConfigChange: applySharingConfig,
-                onNavigate: setView,
+                onNavigate: navigate,
                 activeTenantId,
               })}
             </div>
@@ -817,7 +574,7 @@ function OpenVikingRequiredNotice({ onConfigure }: { onConfigure: () => void }) 
           当前尚未配置 OpenViking 服务凭据，或连接暂不可用。
         </p>
         <ol className="mt-3 list-decimal space-y-1 pl-5 text-[12.5px] leading-relaxed text-amber-800">
-          <li>前往「项目配置 → 运行状态」的 OpenViking 部署区域；</li>
+          <li>前往「设置 → 运行状态」的 OpenViking 部署区域；</li>
           <li>选择部署方式（火山云 / 自建）并填写 Endpoint、Service Key；</li>
           <li>保存后返回本页，即可浏览与编辑资产。</li>
         </ol>

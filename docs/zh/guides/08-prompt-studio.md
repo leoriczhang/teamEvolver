@@ -61,6 +61,7 @@ analyze_session → analyze_trace_badcase
 | `__USER_OVERRIDE_RULE__` | 用户显式要求优先 |
 | `__EVIDENCE_ROUTING_RULES__` | 证据加载规则 |
 | `__OUTPUT_LANGUAGE_RULE__` | 输出语言规则 |
+| `__MIN_GROUP_SESSIONS__`、`__MIN_GROUP_USERS__` | 改进和新建 Skill 提示词使用的独立会话数和不同用户数门槛 |
 
 编辑器显示未展开的模板，保存后的覆盖同样在运行时展开。删除占位符会使该阶段不再包含对应规则。
 
@@ -91,6 +92,8 @@ analyze_session → analyze_trace_badcase
 | `bundle_edit_max_bytes` | 262144 | 单个文件编辑上限 |
 | `auto_evaluate` | false | Candidate 生成后是否自动提交验证 |
 | `publish_mode` | manual | 验证通过后自动发布或等待人工审核 |
+
+管理员也可在「运行总览 → 进化审计」直接编辑最少独立会话数和最少不同用户数，范围均为 1–100。新受理的周期将这两个值同时用于证据判定和改进、新建 Skill 的提示词。历史分组记录保留当时的实际数量和门槛。
 
 ## 测试阶段
 

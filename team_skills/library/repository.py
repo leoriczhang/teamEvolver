@@ -65,7 +65,8 @@ def require_validated_update(baseline, candidate, source, metadata):
     # Explicit operator decision: publish the reviewed bundle without Replay.
     # The mutation record keeps the actor, source and stated reason for audit.
     if ((source == "operator-release" or (
-        source == "candidate-review" and metadata.get("candidate_id") and metadata.get("publish_mode") == "force"
+        source == "candidate-review" and metadata.get("candidate_id")
+        and metadata.get("publish_mode") in {"confirm", "force"}
     )) and metadata.get("operator_replay_skipped") is True
             and str(metadata.get("operator_decision") or "").strip()):
         return

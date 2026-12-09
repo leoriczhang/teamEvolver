@@ -1,6 +1,7 @@
 """Select Session evidence and distill it into reference notes."""
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -62,23 +63,24 @@ async def admitted_sessions(llm, sessions):
         elif any(turn["turn"] > 1 or turn["preceding_response"] for turn in turns):
             pending.append({"session_id": sid, "turns": turns})
 
-    for start in range(0, len(pending), _APPROVAL_BATCH_SIZE):
-        batch = pending[start:start + _APPROVAL_BATCH_SIZE]
+    async def review(batch):
         eligible = {
             (row["session_id"], turn["turn"]): turn["text"]
             for row in batch for turn in row["turns"]
             if turn["turn"] > 1 or turn["preceding_response"]
         }
         try:
-            approvals = await _ask(llm, ASSESS_USER_APPROVAL, {"sessions": batch}, "approvals", timeout_seconds=20)
+            approvals = await _ask(llm, ASSESS_USER_APPROVAL, {"sessions": batch}, "approvals")
         except (APIError, MethodologyOutputError, RuntimeError, TimeoutError) as exc:
             logger.warning("Could not assess user approval for %d short sessions: %s", len(batch), type(exc).__name__)
-            continue
+            return
         for row in approvals:
             sid, turn, quote = row.get("session_id"), row.get("turn"), row.get("quote")
             if (isinstance(sid, str) and type(turn) is int and isinstance(quote, str)
                     and quote.strip() and quote.strip() in eligible.get((sid, turn), "")):
                 admitted.add(sid)
+    await asyncio.gather(*(review(pending[start:start + _APPROVAL_BATCH_SIZE])
+                           for start in range(0, len(pending), _APPROVAL_BATCH_SIZE)))
     return {sid: session for sid, session in sessions.items() if sid in admitted}
 
 
@@ -206,7 +208,7 @@ async def distill_batches(llm, *, name, published, sources, evidence_key, prompt
 
         async def extract():
             with private_trace_content(bool(current_ma_prompt)):
-                proposed = await _ask(llm, prompt, payload, "notes", timeout_seconds=100 if len(batch) > 4 else 160)
+                proposed = await _ask(llm, prompt, payload, "notes")
             return [{k: v for k, v in note.items() if k != "signal_ids"} for note in
                     render_notes(known, sources, selected, proposed, [*quotes, *openings.values()],
                                  track_recurrence=track_recurrence)]

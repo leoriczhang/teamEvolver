@@ -35,7 +35,7 @@ from team_skills.evolution.agent.contract import (
 from team_skills.evolution.agent.tools import ToolContext, ToolRegistry, build_protocol_appendix
 from team_skills.evolution.experience.recurrence import CONTEXT_KEY, cites_recurrence
 from team_skills.evolution.kernel.enums import DecisionAction
-from team_skills.evolution.session_processing import independent_session_id
+from team_skills.evolution.session_processing import supports_method
 from teamEvolver.evidence import MODEL_EVIDENCE_BYTES, bounded_evidence, byte_size, dumps
 from teamEvolver.prompts.skills.agent import (
     CANDIDATE_DISTINCTION_REQUIRED,
@@ -59,8 +59,6 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_MAX_ROUNDS = 12
 DEFAULT_MAX_TOOL_CALLS_PER_ROUND = 8
-PLANNING_BUDGET_SECONDS = 600
-PLANNING_REQUEST_SECONDS = 90
 PLANNING_FINAL_RESERVE_SECONDS = 120
 
 
@@ -68,15 +66,12 @@ def _unreviewed_methods(plan, methods, sources):
     reviews = plan.get("methodology_reviews")
     valid = set()
     for method in methods:
-        citations = {r["session_id"] for r in method["evidence"]}
         for row in reviews if isinstance(reviews, list) else []:
             if not isinstance(row, dict) or row.get("methodology_id") != method["methodology_id"]:
                 continue
             ids = row.get("evidence_session_ids")
             if (isinstance(row.get("reason"), str) and row["reason"].strip()
-                    and isinstance(ids, list)
-                    and all(isinstance(i, str) and i in sources and i in citations for i in ids)
-                    and len({sources[i] for i in ids}) >= 2):
+                    and supports_method(method, ids, sources)):
                 valid.add(method["methodology_id"])
     return sorted({method["methodology_id"] for method in methods} - valid)
 
@@ -312,7 +307,7 @@ async def run_skill_agent(
     from team_skills.evolution.source_context import contract_card, current_prompt_card
     methods = (evolution_context or {}).get("corroborated_methodologies") or []
     recurring = (evolution_context or {}).get(CONTEXT_KEY) or []
-    method_sources = {s["session_id"]: independent_session_id(s) for s in sessions if s.get("session_id")}
+    method_sources = {s["session_id"]: s for s in sessions if s.get("session_id")}
     exact_context = {
         "candidate_catalog": [
             {key: item.get(key) for key in ("candidate_id", "skill_name", "revision", "status", "scope")}
@@ -382,7 +377,7 @@ async def run_skill_agent(
             # tools, so the agent can read exact edit anchors again.
             try:
                 async with asyncio.timeout(
-                    min(45, max(0, deadline - clock() - reserve)) if deadline else None
+                    max(0, deadline - clock() - reserve) if deadline else None
                 ):
                     history = await bounded_evidence(
                         llm, messages[1:-1], call_options=call_options,
@@ -425,7 +420,7 @@ async def run_skill_agent(
         request_options = dict(call_options)
         request_budget = None
         if deadline is not None:
-            request_budget = min(PLANNING_REQUEST_SECONDS, deadline - clock() - (0 if force_submit else reserve))
+            request_budget = deadline - clock() - (0 if force_submit else reserve)
             if request_budget <= 0:
                 shortened = True
                 break

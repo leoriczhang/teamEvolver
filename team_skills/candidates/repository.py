@@ -139,10 +139,11 @@ class CandidateRepository:
     async def list(
         self, conn: Any, *, scope: str = "open", limit: int = 20, offset: int = 0, compact: bool = False
     ) -> tuple[list[dict[str, Any]], int]:
-        """Bounded page of candidates; ``scope`` is ``open`` / ``processed`` / ``all``."""
+        """Bounded page of candidates. Published candidates are ordered by publication time."""
         statuses = {
             "open": ["open", "validating"],
             "processed": ["published", "rejected", "archived"],
+            "published": ["published"],
             "all": list(STATUSES),
         }.get(scope)
         if statuses is None:
@@ -154,9 +155,10 @@ class CandidateRepository:
             statuses,
         )
         columns = self._COMPACT_COLUMNS if compact else self._COLUMNS
+        order = "decided_at DESC NULLS LAST" if scope == "published" else "updated_at DESC"
         rows = await conn.fetch(
             f"SELECT {columns} FROM {self._schema}.skill_candidates "
-            "WHERE status = ANY($1::text[]) ORDER BY updated_at DESC, candidate_id "
+            f"WHERE status = ANY($1::text[]) ORDER BY {order}, candidate_id "
             "LIMIT $2 OFFSET $3",
             statuses,
             limit,
@@ -171,6 +173,18 @@ class CandidateRepository:
             skill_name,
         )
         return self._row(row) if row is not None else None
+
+    async def source_generation_candidates(self, conn, *, limit, offset):
+        rows = await conn.fetch(
+            "SELECT candidate_id,revision,tree_sha256,"
+            "jsonb_build_object('baseline_identity',detail->'baseline_identity',"
+            "'execution_provenance',detail->'execution_provenance') AS detail "
+            f"FROM {self._schema}.skill_candidates WHERE status IN ('open','validating') "
+            "AND (detail#>>'{baseline_identity,backend}'='managed-agents' OR detail ? 'execution_provenance') "
+            "ORDER BY updated_at DESC,candidate_id LIMIT $1 OFFSET $2",
+            limit, offset,
+        )
+        return [self._row(row) for row in rows]
 
     async def live_experience_topics(self, conn, *, limit):
         rows = await conn.fetch(
@@ -310,12 +324,16 @@ class CandidateRepository:
             actor="evolution", detail={"consolidation": {"inputs": inputs}},
         )
 
-    async def archive_for_skill(self, conn, *, tenant_id, skill_name, actor, reason):
+    async def archive_for_skill(self, conn, *, tenant_id, skill_name, actor, reason, cloud_identity=None):
         """Retire the live package; retain files, evaluations and event history."""
         await lock_key(conn, tenant_id, f"candidate-skill:{skill_name}")
         live = await self.live_for_skill(conn, skill_name)
         if live is None:
             return []
+        if cloud_identity is not None:
+            origin = live["detail"].get("baseline_identity") or {}
+            if any(origin.get(key) != value for key, value in cloud_identity.items()):
+                return []
         await self.transition(
             conn, tenant_id=tenant_id, candidate_id=live["candidate_id"],
             to_status="archived", actor=actor, reason=reason,
@@ -469,6 +487,8 @@ class CandidateRepository:
         self._check_revision(item, expected_revision)
         clean = validate_bundle(item["skill_name"], bundle, limits)
         tree = bundle_metadata(item["skill_name"], clean)["tree_sha256"]
+        if tree == item["tree_sha256"]:
+            return item
         return await self._revise(
             conn, tenant_id=tenant_id, item=item, bundle=clean, tree=tree, detail=None,
             base_version=int(item["base_version"]), actor=actor,

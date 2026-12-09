@@ -9,6 +9,7 @@ from teamEvolver.storage.json_snapshots import JsonSnapshots
 
 from ._util import stable_hash
 from .datasets.repository import DatasetConflict, DatasetError, DatasetNotFound, lock, safe_id, unpack
+from .policy import DISCLOSURE_POLICY
 
 DOMAINS = {"skill", "memory", "dataset"}
 MAX_REPLAY_INPUT_BYTES = 96 * 1024 * 1024
@@ -133,7 +134,10 @@ class ReplayRepository:
             if not matching:
                 continue
             for case_id, result in (await self.cases(conn, "skill", row["run_id"])).items():
-                if case_id in matching and case_id not in reusable and reusable_execution(result, full_ab=full_ab):
+                branches = ("baseline", "candidate") if full_ab else ("candidate",)
+                if (case_id in matching and case_id not in reusable and reusable_execution(result, full_ab=full_ab)
+                        and all((pair.get(branch) or {}).get("disclosure_policy") == DISCLOSURE_POLICY
+                                for pair in result["cases"] for branch in branches)):
                     reusable[case_id] = {**result, "reused_from": row["run_id"]}
         return reusable
 
@@ -207,7 +211,7 @@ class ReplayRepository:
         return await conn.fetchval(f"SELECT count(*) FROM {self.table(domain)} WHERE ($1='' OR dataset_id=$1)",
                                    dataset_id)
 
-    async def skill_history(self, conn, *, limit, offset, start=None, end=None):
+    async def skill_history(self, conn, *, limit, offset, start=None, end=None, candidate_id=""):
         rows = await conn.fetch(
             f"SELECT run_id,subject_id,created_at,finished_at,"
             "input #> '{spec,metadata,candidate_revisions}' AS revisions,"
@@ -218,10 +222,13 @@ class ReplayRepository:
             "input #>> '{spec,dataset,cases,0,metadata,name}' AS case_name,"
             "COALESCE(result->>'verdict',result #>> '{replay,verdict}') AS verdict,"
             "result->>'status' AS result_status "
-            f"FROM {self.table('skill')} WHERE $3::timestamptz IS NULL OR"
-            " (created_at >= $3 AND created_at < $4) OR (finished_at >= $3 AND finished_at < $4)"
+            f"FROM {self.table('skill')} WHERE ($3::timestamptz IS NULL OR"
+            " (created_at >= $3 AND created_at < $4) OR (finished_at >= $3 AND finished_at < $4))"
+            " AND ($5::text = '' OR input #>> '{job,job_id}' = $5 OR"
+            " jsonb_path_exists(input #> '{spec,metadata,candidate_revisions}',"
+            " '$.* ? (@.id == $id)', jsonb_build_object('id', $5::text), true))"
             " ORDER BY created_at DESC,run_id LIMIT $1 OFFSET $2",
-            limit, offset, start, end,
+            limit, offset, start, end, candidate_id,
         )
         return [{**dict(row), **{key: unpack(row[key]) for key in ("revisions", "skill_ids", "candidate_revision")}}
                 for row in rows]
@@ -234,3 +241,31 @@ class ReplayRepository:
             "ORDER BY finished_at DESC,run_id LIMIT $3 OFFSET $4",
             start, end, limit, offset,
         )
+
+    async def publication_evidence(self, conn, *, name, candidate_id, revision, tree, cutoff):
+        """Read only replay summaries pinned to the published Skill package."""
+        if not tree or cutoff is None:
+            return []
+        rows = await conn.fetch(
+            "SELECT r.run_id,r.finished_at,CASE WHEN r.finished_at <= $5 THEN "
+            " COALESCE(r.result #>> '{replay,status}',r.result->>'status') "
+            " WHEN w.updated_at <= $5 AND w.status IN ('failed','cancelled') THEN w.status "
+            " ELSE 'unfinished' END AS status,"
+            " COALESCE(r.result #> '{replay,checklist,candidate}',r.result #> '{checklist,candidate}') AS checklist,"
+            " EXISTS (SELECT 1 FROM jsonb_array_elements("
+            " COALESCE(NULLIF(r.result #> '{replay,cases}','null'::jsonb),"
+            " NULLIF(r.result->'cases','null'::jsonb),'[]'::jsonb)) AS pair"
+            " WHERE pair #>> '{candidate,status}' IN "
+            " ('external_blocked','failed','cancelled','assessment_pending','timeout','timed_out')"
+            " OR NULLIF(pair #>> '{candidate,error}','') IS NOT NULL) AS blocked "
+            f"FROM {self.table('skill')} r LEFT JOIN {self.schema}.worker_tasks w "
+            " ON w.tenant_id=r.tenant_id AND w.task_id=r.run_id "
+            "WHERE r.created_at <= $5 AND ("
+            " (r.input #>> '{job,job_id}'=$2 AND r.input #>> '{job,candidate_revision}'=$3"
+            " AND COALESCE(r.input->>'candidate_hash',r.input #>> '{job,candidate_tree_sha256}',$4)=$4)"
+            " OR r.input #>> ARRAY['spec','metadata','candidate_revisions',$1,'tree']=$4"
+            " OR (r.subject_id=$1 AND r.input #>> '{spec,branches,candidate,content_hash}'=$4)) "
+            "ORDER BY r.created_at,r.run_id",
+            name, candidate_id, str(revision), tree, cutoff,
+        )
+        return [{**dict(row), "checklist": unpack(row["checklist"]) or {}} for row in rows]

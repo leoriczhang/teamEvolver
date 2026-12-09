@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import CandidateReviewView from "./CandidateReviewView";
 
@@ -19,6 +19,27 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 describe("candidate replay state", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it("does not turn empty published candidate records into failed checks or replay verdicts", async () => {
+    const candidate = {
+      job_id: "published-candidate", candidate_revision: 2, skill_name: "published-demo",
+      review_status: "published", published_version: 8, static_validation: {}, evaluation: {},
+    };
+    mocks.api.mockImplementation(async (path: string) =>
+      path.includes("/detail") ? candidate : { candidates: [candidate] });
+    render(<CandidateReviewView active initialScope="published" />);
+    await screen.findByText("v8");
+    expect(screen.getByText("未记录候选验证")).toBeTruthy();
+    expect(screen.getByText("未记录静态检查")).toBeTruthy();
+    expect(screen.queryByText("静态检查失败")).toBeNull();
+    expect(screen.queryByText("无法确定")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "查看详情" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByText("暂无可展示的验证结果。")).toBeTruthy();
+    expect(within(dialog).getByText("未记录静态检查")).toBeTruthy();
+    expect(within(dialog).queryByText(/Checklist.*无法确定/)).toBeNull();
   });
 
   it("keeps review details open when publication does not write a version", async () => {
@@ -80,7 +101,7 @@ describe("candidate replay state", () => {
     view.unmount();
   });
 
-  it("labels a queued force publication as publishing instead of evaluating", async () => {
+  it("labels a queued publication confirmation as publishing instead of evaluating", async () => {
     mocks.api.mockResolvedValue({ candidates: [{
       job_id: "candidate", skill_name: "demo", review_status: "validating", publication_pending: true,
       evaluation: { recommended_publish: false, replay: { verdict: "inconclusive" } },
@@ -167,5 +188,75 @@ describe("candidate replay state", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("网络中断");
     expect(screen.getByRole("button", { name: "重试" })).toBeTruthy();
     expect(screen.queryByText("（无候选内容）")).toBeNull();
+  });
+
+  it("opens source and changes before any validation and keeps the same page after verified publication", async () => {
+    let published = false;
+    const candidate = {
+      job_id: "editing-case", skill_name: "film-production", candidate_revision: 4, base_version: 7,
+      rationale: "保留旁白接缝的上下文。", source_datasets: [{ dataset_id: "source-4", name: "候选来源 r4" }],
+      current_skill_md: "baseline", candidate_skill_md: "with new delivery rules",
+    };
+    mocks.api.mockImplementation(async (path: string) => {
+      if (path.includes("/detail")) return { ...candidate, review_status: published ? "published" : "open",
+        ...(published ? { published_version: 8, decided_at: "2026-12-08T00:00:00Z", publication: {
+          origin: "te_original", trigger: "manual", approval: "confirmed", verification: "partial",
+          passed: 1, failed: 1, total: 2, reason: "裁判漏看了成片字幕",
+          runs: [{ run_id: "passed-run", outcome: "passed" }, { run_id: "failed-run", outcome: "failed" }],
+        } } : {}),
+      };
+      if (path === "/api/skill-candidates/editing-case/validate") {
+        expect(published).toBe(false);
+        return { job_id: "publish-case", status_url: "/api/jobs/publish-case" };
+      }
+      if (path === "/api/jobs/publish-case") return { status: "succeeded" };
+      if (path === "/api/skill-evolution/jobs/publish-case/result") {
+        published = true;
+        return { result: { status: "published", version: 8 } };
+      }
+      return { runs: [], has_more: false };
+    });
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const navigate = vi.fn();
+    render(<CandidateReviewView active canManage initialCandidateId="editing-case" onSelectCandidate={navigate} />);
+    expect(await screen.findByRole("heading", { name: "film-production" })).toBeTruthy();
+    expect(within(screen.getByRole("region", { name: "来源" })).getByRole("link", { name: "候选来源 r4" })
+      .getAttribute("href")).toContain("dataset=source-4");
+    expect(within(screen.getByRole("region", { name: "改动" })).getByText("with new delivery rules")).toBeTruthy();
+    expect(within(screen.getByRole("region", { name: "验证" })).getByRole("button", { name: "开始验证" })).toBeTruthy();
+    expect(mocks.api.mock.calls.some(([path]) => path.endsWith("/evaluate"))).toBe(false);
+    const publication = within(screen.getByRole("region", { name: "发布" }));
+    fireEvent.change(publication.getByLabelText("人工确认理由（选填）"), { target: { value: "裁判漏看了成片字幕" } });
+    fireEvent.click(publication.getByRole("button", { name: "人工确认发布" }));
+    expect(await screen.findByText("已发布 · v8")).toBeTruthy();
+    expect(screen.getByText("回放 1/2 通过")).toBeTruthy();
+    expect(screen.getByText("TE 原样发布")).toBeTruthy();
+    expect(screen.getByText("人工手动发布")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "film-production" })).toBeTruthy();
+    expect(navigate).not.toHaveBeenCalled();
+    expect(mocks.api).toHaveBeenCalledWith("/api/skill-candidates/editing-case/validate", expect.objectContaining({
+      body: JSON.stringify({ mode: "confirm", candidate_revision: 4, confirmation_reason: "裁判漏看了成片字幕" }),
+    }));
+  });
+
+  it("uses explicit full A/B validation without submitting a release", async () => {
+    const candidate = {
+      job_id: "explicit-ab", skill_name: "demo", review_status: "open", candidate_revision: 3,
+      evaluation: { status: "evaluated", replay: { verdict: "inconclusive" } },
+    };
+    mocks.api.mockImplementation(async (path: string) => {
+      if (path.includes("/detail")) return candidate;
+      if (path.includes("/evaluate")) return { job_id: "ab-job", status_url: "/api/jobs/ab-job" };
+      if (path === "/api/jobs/ab-job") return { status: "succeeded" };
+      if (path.includes("/result")) return { result: { status: "evaluated", evaluation: candidate.evaluation } };
+      return { runs: [], has_more: false };
+    });
+    render(<CandidateReviewView active canManage initialCandidateId="explicit-ab" onSelectCandidate={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "重新执行 A/B 评估" }));
+    await waitFor(() => expect(mocks.api).toHaveBeenCalledWith(
+      "/api/skill-candidates/explicit-ab/evaluate?refresh=true",
+      expect.objectContaining({ body: JSON.stringify({ validation_method: "full_ab" }) }),
+    ));
+    expect(mocks.api.mock.calls.some(([path]) => path.endsWith("/validate"))).toBe(false);
   });
 });

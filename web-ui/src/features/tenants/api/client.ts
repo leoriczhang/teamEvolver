@@ -108,14 +108,18 @@ export async function updateTenantConfig(
 }
 
 export interface TenantRuntimeConfig {
-  collection_concurrency: number;
-  ingestion_concurrency: number;
-  analysis_concurrency: number;
-  evolution_concurrency: number;
-  replay_concurrency: number;
-  background_concurrency: number;
-  llm_max_concurrency: number;
-  llm_queue_capacity: number;
+  collection_concurrency: number | null;
+  ingestion_concurrency: number | null;
+  analysis_concurrency: number | null;
+  evolution_concurrency: number | null;
+  experience_concurrency: number | null;
+  replay_concurrency: number | null;
+  background_concurrency: number | null;
+  llm_max_concurrency: number | null;
+  llm_queue_capacity: number | null;
+  llm_request_timeout_seconds: number | null;
+  evolution_parallel_groups: number | null;
+  evolution_stage_timeout_seconds: number | null;
 }
 
 export interface TenantRuntimeResp {

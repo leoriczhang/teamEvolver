@@ -1,6 +1,5 @@
 import { api,getSkillConnectionId,setSkillConnectionId,tenantHeaders } from "@/api/client";
 import {
-Dot,
 Empty,
 ListViewport,
 PaginationControls,
@@ -10,20 +9,14 @@ usePagedItems,
 } from "@/components/common";
 import { Button } from "@/components/ui/button";
 import { clearEntityReference, readEntityReference } from "@/components/EntityReferences";
-import { type StorageStatus } from "@/features/operations/api/client";
-import { type EvalResult } from "@/features/replay/api/client";
 import DatasetSelectionDialog,{ type DatasetSelection } from "@/features/replay/datasets/DatasetSelectionDialog";
-import { type PageResponse } from "@/features/sessions/api/client";
 import SessionFiltersBar from "@/features/sessions/components/SessionFilters";
 import SessionTable from "@/features/sessions/components/SessionTable";
 import { useSessionList,type SessionListFilters } from "@/features/sessions/hooks/useSessionList";
-import { hydrateCandidates,mergeCandidateFeedback,type Candidate,type CandidateFeedback,type SkillListResp,type StatusResp } from "@/features/skills/api/client";
-import { runSkillCommand } from "@/features/skills/api/skillJobs";
+import { type SkillListResp } from "@/features/skills/api/client";
 import { bindingStatus } from "@/features/skills/bindingStatus";
-import CandidateModal from "@/features/skills/dashboard/CandidateModal";
-import { OverviewAnalysis, OverviewMetrics, OverviewQueue } from "@/features/skills/dashboard/OverviewPanels";
+import { OverviewAnalysis } from "@/features/skills/dashboard/OverviewPanels";
 import SessionModal,{ type SessTab } from "@/features/skills/dashboard/SessionModal";
-import SetupChecklist from "@/features/skills/dashboard/SetupChecklist";
 import SkillVersionModal from "@/features/skills/dashboard/SkillVersionModal";
 import SkillEditModal from "@/features/skills/skills/SkillEditModal";
 import { toastErr,toastOk } from "@/lib/toast";
@@ -31,14 +24,6 @@ import { useCallback,useEffect,useRef,useState,type ReactNode } from "react";
 
 const POLL_MS = 15_000;
 const PAGE_SIZE = 20;
-
-function mergeCandidateDetail(items: Candidate[], detail: Candidate): Candidate[] {
-  const found = items.some((item) => item.job_id === detail.job_id);
-  if (!found) return [detail, ...items];
-  return items.map((item) => (
-    item.job_id === detail.job_id ? { ...item, ...detail } : item
-  ));
-}
 
 function serverPager(page: number, total: number, itemCount: number) {
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
@@ -57,15 +42,14 @@ function serverPager(page: number, total: number, itemCount: number) {
 export default function DashboardView({
   active,
   canManage = false,
+  mode,
   onNavigate,
 }: {
   active: boolean;
   canManage?: boolean;
-  /** Switch to another console view (used by the first-run setup checklist). */
+  mode: "sessions" | "skills";
   onNavigate: (view: string) => void;
 }) {
-  const [status, setStatus] = useState<StatusResp | null>(null);
-  const [storage, setStorage] = useState<StorageStatus | null>(null);
   const [skillList, setSkillList] = useState<SkillListResp | null>(null);
   const [skillError, setSkillError] = useState("");
   const [maConnections, setMaConnections] = useState<{ connection_id: string; config?: { display_name?: string } }[]>([]);
@@ -83,7 +67,7 @@ export default function DashboardView({
   currentConnection.current = cloudConnection;
   useEffect(() => {
     const sync = () => {
-      if (!active) return;
+      if (!active || mode !== "skills") return;
       const selected = getSkillConnectionId();
       if (selected === currentConnection.current) return;
       currentConnection.current = selected;
@@ -94,11 +78,7 @@ export default function DashboardView({
     sync();
     window.addEventListener("console-skill-connection-changed", sync);
     return () => window.removeEventListener("console-skill-connection-changed", sync);
-  }, [active]);
-  const [cands, setCands] = useState<Candidate[]>([]);
-  const [candidateTotal, setCandidateTotal] = useState(0);
-  const [candidatePage, setCandidatePage] = useState(1);
-  const [lastUpdate, setLastUpdate] = useState("—");
+  }, [active, mode]);
   // Session filters start from the URL (shareable/bookmarkable views) and are
   // written back on every change via history.replaceState.
   const FILTER_URL_KEYS = [
@@ -127,6 +107,7 @@ export default function DashboardView({
   const [exportFormat, setExportFormat] = useState<"csv" | "json">("csv");
 
   useEffect(() => {
+    if (!active || mode !== "sessions") return;
     const p = new URLSearchParams(window.location.search);
     for (const k of FILTER_URL_KEYS) p.delete(k);
     for (const [k, v] of Object.entries(sessFilters)) {
@@ -141,85 +122,19 @@ export default function DashboardView({
     filters: sessFilters,
     pageSize: PAGE_SIZE,
     pollMs: POLL_MS,
-    enabled: active,
+    enabled: active && mode === "sessions",
   });
-  const [evalCache, setEvalCache] = useState<Record<string, EvalResult>>({});
-  const [evaluating, setEvaluating] = useState<Record<string, boolean>>({});
   // Skill management modal: editName null=create, string=edit.
   const [skillEditName, setSkillEditName] = useState<string | null | undefined>(undefined);
 
   const inflight = useRef(false);
   const refreshSequence = useRef(0);
-  const evaluatingRef = useRef<Record<string, boolean>>({});
-  const evalCacheRef = useRef<Record<string, EvalResult>>({});
-  // job_id -> last loaded full candidate detail; polled compact list items
-  // are rehydrated from this so an open modal never loses its content.
-  const candDetailRef = useRef<Record<string, Candidate>>({});
-  evaluatingRef.current = evaluating;
-  evalCacheRef.current = evalCache;
-
   // modal state
   const [skillModal, setSkillModal] = useState<{ name: string; version: number } | null>(null);
   const [sessModal, setSessModal] = useState<{ sid: string; tab: SessTab } | null>(() => {
-    const sid = readEntityReference("session");
+    const sid = mode === "sessions" && readEntityReference("session");
     return sid ? { sid, tab: "detail" } : null;
   });
-  const [candJobId, setCandJobId] = useState<string | null>(null);
-  const [detailLoading, setDetailLoading] = useState<Record<string, boolean>>({});
-  const [detailErrors, setDetailErrors] = useState<Record<string, string>>({});
-
-  const loadCandidateDetail = useCallback(async (jobId: string) => {
-    setDetailLoading(m => ({ ...m, [jobId]: true }));
-    setDetailErrors(m => ({ ...m, [jobId]: "" }));
-    try {
-      const fetched = await api<Candidate>(
-        `/api/skill-candidates/${encodeURIComponent(jobId)}/detail?include_replay=false`
-      );
-      const savedFeedback = candDetailRef.current[jobId]?.feedback;
-      const detail = savedFeedback ? mergeCandidateFeedback(fetched, savedFeedback) : fetched;
-      candDetailRef.current[jobId] = detail;
-      setCands((items) => mergeCandidateDetail(items, detail));
-      if (detail.evaluation) {
-        setEvalCache((m) => ({ ...m, [jobId]: detail.evaluation as EvalResult }));
-      }
-      return detail;
-    } catch (e: any) {
-      setDetailErrors(m => ({ ...m, [jobId]: e.message || "详情请求失败" }));
-      toastErr("加载评估详情失败", e.message);
-      return null;
-    } finally {
-      setDetailLoading(m => ({ ...m, [jobId]: false }));
-    }
-  }, []);
-
-  const openCandidate = useCallback((jobId: string) => {
-    setCandJobId(jobId);
-    void loadCandidateDetail(jobId);
-  }, [loadCandidateDetail]);
-
-  const handleFeedbackSaved = useCallback((jobId: string, feedback: CandidateFeedback) => {
-    candDetailRef.current[jobId] = mergeCandidateFeedback(candDetailRef.current[jobId] ?? { job_id: jobId }, feedback);
-    setCands((items) => items.map((item) => item.job_id === jobId ? mergeCandidateFeedback(item, feedback) : item));
-  }, []);
-
-  const evaluate = useCallback(async (jobId: string, force: boolean, method: "auto" | "full_ab" = "auto") => {
-    if (evaluatingRef.current[jobId]) return;
-    setEvaluating((m) => ({ ...m, [jobId]: true }));
-    try {
-      const r = await runSkillCommand<EvalResult & { status?: string }>(
-        `/api/skill-candidates/${encodeURIComponent(jobId)}/evaluate${force ? "?refresh=true" : ""}`,
-        { method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ validation_method: method }) }
-      );
-      if (r && r.status !== "not_found") {
-        setEvalCache((m) => ({ ...m, [jobId]: r }));
-      }
-    } catch (e: any) {
-      console.warn("evaluate failed", jobId, e.message);
-    } finally {
-      setEvaluating((m) => ({ ...m, [jobId]: false }));
-    }
-  }, []);
 
   // Batch export via the standalone /conversations/export endpoint.
   // "selected" exports checked sessions; "filtered" reuses the current
@@ -263,7 +178,6 @@ export default function DashboardView({
       if (inflight.current && !force) return;
       const sequence = ++refreshSequence.current;
       inflight.current = true;
-      const refreshFlag = force ? "&refresh=true" : "";
       const isCurrent = () => sequence === refreshSequence.current && cloudConnection === currentConnection.current;
       const apply = <T,>(request: Promise<T>, onValue: (value: T) => void, onError?: (error: Error) => void) =>
         request.then(value => {
@@ -272,113 +186,26 @@ export default function DashboardView({
           if (isCurrent()) onError?.(error);
         });
       await Promise.allSettled([
-        apply(api<StatusResp>(`/status${force ? "?refresh=true" : ""}`), value => {
-          setStatus(value);
-          setLastUpdate("更新于 " + new Date().toLocaleTimeString("zh-CN", { hour12: false }));
-        }),
-        apply(api<StorageStatus>("/api/storage/status"), setStorage),
         apply(api<SkillListResp>("/api/skills", { headers: { "X-MA-Connection-Id": cloudConnection } }), value => {
           setSkillList(value);
           setSkillError("");
         }, error => setSkillError(error?.message || "Skill 列表请求失败")),
-        apply(
-          api<PageResponse<Candidate>>(
-            `/api/skill-candidates?compact=true&limit=${PAGE_SIZE}&offset=${(candidatePage - 1) * PAGE_SIZE}${refreshFlag}`
-          ),
-          payload => {
-            const nextCands = hydrateCandidates(payload.candidates || [], candDetailRef.current);
-            const serverEvaluations: Record<string, EvalResult> = {};
-            for (const c of nextCands) {
-              if (c.evaluation) serverEvaluations[c.job_id] = c.evaluation;
-            }
-            const mergedCache = { ...evalCacheRef.current, ...serverEvaluations };
-            if (Object.keys(serverEvaluations).length) {
-              setEvalCache(m => ({ ...m, ...serverEvaluations }));
-            }
-            // Preserve the last good list when a refresh returns a transient empty response.
-            setCands(current => nextCands.length || !current.length ? nextCands : current);
-            if (payload.total != null) setCandidateTotal(payload.total);
-            for (const c of nextCands) {
-              if (!mergedCache[c.job_id] && !evaluatingRef.current[c.job_id]) {
-                evaluate(c.job_id, false);
-              }
-            }
-          },
-        ),
         apply(api<{ connections: typeof maConnections }>("/api/ma/connections"),
           value => setMaConnections(value.connections || [])),
       ]);
       if (sequence === refreshSequence.current) inflight.current = false;
     },
-    [candidatePage, evaluate, cloudConnection]
+    [cloudConnection]
   );
 
   // poll
   useEffect(() => {
-    if (!active) return;
+    if (!active || mode !== "skills") return;
     refresh(true);
     const id = setInterval(() => refresh(false), POLL_MS);
     return () => clearInterval(id);
-  }, [active, refresh]);
+  }, [active, mode, refresh]);
 
-  // ---- actions ---- //
-  async function validate(jobId: string, mode: "auto" | "force", revision?: number) {
-    if (!window.confirm("确认按当前审核结论发布该候选？")) return;
-    try {
-      const r = await runSkillCommand<{
-        status?: string; version?: number; accepted?: boolean; reason?: string;
-        evaluation?: EvalResult; feedback?: CandidateFeedback; deployment_status?: string;
-      }>(
-        `/api/skill-candidates/${encodeURIComponent(jobId)}/validate`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ mode, ...(revision ? { candidate_revision: revision } : {}) }),
-        }
-      );
-      if (r.accepted === false || ["stale", "rejected", "inconclusive", "blocked"].includes(r.status || "")) {
-        throw new Error(r.reason || r.evaluation?.replay?.reason || `发布未完成：${r.status || "未通过发布门禁"}`);
-      }
-      if (r.feedback) handleFeedbackSaved(jobId, r.feedback);
-      setCands(items => items.filter(item => item.job_id !== jobId));
-      setCandidateTotal(total => Math.max(0, total - 1));
-      toastOk("发布结果", (r.deployment_status === "bound" ? "已发布并挂载"
-        : r.deployment_status === "unbound" ? "已发布，未挂载" : r.status || "done") + (r.version ? ` (v${r.version})` : ""));
-      setEvalCache((m) => {
-        const n = { ...m };
-        delete n[jobId];
-        return n;
-      });
-      if (candJobId === jobId) setCandJobId(null);
-      await refresh(true);
-    } catch (e: any) {
-      toastErr("发布失败", e.message);
-      throw e;
-    }
-  }
-
-  async function rejectCandidate(jobId: string) {
-    if (!window.confirm("确认驳回该候选？候选与评估记录将保留在历史中。")) return;
-    try {
-      const result = await api<{ feedback?: CandidateFeedback }>(
-        `/api/skill-candidates/${encodeURIComponent(jobId)}/reject`,
-        { method: "POST" }
-      );
-      if (result.feedback) handleFeedbackSaved(jobId, result.feedback);
-      setEvalCache((m) => {
-        const n = { ...m };
-        delete n[jobId];
-        return n;
-      });
-      if (candJobId === jobId) setCandJobId(null);
-      toastOk("已驳回候选");
-      refresh(true);
-    } catch (e: any) {
-      toastErr("驳回失败", e.message);
-    }
-  }
-
-  const running = status?.running;
   const skills = Object.fromEntries(
     (skillList?.skills || []).map((skill) => [
       skill.connection_id ? `${skill.connection_id}:${skill.name}` : skill.name,
@@ -386,50 +213,21 @@ export default function DashboardView({
     ])
   );
   const skillNames = Object.keys(skills);
-  const openCand = candJobId ? cands.find((c) => c.job_id === candJobId) || null : null;
   const skillPager = usePagedItems(skillNames);
-  const candPager = serverPager(candidatePage, candidateTotal, cands.length);
   const sessPager = serverPager(sessions.page, sessions.total, sessions.rows?.length || 0);
-  const sessionFiltered = Object.entries(sessFilters).some(([key, value]) =>
-    !!value && key !== "sort_by" && key !== "order");
 
   return (
     <div className="workspace-page overview-page">
+      {mode === "sessions" && <>
       <div className="workspace-tools">
-        <div className="flex items-center gap-2 text-sm font-semibold">
-          <Dot state={status ? (running ? "run" : "on") : "err"} />
-          {status ? (running ? "进化任务运行中" : "进化服务空闲") : "进化服务不可达"}
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <ConnBadge storage={storage} />
-          <span className="text-xs text-muted-foreground">{lastUpdate}</span>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => {
-              refresh(true);
-              sessions.reload();
-            }}
-          >
-            刷新
-          </Button>
-        </div>
+        <Button variant="outline" size="sm" onClick={() => onNavigate("filter-audit")}>过滤审计</Button>
+        <Button variant="outline" size="sm" onClick={sessions.reload}>刷新</Button>
       </div>
-
-      <OverviewMetrics filtered={sessionFiltered} sessions={sessions.rows ? sessions.total : undefined}
-        skills={skillList?.skills.length} candidates={candidateTotal}
-        running={status ? (running ? "进化中" : "空闲") : "不可达"} />
-
-      {/* first-run setup guidance (hidden once every step is done) */}
-      <SetupChecklist active={active} onNavigate={onNavigate} />
-
       {datasetSelection && <DatasetSelectionDialog
         selection={datasetSelection.selection} selectionCount={datasetSelection.count}
         onClose={() => setDatasetSelection(null)}
         onSaved={() => { setDatasetSelection(null); onNavigate("datasets"); }}
       />}
-      <div className="overview-columns">
-        <div className="overview-main">
         <OverviewAnalysis sessions={sessions} />
       <Panel
         title="会话"
@@ -539,13 +337,9 @@ export default function DashboardView({
         />
         <PaginationControls {...sessPager} onPageChange={sessions.setPage} />
       </Panel>
-        </div>
-        <OverviewQueue candidates={cands} evaluations={evalCache} evaluating={evaluating} pager={candPager}
-          canManage={canManage} onPage={setCandidatePage} onOpen={openCandidate}
-          onEvaluate={id => void evaluate(id, true)} onReject={id => void rejectCandidate(id)} />
-      </div>
-
-      {/* skill versions */}
+      </>}
+      {mode === "skills" && <>
+      <div className="workspace-tools"><Button variant="outline" size="sm" onClick={() => void refresh(true)}>刷新</Button></div>
       <Panel
         title={
           <div className="flex w-full items-center justify-between">
@@ -663,60 +457,15 @@ export default function DashboardView({
         onClose={() => setSkillEditName(undefined)}
         onSaved={() => refresh(true)}
       />
-      <SessionModal
+      </>}
+      {mode === "sessions" && <SessionModal
         sid={sessModal?.sid ?? null}
         canDistill={canManage}
         initialTab={sessModal?.tab ?? "detail"}
         open={!!sessModal}
         onClose={() => { clearEntityReference("session"); setSessModal(null); }}
-      />
-      <CandidateModal
-        onFeedbackSaved={handleFeedbackSaved}
-        jobId={candJobId}
-        cand={openCand}
-        ev={candJobId ? evalCache[candJobId] ?? null : null}
-        evaluating={candJobId ? !!evaluating[candJobId] : false}
-        detailLoading={candJobId ? !!detailLoading[candJobId] : false}
-        detailError={candJobId ? detailErrors[candJobId] || "" : ""}
-        onRetryDetail={() => candJobId && void loadCandidateDetail(candJobId)}
-        open={!!candJobId}
-        readOnly={!canManage}
-        showFeedback={false}
-        onPublish={async (mode, revision) => { if (candJobId) await validate(candJobId, mode, revision); }}
-        onClose={() => setCandJobId(null)}
-        onEvaluate={(force, method) => candJobId && evaluate(candJobId, force, method)}
-      />
+      />}
     </div>
-  );
-}
-
-// ---- Small helpers ---- //
-function ConnBadge({ storage }: { storage: StorageStatus | null }) {
-  if (!storage) {
-    return (
-      <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-        <Dot state="off" /> 存储：检查中
-      </span>
-    );
-  }
-  const ok = storage.reachable;
-  const backend = storage.pg ? "PostgreSQL" : (storage.backend || "?").toUpperCase();
-  const label = backend === "VIKING" ? "OpenViking" : backend;
-  const title = [
-    storage.endpoint ? "endpoint=" + storage.endpoint : "",
-    storage.namespace ? "namespace=" + storage.namespace : "",
-    "api_key=" + (storage.api_key_present ? "有" : "无"),
-  ]
-    .filter(Boolean)
-    .join("\n");
-  return (
-    <span
-      className="inline-flex items-center gap-1.5 text-xs text-muted-foreground"
-      title={title}
-    >
-      <Dot state={ok ? "on" : "err"} /> {label}：
-      {ok ? "已连接" : "不可达"}
-    </span>
   );
 }
 

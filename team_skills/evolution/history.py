@@ -1,9 +1,11 @@
 """Candidate read models and exact version provenance from PostgreSQL."""
 from __future__ import annotations
 
+from team_replay.datasets.repository import DatasetRepository
 from team_replay.repository import ReplayRepository
-from team_skills.candidates.repository import BASELINE_FUSION_ACTOR, CandidateRepository
+from team_skills.candidates.repository import CandidateRepository
 from team_skills.evolution.kernel.helpers import parse_skill_content
+from team_skills.evolution.publication_records import candidate_publication, content_origin
 from team_skills.library.bundle import decode_bundle_payload, diff_skill_bundles, encode_bundle_payload
 from team_skills.library.repository import SkillLibraryRepository
 from team_skills.library.store import snapshot
@@ -151,10 +153,7 @@ async def candidate_payload(conn, tx, item: dict, *, compact: bool = False, incl
             "kind": "version" if item["base_version"] > 0 else
             "new" if item["proposed_action"] in {"create", "create_skill"} else "unknown",
         },
-        "user_modified": bool(detail.get("user_modified")) or any(
-            event["kind"] == "revised" and event["actor"] not in {"evolution", BASELINE_FUSION_ACTOR}
-            for event in events
-        ),
+        "user_modified": content_origin(item, events) != "te_original",
         "candidate_skill_name": item["skill_name"], "proposed_action": item["proposed_action"],
         "candidate_revision": item["revision"], "review_status": item["status"],
         "publication_pending": False,
@@ -163,12 +162,21 @@ async def candidate_payload(conn, tx, item: dict, *, compact: bool = False, incl
             and ((item.get("evaluation") or {}).get("replay") or {}).get("validation_method") != "experience_review"
         ),
         "feedback": feedback(item, events), "evaluation": item["evaluation"],
+        "published_version": item.get("published_version"),
         "decision": item["decision"], "validation_job_id": item["validate_task_id"],
         "created_at": item["created_at"].isoformat(), "updated_at": item["updated_at"].isoformat(),
         "decided_at": item["decided_at"].isoformat() if item["decided_at"] else "",
     }
     for key in ("session_evidence", "replay_cases", "evolution_context"):
         payload.pop(key, None)
+    if item["status"] == "published":
+        payload["publication"] = await candidate_publication(conn, tx, item, events, historical=True)
+        if payload["decision"].get("mode") == "force":
+            decision = {**payload["decision"], "mode": "confirm"}
+            if decision.get("validation_verdict") == "not_run":
+                decision.pop("validation_verdict")
+            decision.pop("operator_decision", None)
+            payload["decision"] = decision
     if not compact:
         from team_skills.evolution.rebase import current_baseline, same_identity
 
@@ -206,11 +214,11 @@ async def candidate_payload(conn, tx, item: dict, *, compact: bool = False, incl
             payload["review_status"] = "open"
             payload["operation_error"] = {
                 "job_id": task["task_id"], "status": task["status"], "code": task["error_code"],
-                "phase": "publish" if (command and command["payload"].get("mode") == "force"
+                "phase": "publish" if (command and command["payload"].get("mode") in {"confirm", "force"}
                                       or task["kind"] == "ma.skill") else "evaluate",
             }
         payload["publication_pending"] = not failed and (
-            (command is not None and command["payload"].get("mode") == "force")
+            (command is not None and command["payload"].get("mode") in {"confirm", "force"})
             or item["decision"].get("status") == "accepted"
         )
         if not failed and not payload["publication_pending"]:
@@ -250,6 +258,7 @@ async def candidate_payload(conn, tx, item: dict, *, compact: bool = False, incl
                         ))
         diff = diff_skill_bundles(baseline, bundle)
         payload.update(
+            source_datasets=await DatasetRepository(tx).candidate_sources(conn, item["candidate_id"], item["revision"]),
             candidate_skill=skill_payload(item["skill_name"], bundle, include_bundle=include_replay),
             current_skill=skill_payload(item["skill_name"], baseline, include_bundle=include_replay),
             candidate_skill_md=bundle["SKILL.md"].decode(),
@@ -278,5 +287,6 @@ async def version_context(conn, tx, name: str, version: int, *, provenance: dict
             "job_id", "candidate_revision", "proposed_action", "base_version", "baseline", "user_modified",
             "rationale", "edit_summary",
             "evidence_classification", "decision", "evaluation", "skill_diff", "bundle_diff", "static_validation",
+            "publication",
         )
     }

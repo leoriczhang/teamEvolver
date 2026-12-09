@@ -6,6 +6,19 @@ from typing import Any, Mapping
 
 from .metrics import objective_replay_decision
 
+DISCLOSURE_POLICY = "adaptive_judge_v1"
+
+
+def assessment_pending(result):
+    def pending(side):
+        return isinstance(side, Mapping) and (
+            side.get("status") == "assessment_pending"
+            or bool((side.get("checklist_report") or {}).get("unassessed_count"))
+        )
+
+    return pending(result) or any(pending(pair.get(branch)) for pair in result.get("cases") or []
+                                  if isinstance(pair, Mapping) for branch in ("baseline", "candidate"))
+
 
 def normalize_case_checklist(case: Mapping[str, Any]) -> list[dict[str, Any]]:
     raw_checks = case.get("checks") or []
@@ -15,6 +28,7 @@ def normalize_case_checklist(case: Mapping[str, Any]) -> list[dict[str, Any]]:
             "text": str(item.get("text") or "").strip(),
             "kind": str(item.get("kind") or ""),
             **({"polarity": "must_not"} if item.get("polarity") == "must_not" else {}),
+            **({"evidence_mode": item["evidence_mode"]} if item.get("evidence_mode") else {}),
         }
         for item in raw_checks
         if isinstance(item, Mapping)
@@ -30,7 +44,7 @@ def progressive_config(case: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "enabled": bool(raw.get("enabled", True)),
         "initial_visibility": "query_only",
-        "batch_size": max(1, int(raw.get("batch_size") or 4)),
+        "selection": DISCLOSURE_POLICY,
         "stop_when": "all_checklist_items_satisfied",
     }
 
@@ -66,6 +80,15 @@ def normalize_checklist_report(
     )
     expected = expected_checklist or []
     raw_items = raw.get("items") if isinstance(raw.get("items"), list) else []
+    def verdict(actual):
+        evidence = str(actual.get("evidence") or "")
+        status = actual.get("status")
+        if not evidence.strip() or status == "unassessed":
+            status = "unassessed"
+        elif status not in {"passed", "failed"}:
+            status = "passed" if actual.get("satisfied") is True else "failed"
+        return {"satisfied": status == "passed", "status": status, "evidence": evidence}
+
     by_id = {
         str(item.get("id") or ""): item
         for item in raw_items
@@ -79,8 +102,7 @@ def normalize_checklist_report(
             items.append(
                 {
                     **expected_item,
-                    "satisfied": actual.get("satisfied") is True and bool(str(actual.get("evidence") or "").strip()),
-                    "evidence": str(actual.get("evidence") or ""),
+                    **verdict(actual),
                 }
             )
     else:
@@ -89,16 +111,16 @@ def normalize_checklist_report(
                 "id": str(item.get("id") or ""),
                 "text": str(item.get("text") or ""),
                 "kind": str(item.get("kind") or "output"),
-                "satisfied": item.get("satisfied") is True and bool(str(item.get("evidence") or "").strip()),
-                "evidence": str(item.get("evidence") or ""),
+                **verdict(item),
             }
             for item in raw_items
             if isinstance(item, Mapping)
         ]
     satisfied = [item for item in items if item.get("satisfied")]
-    unmet = [item for item in items if not item.get("satisfied")]
+    unmet = [item for item in items if item["status"] == "failed"]
+    unassessed = [item for item in items if item["status"] == "unassessed"]
     total = len(items)
-    all_satisfied = bool(raw.get("all_satisfied")) if not items else not unmet
+    all_satisfied = bool(raw.get("all_satisfied")) if not items else not (unmet or unassessed)
     if total == 0:
         all_satisfied = True
     return {
@@ -106,9 +128,11 @@ def normalize_checklist_report(
         "total": total,
         "satisfied_count": len(satisfied),
         "unmet_count": len(unmet),
+        "unassessed_count": len(unassessed),
         "items": items,
         "satisfied_ids": [str(item.get("id") or "") for item in satisfied],
         "unmet_ids": [str(item.get("id") or "") for item in unmet],
+        "unassessed_ids": [str(item.get("id") or "") for item in unassessed],
         "rounds": int(
             raw.get("rounds")
             or branch.get("interaction_turns")
@@ -120,7 +144,8 @@ def normalize_checklist_report(
             value for value in raw.get("positive_observations") or []
             if isinstance(value, str) and value.strip()
         ],
-        **{key: raw[key] for key in ("external_blocked", "blocking_conditions", "rule_violations", "error")
+        **{key: raw[key] for key in ("external_blocked", "blocking_conditions", "rule_violations", "error",
+                                     "media_evidence")
            if key in raw},
     }
 
@@ -151,6 +176,7 @@ def aggregate_case_checklists(
         "unmet_count": sum(
             int(report.get("unmet_count") or 0) for report in reports
         ),
+        "unassessed_count": sum(report["unassessed_count"] for report in reports),
         "reports": reports,
         "judge": "unavailable" if any(report.get("judge") == "unavailable" for report in reports) else "model",
     }
@@ -172,6 +198,8 @@ def progressive_replay_decision(
     blocked = ""
     if baseline.get("judge") == "unavailable" or candidate.get("judge") == "unavailable":
         blocked = "checklist_judge_unavailable"
+    elif baseline.get("unassessed_count") or candidate.get("unassessed_count"):
+        blocked = "checklist_evidence_unavailable"
     elif not candidate_has_checklist or not baseline_has_checklist:
         blocked = "checklist_missing"
     elif not candidate_passed and not baseline_passed:
@@ -198,30 +226,12 @@ def progressive_replay_decision(
     return policy
 
 
-def select_disclosure_items(
-    *,
-    checklist: list[dict[str, Any]],
-    report: Mapping[str, Any],
-    disclosed_ids: set[str],
-    batch_size: int,
-) -> list[dict[str, Any]]:
-    """Deterministic selection; the simulator sees only the returned batch."""
+def pending_disclosure_items(checklist, report):
+    """The Judge may choose only checks that have not passed."""
     status = {
-        str(item.get("id") or ""): bool(item.get("satisfied"))
+        str(item.get("id") or ""): item.get("status") or ("passed" if item.get("satisfied") else "failed")
         for item in report.get("items") or []
         if isinstance(item, Mapping)
     }
-    undisclosed_unmet = [
-        item
-        for item in checklist
-        if not status.get(str(item.get("id") or ""), False)
-        and str(item.get("id") or "") not in disclosed_ids
-    ]
-    batch = undisclosed_unmet[: max(1, int(batch_size or 1))]
-    if not batch:
-        batch = [
-            item
-            for item in checklist
-            if not status.get(str(item.get("id") or ""), False)
-        ][: max(1, int(batch_size or 1))]
-    return [dict(item) for item in batch]
+    return [dict(item, **({"request_evidence": True} if status[item["id"]] == "unassessed" else {}))
+            for item in checklist if status.get(item["id"]) in {"failed", "unassessed"}]

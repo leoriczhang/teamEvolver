@@ -62,7 +62,8 @@ def evaluate_case(spec: ReplaySpec, case: dict, *, host, factory, judge=None, fe
             options["feedback"] = feedback
         candidate = run_branch(
             factory, contexts["candidate"], light_case, harness=host.judge_harness(),
-            max_interactions=min(2, int(spec.limits.get("max_interactions", 2))), **options,
+            max_interactions=int(spec.limits.get("max_interactions", DEFAULT_REPLAY_CONFIG["max_interactions"])),
+            **options,
         )
         results = {"candidate": candidate, "baseline": {
             "status": "not_run", "completed": False, "ok": False,

@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import json
 import zipfile
+from typing import Literal
 
 from fastapi import APIRouter, Request
 from fastapi.responses import Response
@@ -15,7 +16,7 @@ from teamEvolver.tenants.registry import current_tenant_id
 from ..commands import enqueue
 from ..config import run_options
 from ..datasets.repository import DatasetRepository
-from ..datasets.schema import make_document, normalize_document
+from ..datasets.schema import CANDIDATE_SOURCE, make_document, normalize_document
 from ..datasets.selection import select_cases
 from ..queries import present_run
 from ..repository import ReplayRepository
@@ -28,11 +29,16 @@ def create_router(services):
     runs = ReplayRepository(services.tx)
     tx = services.tx
 
+    def require_editable(document):
+        if document["source"].get("kind") == CANDIDATE_SOURCE:
+            raise ValueError("Automatically generated Candidate Source Datasets are immutable")
+
     @router.get("/api/datasets")
-    async def listing(search: str = "", limit: int = 100, offset: int = 0):
+    async def listing(search: str = "", limit: int = 100, offset: int = 0,
+                      purpose: Literal["", "historical_regression", "candidate_source"] = ""):
         async with tx.tenant_tx(current_tenant_id()) as conn:
-            rows = await repo.list(conn, search=search, limit=limit, offset=offset)
-            total = await repo.count(conn, search=search)
+            rows = await repo.list(conn, search=search, limit=limit, offset=offset, purpose=purpose)
+            total = await repo.count(conn, search=search, purpose=purpose)
         return {"datasets": rows, "total": total, "limit": limit, "offset": offset}
 
     @router.post("/api/datasets", status_code=201)
@@ -56,6 +62,9 @@ def create_router(services):
                     )
                     return await repo.save(conn, tenant_id=current_tenant_id(), document=document)
             document = normalize_document(raw, default_dataset_id=repo.new_id(), allow_empty=True)
+            if document["dataset_id"].startswith("candidate-source-"):
+                raise ValueError("Candidate Source Dataset IDs are reserved for the Worker")
+            require_editable(document)
             async with tx.tenant_tx(current_tenant_id()) as conn:
                 return await repo.save(conn, tenant_id=current_tenant_id(), document=document,
                                        files=files, expected_revision=expected)
@@ -66,11 +75,7 @@ def create_router(services):
     async def detail(dataset_id: str, search: str = "", limit: int = 100, offset: int = 0):
         try:
             async with tx.tenant_tx(current_tenant_id()) as conn:
-                document = await repo.get(conn, dataset_id)
-                archived = await repo.archives(conn, dataset_id, document["revision"])
-            rows = [case for case in document["cases"] if search.casefold() in case["query"].casefold()]
-            return {**document, "cases": rows[max(0, offset):max(0, offset) + min(500, max(1, limit))],
-                    "total": len(rows), "archived_cases": archived}
+                return await repo.page(conn, dataset_id, search=search, limit=limit, offset=offset)
         except ERRORS as exc:
             raise error(exc) from exc
 
@@ -84,6 +89,7 @@ def create_router(services):
         try:
             async with tx.tenant_tx(current_tenant_id()) as conn:
                 frozen = await repo.freeze(conn, dataset_id)
+                require_editable(frozen["document"])
                 document = {**frozen["document"], **raw}
                 return await repo.save(conn, tenant_id=current_tenant_id(), document=document,
                                        expected_revision=expected)
@@ -94,10 +100,7 @@ def create_router(services):
     async def case_detail(dataset_id: str, case_id: str):
         try:
             async with tx.tenant_tx(current_tenant_id()) as conn:
-                document = await repo.get(conn, dataset_id)
-            return next(case for case in document["cases"] if case["case_id"] == case_id)
-        except StopIteration as exc:
-            raise HTTPException(404, "Case not found") from exc
+                return await repo.get_case(conn, dataset_id, case_id)
         except ERRORS as exc:
             raise error(exc) from exc
 
@@ -110,6 +113,7 @@ def create_router(services):
             async with tx.tenant_tx(current_tenant_id()) as conn:
                 frozen = await repo.freeze(conn, dataset_id)
                 document = frozen["document"]
+                require_editable(document)
                 additions = await select_cases(conn, services, raw)
                 source_ids = {c["provenance"].get("session_id") for c in document["cases"]}
                 document["cases"].extend(c for c in additions if c["provenance"].get("session_id") not in source_ids)
@@ -136,6 +140,7 @@ def create_router(services):
             async with tx.tenant_tx(current_tenant_id()) as conn:
                 frozen = await repo.freeze(conn, dataset_id)
                 document = frozen["document"]
+                require_editable(document)
                 index = next(i for i, case in enumerate(document["cases"]) if case["case_id"] == case_id)
                 if delete:
                     if raw:
@@ -155,6 +160,7 @@ def create_router(services):
         actor(request)
         try:
             async with tx.tenant_tx(current_tenant_id()) as conn:
+                require_editable(await repo.get(conn, dataset_id))
                 await repo.delete(conn, tenant_id=current_tenant_id(), dataset_id=dataset_id)
             return {"deleted": True, "dataset_id": dataset_id}
         except ERRORS as exc:
@@ -178,9 +184,12 @@ def create_router(services):
         actor(request)
         raw = await body(request)
         try:
-            options = run_options(raw)
+            run_options(raw)
+            options = raw
             async with tx.tenant_tx(current_tenant_id()) as conn:
                 frozen = await repo.freeze(conn, dataset_id)
+                if frozen["document"]["source"].get("kind") in {CANDIDATE_SOURCE, "candidate_change_source"}:
+                    raise ValueError("Evaluate a Candidate Source Dataset from the Candidate review queue")
                 if not frozen["document"]["cases"]:
                     raise ValueError("Dataset run requires at least one valid Case")
                 pinned = await pinned_treatment(conn, services.tx, frozen["document"]["skills"])
@@ -199,7 +208,7 @@ def create_router(services):
     async def run_list(dataset_id: str, limit: int = 100, offset: int = 0):
         try:
             async with tx.tenant_tx(current_tenant_id()) as conn:
-                await repo.get(conn, dataset_id)
+                await repo.head(conn, dataset_id)
                 rows = await runs.list(conn, "dataset", dataset_id=dataset_id, limit=limit, offset=offset)
                 total = await runs.count(conn, "dataset", dataset_id=dataset_id)
                 return {"runs": [await present_run(conn, services, "dataset", row) for row in rows], "total": total}

@@ -24,6 +24,12 @@ vi.mock("@/api/client", () => ({
         { name: "no-notes", files: [{ path: "References/reference.md" }] },
       ] };
     }
+    if (url.pathname === "/api/sessions/page") {
+      return { sessions: [{
+        session_id: "history-s1", title: "旧版镜头测试",
+        business_time: "2026-11-27T11:00:00Z", ingested_at: "2026-12-02T11:00:00Z",
+      }], has_more: false };
+    }
     if (url.pathname === "/api/skill-evolution/experience/drafts") {
       return { drafts: [
         { draft_id: "review-one", connection_id: "MA-B", skill_name: "video-skill",
@@ -55,7 +61,7 @@ vi.mock("@/api/client", () => ({
 
 it("submits specific archived Sessions and offers recovery for an older retained draft", async () => {
   render(<ExperienceLibraryView active canManage />);
-  fireEvent.click(screen.getByRole("button", { name: "从会话提炼经验" }));
+  fireEvent.click(screen.getByRole("button", { name: "从历史会话提炼" }));
   fireEvent.change(screen.getByRole("textbox", { name: /会话归档 ID/ }), { target: { value: "s1\ns2,s1" } });
   const option = await screen.findByRole("option", { name: "video-skill · MA-B" });
   fireEvent.change(screen.getByRole("combobox", { name: "目标 Skill" }), { target: { value: (option as HTMLOptionElement).value } });
@@ -70,9 +76,25 @@ it("submits specific archived Sessions and offers recovery for an older retained
   }));
 });
 
+it("lists archives from the selected Skill connection and submits the selected history", async () => {
+  render(<ExperienceLibraryView active canManage />);
+  fireEvent.click(screen.getByRole("button", { name: "从历史会话提炼" }));
+  const option = await screen.findByRole<HTMLOptionElement>("option", { name: "video-skill · MA-B" });
+  fireEvent.change(screen.getByRole("combobox", { name: "目标 Skill" }), { target: { value: option.value } });
+  fireEvent.click(screen.getByRole("button", { name: "浏览历史归档" }));
+  fireEvent.click(await screen.findByRole("checkbox", { name: /旧版镜头测试.*发生.*入库/ }));
+  expect(api).toHaveBeenCalledWith(expect.stringContaining("connection_id=MA-B&readable_only=true"), expect.anything());
+  fireEvent.click(screen.getByRole("button", { name: "开始提炼" }));
+  expect(api).toHaveBeenCalledWith("/api/skill-evolution/experience", expect.objectContaining({
+    method: "POST", body: JSON.stringify({
+      session_ids: ["history-s1"], target_skill: "video-skill", connection_id: "MA-B",
+    }),
+  }));
+});
+
 it("starts candidate Topic consolidation without a Session ID", async () => {
   render(<ExperienceLibraryView active canManage />);
-  fireEvent.click(screen.getByRole("button", { name: "从会话提炼经验" }));
+  fireEvent.click(screen.getByRole("button", { name: "从历史会话提炼" }));
   const option = await screen.findByRole<HTMLOptionElement>("option", { name: "video-skill · MA-B" });
   fireEvent.change(screen.getByRole("combobox", { name: "目标 Skill" }), { target: { value: option.value } });
   expect(screen.getByRole("button", { name: "开始提炼" })).toBeDisabled();

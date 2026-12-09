@@ -1,8 +1,10 @@
 """Short transactional Replay acceptance and immutable execution configuration."""
 from __future__ import annotations
 
+from dataclasses import replace
+
 from .adapters.repository import ReplayAdapterRepository
-from .config import load_replay_config
+from .config import load_replay_config, run_options
 from .repository import ReplayRepository
 
 
@@ -10,6 +12,10 @@ async def enqueue(conn, services, *, tenant_id, domain, run_id, subject_id, requ
                   dataset=None, options=None, operation="run"):
     repo = ReplayRepository(services.tx)
     config = await load_replay_config(services.extras["config_repo"], conn)
+    if operation == "run":
+        options = run_options(options or {}, defaults=config.config)
+        if spec is not None:
+            spec = replace(spec, limits=options)
     binding = await ReplayAdapterRepository(services.tx).binding(conn)
     if binding:
         binding = {key: binding[key] for key in ("adapter_id", "revision", "source_hash")}

@@ -249,7 +249,7 @@ def test_independent_experience_cloud_readback_preserves_formal_candidate(pg_env
 
 
 @pytest.mark.parametrize("follow_latest", [False, True], ids=["pinned", "follow-latest"])
-def test_staged_experience_force_publishes_formal_candidate_once(pg_env, follow_latest):
+def test_staged_experience_confirmation_publishes_formal_candidate_once(pg_env, follow_latest):
     from team_skills.config import SkillsModuleConfig
     from team_skills.evolution.candidate_pipeline import run_validation, submit_validation
     from team_skills.evolution.experience.staging import stage_experience
@@ -263,7 +263,7 @@ def test_staged_experience_force_publishes_formal_candidate_once(pg_env, follow_
                 del remote.agent["skills"][0]["version"]
             services, ma, _ = await setup(pg_env, remote)
             library, candidates = SkillLibraryRepository(pg_env.tx), CandidateRepository(pg_env.tx)
-            path, markdown = "References/Experience/Preview.md", "# Preview\n\nTry a preview cut."
+            path, markdown = "references/experience/Preview.md", "# Preview\n\nTry a preview cut."
             async with skill_scope(services, tenant):
                 async with pg_env.tx.tenant_tx(tenant) as conn:
                     head = await library.lock_evolution_head(conn, name)
@@ -286,8 +286,9 @@ def test_staged_experience_force_publishes_formal_candidate_once(pg_env, follow_
                     assert status == "merged_into_candidate" and staged["candidate_id"] == item["candidate_id"]
                     assert staged["revision"] == 2 and (await library.get_skill(conn, name))["version"] == 2
                     await submit_validation(
-                        conn, services, tenant_id=tenant, candidate_id=item["candidate_id"], command_id="force:new",
-                        config=SkillsModuleConfig(1, {}), actor="admin", revision=2, mode="force",
+                        conn, services, tenant_id=tenant, candidate_id=item["candidate_id"], command_id="confirm:new",
+                        config=SkillsModuleConfig(1, {}), actor="admin", revision=2, mode="confirm",
+                        confirmation_reason="Reviewed the exact package.",
                     )
                     task = await services.tasks.claim(
                         conn, owner_id="test", lease_seconds=300, kinds=["skill.validate"],
@@ -313,7 +314,12 @@ def test_staged_experience_force_publishes_formal_candidate_once(pg_env, follow_
             async with pg_env.tx.tenant_tx(tenant) as conn:
                 published = await candidates.require(conn, item["candidate_id"])
                 assert published["status"] == "published" and published["published_version"] == 3
-                assert published["decision"]["validation_verdict"] == "not_run"
+                assert "validation_verdict" not in published["decision"]
+                publication = published["decision"]["publication"]
+                assert (publication["origin"], publication["trigger"], publication["verification"]) == (
+                    "te_original", "manual", "not_run",
+                )
+                assert publication["reason"] == "Reviewed the exact package."
         finally:
             reset_current_tenant(token)
     asyncio.run(run())

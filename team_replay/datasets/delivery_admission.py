@@ -40,7 +40,7 @@ async def admit_delivery_session(llm, source):
     result = await llm.chat(
         [{"role": "system", "content": HISTORICAL_DELIVERY_ADMISSION_SYSTEM},
          {"role": "user", "content": json.dumps({"turns": turns}, ensure_ascii=False)}],
-        response_format={"type": "json_object"}, max_tokens=2400, total_timeout_seconds=100,
+        response_format={"type": "json_object"}, max_tokens=2400,
         trace_name="replay.dataset_delivery_admission",
     )
     data = json.loads(result)

@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import copy
+from contextlib import nullcontext
 from dataclasses import asdict
 
 from teamEvolver.runtime import HandlerResult
+from teamEvolver.runtime.blocking import run_blocking
 
 from .adapters.guard import GuardedFactory
 from .contracts import ReplaySpec, ReplayTreatment
@@ -48,6 +50,10 @@ async def run(task, services):
         return await test_adapter(task, services, repo, payload)
     if payload["operation"] == "synthesis":
         return await synthesize(task, services, repo, payload)
+    if payload["operation"] == "candidate_source":
+        from .datasets.candidate_sources import synthesize_candidate_source
+
+        return await synthesize_candidate_source(task, services, repo, payload)
     from .preparation import prepare_cases, skill_baseline_policy
     payload = copy.deepcopy(payload)
     case_container = payload["spec"]["dataset"] if payload["spec"] else payload["dataset"]["execution_document"]
@@ -91,7 +97,8 @@ async def run(task, services):
     judge = services.extras.get("replay_judge")
     feedback = services.extras.get("replay_feedback")
     try:
-        semaphore = asyncio.Semaphore(options.get("concurrency", 1))
+        concurrency = options.get("concurrency")
+        semaphore = asyncio.Semaphore(concurrency) if concurrency else nullcontext()
 
         async def execute(case):
             async with semaphore:
@@ -151,7 +158,7 @@ async def run(task, services):
                     return {"status": "failed", "ok": False, "completed": False, "accepted": False,
                             "verdict": "inconclusive", "reason": "Replay execution unavailable"}
             uses_original = is_historical(case) and case["case_id"] not in payload.get("ma_errors", {})
-            work = asyncio.create_task(historical() if uses_original else asyncio.to_thread(evaluate))
+            work = asyncio.create_task(historical() if uses_original else run_blocking(evaluate))
             while not work.done():
                 await asyncio.wait({work}, timeout=0.25)
                 if not await current(task, services):
@@ -186,9 +193,12 @@ async def run(task, services):
                     result.get("baseline_mode") == "original_session" and result.get("accepted") is True
                 )
 
+            from .policy import assessment_pending
+
             result = {"status": "completed", "total": len(cases), "completed": len(outputs),
                       "succeeded": sum(completed(r) for r in outputs.values()),
-                      "failed": sum(not completed(r) for r in outputs.values()),
+                      "failed": sum(not completed(r) and not assessment_pending(r) for r in outputs.values()),
+                      "unassessed": sum(assessment_pending(r) and not completed(r) for r in outputs.values()),
                       "cases": outputs}
         async with services.tx.tenant_tx(task.tenant_id) as conn:
             await services.tasks.require_current(conn, task)

@@ -220,7 +220,6 @@ def _normalize_dataset(
     skill_name: str,
     min_requirements: int,
     max_requirements: int,
-    batch_size: int,
     default_window: str,
     synthesis_mode: str,
     materials: Optional[list[dict[str, Any]]] = None,
@@ -281,7 +280,6 @@ def _normalize_dataset(
             "progressive_disclosure": {
                 "enabled": True,
                 "initial_visibility": "query_only",
-                "batch_size": max(1, int(batch_size)),
                 "stop_when": "all_checklist_items_satisfied",
             },
         },
@@ -326,7 +324,6 @@ def _fallback_datasets(
     replay_windows: Optional[Mapping[str, list[dict[str, Any]]]],
     min_requirements: int,
     max_requirements: int,
-    batch_size: int,
     case_count: int,
     materials: Optional[list[dict[str, Any]]] = None,
     min_source_sessions: int = 1,
@@ -373,7 +370,6 @@ def _fallback_datasets(
             skill_name=skill_name,
             min_requirements=min_requirements,
             max_requirements=max_requirements,
-            batch_size=batch_size,
             default_window="recent" if index == 0 else "historical",
             synthesis_mode="grounded_fallback",
             materials=materials,
@@ -395,14 +391,12 @@ async def synthesize_evolution_datasets(
     case_count: int = 2,
     min_requirements: int = 12,
     max_requirements: int = 24,
-    batch_size: int = 4,
     min_source_sessions: int = 1,
 ) -> list[dict[str, Any]]:
     """Create test datasets from the exact evidence used for Skill evolution."""
     case_count = max(1, min(6, int(case_count or 2)))
     min_requirements = max(1, int(min_requirements or 1))
     max_requirements = max(min_requirements, int(max_requirements or 24))
-    batch_size = max(1, int(batch_size or 1))
     min_source_sessions = max(1, int(min_source_sessions or 1))
     candidate_skill = candidate_skill or {}
     compact_sessions = [_session_payload(session) for session in sessions[:50]]
@@ -479,7 +473,6 @@ async def synthesize_evolution_datasets(
             skill_name=skill_name,
             min_requirements=min_requirements,
             max_requirements=max_requirements,
-            batch_size=batch_size,
             default_window="recent" if index == 0 else "historical",
             synthesis_mode="model",
             materials=source_materials,
@@ -496,7 +489,6 @@ async def synthesize_evolution_datasets(
         replay_windows=replay_windows,
         min_requirements=min_requirements,
         max_requirements=max_requirements,
-        batch_size=batch_size,
         case_count=case_count,
         materials=source_materials,
         min_source_sessions=min_source_sessions,

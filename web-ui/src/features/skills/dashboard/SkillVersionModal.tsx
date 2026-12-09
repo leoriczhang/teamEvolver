@@ -11,6 +11,7 @@ DialogTitle,
 import UnifiedDiffView from "@/components/UnifiedDiffView";
 import { type SkillVersionResp } from "@/features/skills/api/client";
 import { versionOrigin } from "@/features/skills/provenance";
+import PublicationRecord from "../PublicationRecord";
 import { formatMetric } from "./CandidateReplayEvidence";
 import { toastErr,toastOk } from "@/lib/toast";
 import { cn } from "@/lib/utils";
@@ -145,6 +146,9 @@ export default function SkillVersionModal({
                 </span>
               )}
             </Field>
+            {(data.evolution?.publication || provenance?.publication) && <Field k="发布记录">
+              <PublicationRecord record={(data.evolution?.publication || provenance?.publication)!} />
+            </Field>}
             {(provenance?.actor || selectedHistory?.actor) && (
               <Field k="发布操作人">{provenance?.actor || selectedHistory?.actor}</Field>
             )}

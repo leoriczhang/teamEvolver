@@ -413,6 +413,12 @@ def test_waiting_replay_uses_new_live_capacity_without_changing_frozen_options(p
         from teamEvolver.config_runtime import ConfigRepository
 
         async with pg_env.tx.tenant_tx("default") as conn:
+            configs = ConfigRepository(pg_env.tx)
+            runtime = await configs.read_tenant_module(conn, "runtime")
+            await configs.write_tenant_module(
+                conn, module="runtime", expected_revision=runtime.revision,
+                config={**runtime.config, "replay_concurrency": 3},
+            )
             occupied = {}
             for index in range(3):
                 key = f"replay:slot:{index}"
@@ -427,7 +433,6 @@ def test_waiting_replay_uses_new_live_capacity_without_changing_frozen_options(p
         async with pg_env.tx.tenant_tx("default") as conn:
             task = await services.tasks.get(conn, task_id=rid)
             assert task["status"] == "running" and task["attempt"] == 1
-            configs = ConfigRepository(pg_env.tx)
             runtime = await configs.read_tenant_module(conn, "runtime")
             await configs.write_tenant_module(
                 conn, module="runtime", expected_revision=runtime.revision,
@@ -441,6 +446,7 @@ def test_waiting_replay_uses_new_live_capacity_without_changing_frozen_options(p
                                                     owner_id="other", fence=fence)
             record = await ReplayRepository(pg_env.tx).get(conn, "dataset", rid)
             assert record["input"]["config"]["concurrency"] == 1
+            assert record["input"]["options"]["concurrency"] == 1
     pg_env.tx.pool.run(run())
     row = _run(pg_env, "default", lambda conn: services.tasks.get(conn, task_id=rid))
     assert row["status"] == "succeeded" and row["attempt"] == 1
@@ -607,8 +613,10 @@ def test_session_selection_and_async_synthesis_use_persisted_inputs(pg_env, tmp_
                 ]})
             return json.dumps({
                 "query": "Complete the work using the third revision.",
-                "request_sources": [{"turn": 3, "quote": "Work request 3"}], "final_reply_turn": 3,
-                "checks": [{"kind": "output", "text": "Deliver version 3.", "turn": 3,
+                "first_task_turn": 1,
+                "request_sources": [{"turn": 1, "quote": "Work request 1"},
+                                    {"turn": 3, "quote": "Work request 3"}], "final_reply_turn": 3,
+                "checks": [{"kind": "output", "text": "Deliver version 3.", "turn": 3, "evidence_mode": "text",
                             "role": "assistant", "quote": "Delivered version 3"}],
             })
 
@@ -652,7 +660,8 @@ def test_session_selection_and_async_synthesis_use_persisted_inputs(pg_env, tmp_
         if images in {"later", "corrupt"}:
             error = _run(pg_env, "default", lambda conn: conn.fetchval(
                 f"SELECT error_code FROM {pg_env.schema}.worker_tasks WHERE task_id=$1", rid))
-            assert error == "dataset_original_attachments_unavailable"
+            assert error == ("dataset_requires_self_contained_text_session" if images == "later"
+                             else "dataset_original_attachments_unavailable")
             return
         result = client.get(f"/api/replay-lab/jobs/{rid}/result", headers=H).json()["result"]
         assert result["count"] == 1
@@ -672,7 +681,7 @@ def test_session_selection_and_async_synthesis_use_persisted_inputs(pg_env, tmp_
         else:
             assert case["provenance"]["source_runtime"] == {"type": "fake"}
             assert case["query"] == "Complete the work using the third revision."
-        assert case["replay"]["progressive_disclosure"]["enabled"] is False
+        assert case["replay"]["progressive_disclosure"]["enabled"] is True
         if mode == "automatic":
             saved = result["datasets"][0]
             assert saved["source"]["trigger"] == "automatic"

@@ -5,17 +5,17 @@ Empty,
 PaginationControls,
 Panel,
 Pill,
-usePagedItems,
 } from "@/components/common";
 import { WorkspaceHero, WorkspaceMetrics } from "@/components/WorkspaceSections";
 import { Button } from "@/components/ui/button";
 import { type EvalResult } from "@/features/replay/api/client";
-import { hydrateCandidates,mergeCandidateFeedback,type Candidate,type CandidateFeedback } from "@/features/skills/api/client";
+import { hydrateCandidates,mergeCandidateFeedback,recordedCandidateEvaluation,recordedStaticValidation,type Candidate,type CandidateFeedback } from "@/features/skills/api/client";
 import { runSkillCommand } from "@/features/skills/api/skillJobs";
 import { candidateBaseline } from "@/features/skills/provenance";
 import CandidateFeedbackControls from "@/features/skills/dashboard/CandidateFeedback";
 import CandidateModal from "@/features/skills/dashboard/CandidateModal";
 import { candidateExperiencePaths } from "@/features/skills/experiencePaths";
+import PublicationRecord from "./PublicationRecord";
 import { toastErr,toastOk } from "@/lib/toast";
 import { useCallback,useEffect,useRef,useState,type ReactNode } from "react";
 import { ArrowUpRight, CheckCircle2, ClipboardCheck, FileDiff, FlaskConical, RefreshCw } from "lucide-react";
@@ -46,7 +46,11 @@ function replayIssue(ev?: EvalResult): string {
   return "";
 }
 
-type CandidateScope = "open" | "processed";
+type CandidateScope = "open" | "processed" | "published";
+const PAGE_SIZE = 20;
+const decisionTime = new Intl.DateTimeFormat("zh-CN", {
+  timeZone: "Asia/Shanghai", dateStyle: "short", timeStyle: "short", hour12: false,
+});
 
 function candidateReviewStatus(c: Candidate): string {
   return c.review_status || c.decision?.status || "open";
@@ -54,7 +58,7 @@ function candidateReviewStatus(c: Candidate): string {
 
 function isProcessedCandidate(c: Candidate | null): boolean {
   if (!c) return false;
-  return candidateReviewStatus(c) !== "open";
+  return ["published", "rejected", "archived", "deleted"].includes(candidateReviewStatus(c));
 }
 
 function candidateStatusBadge(c: Candidate): ReactNode {
@@ -68,69 +72,120 @@ function candidateStatusBadge(c: Candidate): ReactNode {
   return <Pill tone="gray">{status || "未知"}</Pill>;
 }
 
-function shortTime(value?: string): string {
-  if (!value) return "";
-  return value.slice(0, 19).replace("T", " ");
+function verificationResult(ev: EvalResult) {
+  const replay = ev.replay;
+  if (replay?.validation_method === "experience_review") return <Pill tone="amber">历史结果 · 未回放</Pill>;
+  if (replay?.validation_method === "candidate_execution" && replay.basic_validation?.status === "passed") {
+    return <Pill tone="blue">候选执行验证 · 未对比</Pill>;
+  }
+  if (replay?.validation_method === "full_ab" && replay.ab_verdict === "accept" && (replay.ab_completed ?? 0) > 0) {
+    return <Pill tone="green">指标改善</Pill>;
+  }
+  if (ev.status === "blocked" || replay?.verdict === "inconclusive") return <Pill tone="amber">无法确定</Pill>;
+  if (replay?.verdict === "reject") return <Pill tone="red">未通过</Pill>;
+  if (replay?.verdict === "accept" || ev.recommended_publish) return <Pill tone="green">验证通过</Pill>;
+  return <Pill tone="amber">无法确定</Pill>;
 }
 
-export default function CandidateReviewView({ active, canManage = false, initialCandidateId, initialScope = "open" }: {
+function shortTime(value?: string): string {
+  const date = Date.parse(value || "");
+  return Number.isFinite(date) ? `${decisionTime.format(date)} · 北京时间` : "";
+}
+
+export default function CandidateReviewView({ active, canManage = false, initialCandidateId, initialScope = "open",
+  onSelectCandidate, onOpenHistory }: {
   active: boolean;
   canManage?: boolean;
   initialCandidateId?: string;
   initialScope?: CandidateScope;
+  onSelectCandidate?: (jobId: string | undefined, scope: CandidateScope) => void;
+  onOpenHistory?: () => void;
 }) {
   const [cands, setCands] = useState<Candidate[]>([]);
   const [evalCache, setEvalCache] = useState<Record<string, EvalResult>>({});
   const [evaluating, setEvaluating] = useState<Record<string, boolean>>({});
-  const [openJobId, setOpenJobId] = useState<string | null>(null);
+  const [localJobId, setOpenJobId] = useState<string | null>(null);
+  const openJobId = onSelectCandidate ? initialCandidateId ?? null : localJobId;
+  const inDetail = Boolean(onSelectCandidate && openJobId);
   const [scope, setScope] = useState<CandidateScope>(initialScope);
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
+  const [listError, setListError] = useState("");
   const [loading, setLoading] = useState(false);
   const [detailLoading, setDetailLoading] = useState<Record<string, boolean>>({});
   const [detailErrors, setDetailErrors] = useState<Record<string, string>>({});
   const evaluatingRef = useRef<Record<string, boolean>>({});
-  const evalCacheRef = useRef<Record<string, EvalResult>>({});
+  const detailSequence = useRef<Record<string, number>>({});
+  const listSequence = useRef(0);
   // job_id -> last loaded full candidate detail; polled list items are
   // rehydrated from this so an open modal never loses its content.
   const candDetailRef = useRef<Record<string, Candidate>>({});
   evaluatingRef.current = evaluating;
-  evalCacheRef.current = evalCache;
 
-  const loadCandidateDetail = useCallback(async (jobId: string) => {
-    setDetailLoading(m => ({ ...m, [jobId]: true }));
-    setDetailErrors(m => ({ ...m, [jobId]: "" }));
+  const loadCandidateDetail = useCallback(async (jobId: string, quiet = false) => {
+    const sequence = (detailSequence.current[jobId] || 0) + 1;
+    detailSequence.current[jobId] = sequence;
+    if (!quiet) {
+      setDetailLoading(m => ({ ...m, [jobId]: true }));
+      setDetailErrors(m => ({ ...m, [jobId]: "" }));
+    }
     try {
       const fetched = await api<Candidate>(
         `/api/skill-candidates/${encodeURIComponent(jobId)}/detail?include_replay=false`
       );
+      if (sequence !== detailSequence.current[jobId]) return null;
       const savedFeedback = candDetailRef.current[jobId]?.feedback;
       const detail = savedFeedback ? mergeCandidateFeedback(fetched, savedFeedback) : fetched;
       candDetailRef.current[jobId] = detail;
       setCands((items) => mergeCandidateDetail(items, detail));
-      if (detail.evaluation) {
-        setEvalCache((m) => ({ ...m, [jobId]: detail.evaluation as EvalResult }));
-      }
+      setEvalCache(m => {
+        const next = { ...m };
+        if (detail.evaluation) next[jobId] = detail.evaluation;
+        else delete next[jobId];
+        return next;
+      });
+      setDetailErrors(m => m[jobId] ? { ...m, [jobId]: "" } : m);
       return detail;
     } catch (e: any) {
-      setDetailErrors(m => ({ ...m, [jobId]: e.message || "详情请求失败" }));
-      toastErr("加载评估详情失败", e.message);
+      if (!quiet && sequence === detailSequence.current[jobId]) {
+        setDetailErrors(m => ({ ...m, [jobId]: e.message || "详情请求失败" }));
+      }
       return null;
     } finally {
-      setDetailLoading(m => ({ ...m, [jobId]: false }));
+      if (sequence === detailSequence.current[jobId]) {
+        setDetailLoading(m => ({ ...m, [jobId]: false }));
+      }
     }
   }, []);
 
   const openCandidate = useCallback((jobId: string) => {
-    setOpenJobId(jobId);
-    void loadCandidateDetail(jobId);
-  }, [loadCandidateDetail]);
+    if (onSelectCandidate) onSelectCandidate(jobId, scope);
+    else {
+      setOpenJobId(jobId);
+      void loadCandidateDetail(jobId);
+    }
+  }, [loadCandidateDetail, onSelectCandidate, scope]);
 
   useEffect(() => {
-    if (initialCandidateId) openCandidate(initialCandidateId);
-  }, [initialCandidateId, openCandidate]);
+    if (!active || !initialCandidateId) return;
+    if (!inDetail) setOpenJobId(initialCandidateId);
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout>;
+    async function poll(jobId: string, quiet = false) {
+      const detail = await loadCandidateDetail(jobId, quiet);
+      if (!stopped && (!detail || !isProcessedCandidate(detail))) {
+        timer = setTimeout(() => void poll(jobId, !!candDetailRef.current[jobId]),
+          detail?.review_status === "validating" || evaluatingRef.current[jobId] ? 5000 : 15000);
+      }
+    }
+    void poll(initialCandidateId);
+    return () => { stopped = true; clearTimeout(timer); };
+  }, [active, initialCandidateId, inDetail, loadCandidateDetail]);
 
   // After an in-modal edit the backend bumps the candidate revision and drops
   // the cached evaluation, so clear the local cache and adopt the fresh detail.
   const handleCandidateUpdated = useCallback(async (detail: Candidate) => {
+    detailSequence.current[detail.job_id] = (detailSequence.current[detail.job_id] || 0) + 1;
     candDetailRef.current[detail.job_id] = detail;
     setCands((items) => mergeCandidateDetail(items, detail));
     setEvalCache((m) => {
@@ -147,6 +202,7 @@ export default function CandidateReviewView({ active, canManage = false, initial
 
   const evaluate = useCallback(async (jobId: string, force: boolean, method: "auto" | "full_ab" = "auto") => {
     if (evaluatingRef.current[jobId]) return;
+    evaluatingRef.current[jobId] = true;
     setEvaluating((m) => ({ ...m, [jobId]: true }));
     if (force) toastOk("已开始重新评估", "将按改动影响选择验证方式，任务在后台执行");
     try {
@@ -174,70 +230,71 @@ export default function CandidateReviewView({ active, canManage = false, initial
     } catch (e: any) {
       toastErr("评估失败", e.message);
     } finally {
+      if (inDetail) await loadCandidateDetail(jobId, true);
+      evaluatingRef.current[jobId] = false;
       setEvaluating((m) => ({ ...m, [jobId]: false }));
     }
-  }, []);
+  }, [inDetail, loadCandidateDetail]);
 
   const refresh = useCallback(async () => {
+    if (inDetail) return;
+    const sequence = ++listSequence.current;
     setLoading(true);
+    setListError("");
     try {
-      const query = `?compact=true&scope=${scope}`;
-      const data = await api<{ candidates: Candidate[] }>(`/api/skill-candidates${query}`);
-      // Under load the backend may briefly fail to read the candidate store
-      // and answer 200 with zero items; keep the on-screen list in that case.
-      const raw = data.candidates || [];
-      if (raw.length === 0 && cands.length > 0) {
-        return;
-      }
-      const next = hydrateCandidates(raw, candDetailRef.current);
-      const serverEvaluations: Record<string, EvalResult> = {};
-      for (const c of next) {
-        if (c.evaluation) serverEvaluations[c.job_id] = c.evaluation;
-      }
-      const mergedCache = { ...evalCacheRef.current, ...serverEvaluations };
-      if (Object.keys(serverEvaluations).length) {
-        setEvalCache((m) => ({ ...m, ...serverEvaluations }));
-      }
+      const query = `?compact=true&scope=${scope}${page > 1 ? `&offset=${(page - 1) * PAGE_SIZE}` : ""}`;
+      const data = await api<{ candidates: Candidate[]; total?: number }>(`/api/skill-candidates${query}`);
+      if (sequence !== listSequence.current) return;
+      const next = hydrateCandidates(data.candidates || [], candDetailRef.current);
       setCands(next);
-      if (scope === "open" && canManage && !initialCandidateId) {
-        for (const c of next) {
-          if (!mergedCache[c.job_id] && !evaluatingRef.current[c.job_id]) {
-            evaluate(c.job_id, false);
-          }
-        }
+      setTotal(data.total ?? next.length);
+      if (data.total != null && page > 1 && data.total <= (page - 1) * PAGE_SIZE) {
+        setPage(Math.max(1, Math.ceil(data.total / PAGE_SIZE)));
       }
     } catch (e: any) {
-      toastErr("加载候选失败", e.message);
+      if (sequence === listSequence.current) setListError(e.message || "暂时无法读取候选列表");
     } finally {
-      setLoading(false);
+      if (sequence === listSequence.current) setLoading(false);
     }
-  }, [cands.length, evaluate, scope, canManage, initialCandidateId]);
+  }, [inDetail, page, scope]);
 
   useEffect(() => {
-    if (!active) return;
+    if (!active || inDetail) return;
     void refresh();
     const timer = setInterval(() => void refresh(), 15_000);
-    return () => clearInterval(timer);
-  }, [active, refresh]);
+    return () => { clearInterval(timer); listSequence.current++; };
+  }, [active, inDetail, refresh]);
 
-  async function validate(jobId: string, mode: "auto" | "force", revision?: number) {
-    if (!window.confirm("确认按当前审核结论发布该候选？")) return;
+  async function validate(jobId: string, mode: "auto" | "confirm", revision?: number, reason?: string) {
+    if (!window.confirm(mode === "confirm" ? "确认按当前内容发布，并保留实际回放结论？" : "确认按当前审核结论发布该候选？")) return;
     try {
       const r = await runSkillCommand<{
         status?: string; version?: number; accepted?: boolean; reason?: string;
-        evaluation?: EvalResult; feedback?: CandidateFeedback;
+        evaluation?: EvalResult; feedback?: CandidateFeedback; deployment_status?: string;
       }>(
         `/api/skill-candidates/${encodeURIComponent(jobId)}/validate`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ mode, ...(revision ? { candidate_revision: revision } : {}) }),
+          body: JSON.stringify({ mode, ...(revision ? { candidate_revision: revision } : {}),
+            ...(reason ? { confirmation_reason: reason } : {}) }),
         }
       );
       if (r.accepted === false || ["stale", "rejected", "inconclusive", "blocked"].includes(r.status || "")) {
         throw new Error(r.reason || r.evaluation?.replay?.reason || `发布未完成：${r.status || "未通过发布门禁"}`);
       }
       if (r.feedback) handleFeedbackSaved(jobId, r.feedback);
+      if (inDetail) {
+        const detail = await loadCandidateDetail(jobId, true);
+        if (candidateReviewStatus(detail ?? { job_id: jobId }) !== "published") {
+          throw new Error("暂未读到正式发布记录，请稍后刷新详情。");
+        }
+        const version = detail?.published_version ?? detail?.decision?.version ?? r.version;
+        const state = r.deployment_status === "bound" ? "已发布并挂载"
+          : r.deployment_status === "unbound" ? "已发布，未挂载" : "已发布";
+        toastOk(state, version != null ? `v${version}` : undefined);
+        return;
+      }
       setCands(items => items.filter(item => item.job_id !== jobId));
       toastOk("发布结果", (r.status || "done") + (r.version ? ` (v${r.version})` : ""));
       setOpenJobId((cur) => (cur === jobId ? null : cur));
@@ -262,6 +319,10 @@ export default function CandidateReviewView({ active, canManage = false, initial
       );
       if (result.feedback) handleFeedbackSaved(jobId, result.feedback);
       toastOk("已驳回候选");
+      if (inDetail) {
+        await loadCandidateDetail(jobId, true);
+        return;
+      }
       setOpenJobId((cur) => (cur === jobId ? null : cur));
       setEvalCache((m) => {
         const n = { ...m };
@@ -274,53 +335,78 @@ export default function CandidateReviewView({ active, canManage = false, initial
     }
   }
 
-  const isHistory = scope === "processed";
+  const showPublications = scope === "published";
+  const isHistory = scope !== "open";
   const evaluated = cands.filter((c) => {
-    const ev = evalCache[c.job_id] || c.evaluation;
+    const ev = recordedCandidateEvaluation(evalCache[c.job_id] || c.evaluation);
     return ev && ev.status !== "blocked" && c.review_status !== "validating";
   }).length;
   const recommended = cands.filter((c) => (evalCache[c.job_id] || c.evaluation)?.recommended_publish).length;
   const risky = cands.filter((c) => {
-    const ev = evalCache[c.job_id] || c.evaluation;
+    const ev = recordedCandidateEvaluation(evalCache[c.job_id] || c.evaluation);
     return ev && ev.status !== "blocked" && c.review_status !== "validating" && !ev.recommended_publish;
   }).length;
   const published = cands.filter((c) => candidateReviewStatus(c) === "published").length;
   const rejected = cands.filter((c) => candidateReviewStatus(c) === "rejected").length;
   const openCand = openJobId ? cands.find((c) => c.job_id === openJobId) ?? candDetailRef.current[openJobId] ?? null : null;
-  const candPager = usePagedItems(cands);
+  const detail = <CandidateModal
+    onFeedbackSaved={handleFeedbackSaved}
+    jobId={openJobId}
+    cand={openCand}
+    ev={openJobId ? evalCache[openJobId] ?? openCand?.evaluation ?? null : null}
+    evaluating={openJobId ? !!evaluating[openJobId] : false}
+    detailLoading={openJobId ? !!detailLoading[openJobId] : false}
+    detailError={openJobId ? detailErrors[openJobId] || "" : ""}
+    onRetryDetail={() => openJobId && void loadCandidateDetail(openJobId)}
+    open={!!openJobId}
+    presentation={inDetail ? "page" : "dialog"}
+    backLabel={showPublications ? "返回发布历史" : "返回候选"}
+    readOnly={isProcessedCandidate(openCand) || !canManage}
+    onClose={() => onSelectCandidate ? onSelectCandidate(undefined, scope) : setOpenJobId(null)}
+    onEvaluate={(force, method) => {
+      if (!openJobId || isProcessedCandidate(openCand) || !canManage) return;
+      void evaluate(openJobId, force, method);
+    }}
+    onUpdated={handleCandidateUpdated}
+    onPublish={async (mode, revision, reason) => { if (openJobId) await validate(openJobId, mode, revision, reason); }}
+    onReject={inDetail && openJobId ? () => rejectCandidate(openJobId) : undefined}
+  />;
+  if (inDetail) return detail;
 
   return (
     <div className="workspace-page candidate-review-page">
-      <WorkspaceHero icon={ClipboardCheck} tone="honey" label="SKILL REVIEW"
-        title="核对改动与回放证据" description="打开候选对照版本，查看评估结果和发布记录。"
+      <WorkspaceHero icon={ClipboardCheck} tone={showPublications ? "sage" : "honey"} label="SKILL EVOLUTION"
+        title={showPublications ? "发布历史" : "候选"} description={showPublications
+          ? "按实际发布时间查看经 TE 候选发布的正式版本。" : "打开一条候选，查看来源、改动、验证和发布结果。"}
         actions={<Button variant="outline" size="sm" onClick={refresh} disabled={loading}>
           <RefreshCw aria-hidden="true" className="size-4" />刷新
         </Button>} />
       <div className="workspace-tools">
-        <div className="workspace-switch" role="group" aria-label="候选状态">
-          <button type="button" aria-pressed={scope === "open"} onClick={() => setScope("open")}>待处理</button>
-          <button type="button" aria-pressed={scope === "processed"} onClick={() => setScope("processed")}>已处理/历史</button>
-        </div>
-        <a className="workspace-related-link" href="?view=datasets&dataset_purpose=candidate_source">候选来源数据集<ArrowUpRight size={14} aria-hidden="true" /></a>
+        {!showPublications && <div className="workspace-switch" role="group" aria-label="候选状态">
+          <button type="button" aria-pressed={scope === "open"} onClick={() => { if (scope !== "open") { setPage(1); setCands([]); setScope("open"); } }}>待处理</button>
+          <button type="button" aria-pressed={scope === "processed"} onClick={() => { if (scope !== "processed") { setPage(1); setCands([]); setScope("processed"); } }}>已处理/历史</button>
+        </div>}
+        {!showPublications && onOpenHistory && <Button variant="ghost" size="sm" onClick={onOpenHistory}>候选回放记录<ArrowUpRight size={14} aria-hidden="true" /></Button>}
       </div>
-      <WorkspaceMetrics label="候选评审统计" items={[
-        { label: isHistory ? "历史候选" : "待评审候选", value: cands.length, Icon: FileDiff },
+      {!showPublications && <WorkspaceMetrics label="候选评审统计" items={[
+        { label: isHistory ? "历史候选" : "待处理候选", value: total, Icon: FileDiff },
         { label: isHistory ? "已发布" : "已完成评估", value: isHistory ? published : evaluated, Icon: FlaskConical },
         { label: isHistory ? "已驳回" : "可采纳", value: isHistory ? rejected : recommended, Icon: CheckCircle2 },
         { label: isHistory ? "带验证证据" : "待改善或证据不足", value: isHistory ? evaluated : risky, Icon: ClipboardCheck },
-      ].map(item => ({ ...item, value: loading && !cands.length ? "—" : item.value }))} />
+      ].map(item => ({ ...item, value: (loading || listError) && !cands.length ? "—" : item.value }))} />}
 
-      <Panel title={isHistory ? "已处理/历史候选" : "评审队列"} count={`${cands.length} 个`}>
+      <Panel title={showPublications ? "已发布版本" : isHistory ? "已处理/历史候选" : "评审队列"} count={listError && !cands.length ? "—" : `${total} 个`}>
+        {listError && <p className="p-3 text-sm text-destructive" role="alert">{listError}</p>}
         {!cands.length ? (
-          <Empty>{loading ? "正在读取候选…" : isHistory ? "暂无已处理候选。" : "暂无待发布候选。"}</Empty>
+          !listError && <Empty>{loading ? "正在读取候选…" : showPublications ? "暂无发布记录。" : isHistory ? "暂无已处理候选。" : "暂无待发布候选。"}</Empty>
         ) : (
           <>
             <ul className="candidate-review-grid">
-                {candPager.items.map((c) => {
-                  const ev = evalCache[c.job_id] || c.evaluation;
+                {cands.map((c) => {
+                  const ev = recordedCandidateEvaluation(evalCache[c.job_id] || c.evaluation);
                   const busy = !!evaluating[c.job_id] || c.review_status === "validating";
-                  const verdict = ev?.replay?.verdict;
                   const processed = isProcessedCandidate(c);
+                  const staticValidation = recordedStaticValidation(ev?.static_validation, c.static_validation);
                   const issue = replayIssue(ev);
                   const decisionReason = c.decision_reason || c.decision?.reason || "";
                   const decidedAt = shortTime(c.decided_at || c.decision?.decided_at);
@@ -332,7 +418,8 @@ export default function CandidateReviewView({ active, canManage = false, initial
                           <button type="button" className="candidate-card-title" onClick={() => openCandidate(c.job_id)}>{candidateName(c)}</button>
                           <p className="workspace-caption">{candidateBaseline(c)}</p>
                         </div>
-                        <div className="candidate-card-status">{candidateStatusBadge(c)}</div>
+                        <div className="candidate-card-status">{showPublications && (c.published_version ?? c.decision?.version) != null
+                          ? <Pill tone="green">v{c.published_version ?? c.decision?.version}</Pill> : candidateStatusBadge(c)}</div>
                       </header>
                       <p className="candidate-card-rationale" title={c.rationale || c.job_id}>
                         <EntityReferences text={c.rationale || c.job_id} connectionId={c.baseline?.connection_id} />
@@ -354,50 +441,43 @@ export default function CandidateReviewView({ active, canManage = false, initial
                             </span>
                           )}
                         </div>
-                        <div className="flex flex-wrap gap-1.5">
+                        {c.publication ? <PublicationRecord record={c.publication} /> : <div className="flex flex-wrap gap-1.5">
                         {busy ? (
                           <Pill tone="amber">
                             {c.publication_pending ? "发布中…" : `评估中${c.replay_progress ? ` ${c.replay_progress.completed}/${c.replay_progress.total}` : "…"}`}
                           </Pill>
                         ) : ev ? <Pill tone={issue ? "amber" : "blue"}>
-                          {ev.status === "blocked" ? "评估受阻" : issue ? "回放失败" : "评估结束"}
-                        </Pill> : <Pill tone="gray">待评估</Pill>}
-                        {(ev?.static_validation || c.static_validation) && (
-                          <div>
-                            <Pill tone={(ev?.static_validation || c.static_validation)?.passed ? "green" : "red"}>
-                              静态检查{(ev?.static_validation || c.static_validation)?.passed ? "通过" : "失败"}
-                            </Pill>
-                          </div>
-                        )}
+                          {ev.status === "blocked" ? "评估受阻" : issue
+                            ? ev.replay?.validation_method === "candidate_execution" ? "候选执行失败" : "回放失败"
+                            : "评估结束"}
+                        </Pill> : <Pill tone="gray">{processed ? "未记录候选验证" : "待评估"}</Pill>}
+                        <Pill tone={staticValidation ? staticValidation.passed ? "green" : "red" : "gray"}>
+                          {staticValidation ? `静态检查${staticValidation.passed ? "通过" : "失败"}` : "未记录静态检查"}
+                        </Pill>
                         {!busy && issue && <div className="mt-1 max-w-[220px] truncate text-[11px] text-destructive" title={issue}>{issue}</div>}
-                        {!busy && ev ? (
-                          verdict === "accept" || ev.recommended_publish ? <Pill tone="green">验证通过</Pill>
-                            : verdict === "inconclusive" ? <Pill tone="amber">无法确定</Pill>
-                            : verdict === "reject" ? <Pill tone="red">未通过</Pill>
-                            : <Pill tone="amber">无法确定</Pill>
-                        ) : null}
-                        </div>
+                        {!busy && ev && verificationResult(ev)}
+                        </div>}
                       </div>
-                      <div className="candidate-card-feedback">
+                      {!onSelectCandidate && <div className="candidate-card-feedback">
                         <CandidateFeedbackControls
                           jobId={c.job_id}
                           feedback={c.feedback}
                           readOnly={processed || !canManage}
                           onSaved={handleFeedbackSaved}
                         />
-                      </div>
+                      </div>}
                         <footer className="candidate-card-actions">
-                          {processed || !canManage ? (
+                          {onSelectCandidate || processed || !canManage ? (
                             <Button variant="outline" size="sm" onClick={() => openCandidate(c.job_id)}>
-                              查看详情
+                              {busy ? "查看进度" : "查看详情"}
                             </Button>
                           ) : (
                             <>
                               <Button variant="outline" size="sm" disabled={busy} onClick={() => evaluate(c.job_id, true)}>
                                 {busy ? "评估中…" : "重新评估"}
                               </Button>
-                              <Button size="sm" disabled={busy} onClick={() => openCandidate(c.job_id)}>查看回放并发布</Button>
-                              <Button variant="ghost" className="text-destructive" size="sm" onClick={() => rejectCandidate(c.job_id)}>驳回</Button>
+                              <Button size="sm" onClick={() => openCandidate(c.job_id)}>查看回放并发布</Button>
+                              <Button disabled={busy} variant="ghost" className="text-destructive" size="sm" onClick={() => rejectCandidate(c.job_id)}>驳回</Button>
                             </>
                           )}
                         </footer>
@@ -405,30 +485,13 @@ export default function CandidateReviewView({ active, canManage = false, initial
                   );
                 })}
             </ul>
-            <PaginationControls {...candPager} onPageChange={candPager.setPage} />
+            <PaginationControls page={page} totalPages={Math.ceil(total / PAGE_SIZE)} total={total}
+              start={(page - 1) * PAGE_SIZE} end={(page - 1) * PAGE_SIZE + cands.length} onPageChange={setPage} />
           </>
         )}
       </Panel>
 
-      <CandidateModal
-        onFeedbackSaved={handleFeedbackSaved}
-        jobId={openJobId}
-        cand={openCand}
-        ev={openJobId ? evalCache[openJobId] ?? openCand?.evaluation ?? null : null}
-        evaluating={openJobId ? !!evaluating[openJobId] : false}
-        detailLoading={openJobId ? !!detailLoading[openJobId] : false}
-        detailError={openJobId ? detailErrors[openJobId] || "" : ""}
-        onRetryDetail={() => openJobId && void loadCandidateDetail(openJobId)}
-        open={!!openJobId}
-        readOnly={isProcessedCandidate(openCand) || !canManage}
-        onClose={() => setOpenJobId(null)}
-        onEvaluate={(force, method) => {
-          if (!openJobId || isProcessedCandidate(openCand)) return;
-          evaluate(openJobId, force, method);
-        }}
-        onUpdated={handleCandidateUpdated}
-        onPublish={async (mode, revision) => { if (openJobId) await validate(openJobId, mode, revision); }}
-      />
+      {!onSelectCandidate && detail}
     </div>
   );
 }

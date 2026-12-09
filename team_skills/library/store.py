@@ -15,6 +15,20 @@ def snapshot(tx):
     return value if value is not None and value.provider.services.tx is tx else None
 
 
+def skill_unmounted(head):
+    return bool(head and head.get("backend") == "managed-agents" and head.get("agents") == [])
+
+
+async def evolution_skill_unmounted(tx, head):
+    """Only a current MA Agent reference qualifies a cloud Skill for evolution."""
+    if not head or head.get("backend") != "managed-agents":
+        return False
+    cloud = snapshot(tx)
+    if cloud is None:
+        return skill_unmounted(head)
+    return not await cloud.provider.is_mounted(cloud, head["name"])
+
+
 @asynccontextmanager
 async def skill_scope(services, tenant_id, *, versions=None, connection_id="", isolate_connection=False):
     provider = services.extras.get("cloud_skill_provider")

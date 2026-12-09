@@ -33,6 +33,8 @@ function reasonLabel(reason: string) {
     historical_checklist: "以原会话为对照，按同一份 Checklist 核验。",
     completed: "候选已满足全部 Checklist。",
     checklist_incomplete: "候选已到轮次上限，仍有 Checklist 未满足。",
+    assessment_pending: "回放已返回，部分检查项暂缺裁判所需证据。",
+    checklist_evidence_unavailable: "裁判证据不足，暂不能比较效果。",
   };
   return labels[reason] || reason;
 }

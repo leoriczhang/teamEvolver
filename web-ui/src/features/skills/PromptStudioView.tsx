@@ -169,19 +169,30 @@ export default function PromptStudioView({
     if (!isAdmin || !detail) return;
     setSaving(true);
     try {
-      const d = await api<PromptDetail>(`/api/skill-evolution/prompts/${detail.id}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt: draft, ...runtimeDraft }),
-      });
-      if (processSettings) {
+      if (processSettings && processDirty) {
+        const previous: EvolveProcessSettings = JSON.parse(savedProcessSettings);
+        const changed = (group: "evolve" | "validation") => Object.fromEntries(
+          Object.entries(processSettings[group]).filter(([key, value]) =>
+            JSON.stringify(value) !== JSON.stringify(previous[group][key])),
+        );
         const savedProcess = await api<EvolveProcessSettings>("/api/skill-evolution/settings", {
           method: "PUT", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ evolve: processSettings.evolve, validation: processSettings.validation }),
+          body: JSON.stringify({ revision: previous.revision, evolve: changed("evolve"), validation: changed("validation") }),
         });
         setProcessSettings(savedProcess);
         setSavedProcessSettings(JSON.stringify(savedProcess));
         setPreviewRevision(v => v + 1);
+      }
+      const path = `/api/skill-evolution/prompts/${detail.id}`;
+      const d = await api<PromptDetail>(path, promptDirty ? {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...(draft !== detail.effective_prompt ? { prompt: draft } : {}), ...runtimeDraft }),
+      } : undefined);
+      if (promptDirty && processSettings) {
+        const savedProcess = await api<EvolveProcessSettings>("/api/skill-evolution/settings");
+        setProcessSettings(savedProcess);
+        setSavedProcessSettings(JSON.stringify(savedProcess));
       }
       setDetail(d);
       setDraft(d.effective_prompt);
@@ -223,6 +234,11 @@ export default function PromptStudioView({
         temperature: Number(d.temperature ?? d.default_temperature ?? 0.3),
         max_tokens: Number(d.max_tokens || d.default_max_tokens || 8192),
       });
+      if (processSettings) {
+        const savedProcess = await api<EvolveProcessSettings>("/api/skill-evolution/settings");
+        setProcessSettings(savedProcess);
+        setSavedProcessSettings(JSON.stringify(savedProcess));
+      }
       toastOk("已恢复阶段默认配置", detail.label);
       const p = await api<{ prompts: PromptSummary[] }>("/api/skill-evolution/prompts");
       setPrompts(p.prompts || []);
@@ -258,9 +274,9 @@ export default function PromptStudioView({
     }
   }
 
-  const dirty = !!detail && (
+  const processDirty = !!processSettings && !!savedProcessSettings && JSON.stringify(processSettings) !== savedProcessSettings;
+  const promptDirty = !!detail && (
     draft !== detail.effective_prompt
-    || (!!processSettings && JSON.stringify(processSettings) !== savedProcessSettings)
     || runtimeDraft.base_url !== (detail.base_url || "")
     || runtimeDraft.model !== (detail.model || "")
     || runtimeDraft.api_key !== ""
@@ -268,6 +284,7 @@ export default function PromptStudioView({
     || runtimeDraft.temperature !== Number(detail.temperature ?? 0.3)
     || runtimeDraft.max_tokens !== Number(detail.max_tokens || 8192)
   );
+  const dirty = processDirty || promptDirty;
 
   return (
     <div className="workspace-page">
@@ -504,6 +521,12 @@ export default function PromptStudioView({
                       disabled={!isAdmin}
                       onChange={setProcessSettings}
                     />
+                  )}
+                  {["evolve_skill", "create_skill"].includes(detail.id) && detail.expanded_prompt && (
+                    <details className="rounded-lg border border-border bg-background/60 p-3">
+                      <summary className="cursor-pointer text-xs font-semibold">查看已保存门槛渲染后的提示词</summary>
+                      <pre className="mono mt-3 max-h-72 overflow-auto whitespace-pre-wrap text-xs">{detail.expanded_prompt}</pre>
+                    </details>
                   )}
 
 
@@ -764,6 +787,8 @@ type StageParam = {
   label: string;
   kind: "boolean" | "number" | "select" | "text";
   options?: Array<{ value: string; label: string }>;
+  min?: number;
+  max?: number;
   /** Glossary key for terms that need an in-place explanation. */
   tip?: string;
 };
@@ -771,8 +796,8 @@ type StageParam = {
 const STAGE_PROCESS_PARAMS: Record<string, StageParam[]> = {
   evolve_skill: [
     { group: "evolve", key: "evolution_max_sessions", label: "每轮会话上限", kind: "number" },
-    { group: "evolve", key: "min_group_sessions", label: "最少会话数", kind: "number" },
-    { group: "evolve", key: "min_group_users", label: "最少用户数", kind: "number" },
+    { group: "evolve", key: "min_group_sessions", label: "最少独立会话数", kind: "number", min: 1, max: 100 },
+    { group: "evolve", key: "min_group_users", label: "最少不同用户数", kind: "number", min: 1, max: 100 },
     { group: "evolve", key: "evolution_trigger_mode", label: "进化触发方式", kind: "select", options: [
       { value: "manual", label: "仅手动触发" }, { value: "automatic", label: "定时自动触发" },
     ] },
@@ -848,7 +873,7 @@ function StageProcessSettings({
             if (param.kind === "text") {
               return <label key={`${param.group}.${param.key}`} className="text-xs font-semibold"><Term term={param.tip || ""}>{param.label}</Term><input type="text" disabled={disabled} value={Array.isArray(value) ? value.join(", ") : String(value ?? "")} onChange={(event) => update(param, event.target.value)} className="mt-1 block h-9 w-full rounded-md border bg-background px-3" /></label>;
             }
-            return <label key={`${param.group}.${param.key}`} className="text-xs font-semibold"><Term term={param.tip || ""}>{param.label}</Term><input type="number" min="0" disabled={disabled} value={Number(value ?? 0)} onChange={(event) => update(param, Number(event.target.value))} className="mt-1 block h-9 w-full rounded-md border bg-background px-3" /></label>;
+            return <label key={`${param.group}.${param.key}`} className="text-xs font-semibold"><Term term={param.tip || ""}>{param.label}</Term><input type="number" min={param.min ?? 0} max={param.max} step={1} disabled={disabled} value={Number(value ?? 0)} onChange={(event) => update(param, Number(event.target.value))} className="mt-1 block h-9 w-full rounded-md border bg-background px-3" /></label>;
           })}
         </div>
       )}

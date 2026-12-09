@@ -15,6 +15,7 @@ export interface SessionDataset {
   source_kind?: string;
   source?: { kind?: string; candidate_id?: string; revision?: number; filters?: Record<string, string>;
     missing?: Array<{ session_id?: string; native_session_id?: string; reason: string }>;
+    duplicate_sources?: Array<{ native_session_id?: string; source_case_id: string; representative_case_id: string }>;
     linked_regressions?: Array<{ dataset_id: string; dataset_name: string; revision: number; case_id: string }>;
     superseded_by?: string[]; };
 }
@@ -22,7 +23,8 @@ export interface DatasetCase {
   case_id: string;
   query: string;
   skill_ids: string[];
-  checks: Array<{ id: string; kind: "output" | "trajectory"; text: string; polarity?: "must_not" }>;
+  checks: Array<{ id: string; kind: "output" | "trajectory"; text: string; polarity?: "must_not";
+    evidence_mode?: "text" | "artifact" | "image" | "video" | "audio" | "audio_video" }>;
   materials: Array<Record<string, unknown>>;
   provenance: {
     session_id?: string;
@@ -31,7 +33,7 @@ export interface DatasetCase {
     ingested_at?: string;
     session_snapshot?: Record<string, any>;
   };
-  replay: { progressive_disclosure: { batch_size: number } };
+  replay: { progressive_disclosure: { batch_size?: number } };
   metadata: {
     title?: string;
     used_skills?: string[];
@@ -62,6 +64,7 @@ export interface DatasetRun {
   completed: number;
   succeeded: number;
   failed: number;
+  unassessed?: number;
   skipped: number;
   created_at: string;
   finished_at: string;

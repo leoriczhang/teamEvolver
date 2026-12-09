@@ -1,6 +1,7 @@
 import { api } from "@/api/client";
-import { EntityReferences } from "@/components/EntityReferences";
+import { EntityReferences, SessionReference } from "@/components/EntityReferences";
 import { Empty,InfoTip,ListViewport,PaginationControls,Pill,usePagedItems } from "@/components/common";
+import { ArrowLeft } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
 Dialog,
@@ -11,10 +12,12 @@ DialogTitle,
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import CandidateTargets from "@/features/ma/CandidateTargets";
+import CandidateReplayHistory from "@/features/replay/CandidateReplayHistory";
 import UnifiedDiffView,{ InlineDiffView } from "@/components/UnifiedDiffView";
 import { readableExperienceLinks } from "../experiencePaths";
+import PublicationRecord from "../PublicationRecord";
 import type { EvalResult,ReplaySide,WorkbenchChecklistReport } from "@/features/replay/api/client";
-import type { Candidate,CandidateFeedback } from "@/features/skills/api/client";
+import { recordedCandidateEvaluation, recordedStaticValidation, type Candidate, type CandidateFeedback } from "@/features/skills/api/client";
 import { candidateBaseline } from "@/features/skills/provenance";
 import CandidateFeedbackControls from "@/features/skills/dashboard/CandidateFeedback";
 import CandidateExecutionSources from "./CandidateExecutionSources";
@@ -31,6 +34,13 @@ type SkillDraft = {
 
 function SecTitle({ children }: { children: ReactNode }) {
   return <div className="mt-5 mb-2.5 flex items-center gap-2 text-[13px] font-bold">{children}</div>;
+}
+
+function ReviewStep({ number, title, children }: { number: string; title: string; children: ReactNode }) {
+  return <section id={`candidate-step-${number}`} className="candidate-step" aria-label={title}>
+    <h2><span aria-hidden="true">{number}</span>{title}</h2>
+    <div className="candidate-step-body">{children}</div>
+  </section>;
 }
 
 function candidateName(cand: Candidate | null, ev: EvalResult | null, jobId: string | null): string {
@@ -71,6 +81,9 @@ export default function CandidateModal({
   onFeedbackSaved,
   showFeedback = true,
   onPublish,
+  onReject,
+  presentation = "dialog",
+  backLabel = "返回候选",
 }: {
   jobId: string | null;
   cand: Candidate | null;
@@ -87,7 +100,10 @@ export default function CandidateModal({
   onUpdated?: (detail: Candidate) => void;
   onFeedbackSaved: (jobId: string, feedback: CandidateFeedback) => void;
   showFeedback?: boolean;
-  onPublish?: (mode: "auto" | "force", revision?: number) => void | Promise<void>;
+  onPublish?: (mode: "auto" | "confirm", revision?: number, reason?: string) => void | Promise<void>;
+  onReject?: () => Promise<void>;
+  presentation?: "dialog" | "page";
+  backLabel?: string;
 }) {
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -96,8 +112,11 @@ export default function CandidateModal({
   const [override, setOverride] = useState<Candidate | null>(null);
   const [replayLoading, setReplayLoading] = useState(false);
   const [replayError, setReplayError] = useState("");
+  const [historyExpanded, setHistoryExpanded] = useState(false);
   const [publishing, setPublishing] = useState(false);
+  const [rejecting, setRejecting] = useState(false);
   const [publishError, setPublishError] = useState("");
+  const [confirmationReason, setConfirmationReason] = useState("");
   const publicationRequest = useRef(0);
   const replayRequest = useRef(0);
   const [draft, setDraft] = useState<SkillDraft>({ name: "", description: "", category: "general", content: "" });
@@ -109,21 +128,25 @@ export default function CandidateModal({
     setReplayError("");
     setPublishing(false);
     setPublishError("");
+    setConfirmationReason("");
     publicationRequest.current += 1;
     replayRequest.current += 1;
   }, [jobId, open]);
 
-  const activeCand = override ?? cand;
-  const activeEv = override ? (override.evaluation ?? null) : ev;
+  const activeCand = override && (!cand || (override.candidate_revision === cand.candidate_revision
+    && override.updated_at === cand.updated_at && override.review_status === cand.review_status)) ? override : cand;
+  const activeEv = recordedCandidateEvaluation(activeCand === override && override ? override.evaluation : ev) ?? null;
   const publicationPending = publishing || activeCand?.publication_pending === true;
   const evaluationRunning = evaluating || activeCand?.review_status === "validating" && !publicationPending;
 
-  async function publish(mode: "auto" | "force") {
+  async function publish(mode: "auto" | "confirm") {
     if (!onPublish || publishing) return;
     const request = ++publicationRequest.current;
     setPublishing(true); setPublishError("");
     try {
-      await onPublish(mode, activeCand?.candidate_revision);
+      const reason = confirmationReason.trim();
+      if (mode === "confirm" && reason) await onPublish(mode, activeCand?.candidate_revision, reason);
+      else await onPublish(mode, activeCand?.candidate_revision);
     } catch (e) {
       if (request === publicationRequest.current) setPublishError(e instanceof Error ? e.message : "发布失败");
     } finally {
@@ -161,15 +184,16 @@ export default function CandidateModal({
   const bundleDiff = activeEv?.bundle_diff || activeCand?.bundle_diff;
   const changedFiles = (bundleDiff?.files || []).filter((file) => file.status !== "unchanged");
   const changeReasons = new Map(activeCand?.candidate_skill?.file_changes?.map(({ path, reason }) => [path, reason]));
-  const staticValidation =
-    activeEv?.static_validation ||
-    activeCand?.static_validation ||
-    activeCand?.candidate_skill?.static_validation;
+  const staticValidation = recordedStaticValidation(
+    activeEv?.static_validation, activeCand?.static_validation, activeCand?.candidate_skill?.static_validation,
+  );
   const action = activeEv?.proposed_action || activeCand?.proposed_action || "";
   const baselineLabel = candidateBaseline(activeCand);
   const missingCurrentText = baselineLabel === "新建技能 · 无基线版本"
     ? "（新建技能，无基线版本）"
     : "（未记录生成候选时的基线 SKILL.md）";
+  const sourceSnapshots = new Set(activeCand?.execution_provenance?.map(source => source.session_id));
+  const sourceIds = [...new Set(activeCand?.session_ids || [])].filter(id => !sourceSnapshots.has(id));
 
   function startEdit() {
     const skill = activeCand?.candidate_skill || activeEv?.candidate_skill;
@@ -242,21 +266,8 @@ export default function CandidateModal({
       加载候选详情失败：{detailError}
       {onRetryDetail && <Button variant="outline" size="sm" onClick={onRetryDetail}>重试</Button>}
     </div>;
-  } else if (!activeEv) {
-    bodyInner = publicationPending ? (
-      <div role="status" className="text-sm text-muted-foreground">正在发布候选，完成后自动更新发布结果。</div>
-    ) : evaluationRunning ? (
-      <Empty>正在运行 A/B 回放评估，请稍候…（首次评估需调用模型，可能耗时较久）</Empty>
-    ) : readOnly ? (
-      <Empty>该历史候选没有可展示的缓存评估结果。</Empty>
-    ) : (
-      <Empty>
-        尚未评估。{" "}
-        <Button variant="outline" size="sm" onClick={() => runEvaluate(false)}>
-          开始评估
-        </Button>
-      </Empty>
-    );
+  } else if (!activeCand && !activeEv) {
+    bodyInner = <Empty>正在加载候选详情…</Empty>;
   } else {
     // Replay detail
     let replayHtml: ReactNode;
@@ -271,8 +282,15 @@ export default function CandidateModal({
         {progress && <>：已完成 {progress.completed} / {progress.total} 组用例</>}。
         {progress?.waiting_for_ma ? "回放在后台继续，每 10 分钟检查一次。" : "完成后自动更新评估结果。"}
       </div>;
+    } else if (!activeEv) {
+      replayHtml = readOnly ? <Empty>暂无可展示的验证结果。</Empty> : (
+        <div className="flex flex-wrap items-center gap-3 text-sm text-muted-foreground">
+          <span>尚未验证。</span>
+          <Button size="sm" disabled={editing || saving} onClick={() => runEvaluate(false)}>开始验证</Button>
+        </div>
+      );
     } else if (activeEv.status === "blocked") {
-      replayHtml = <div className="text-xs text-destructive">评估受阻：{rep.reason || "回放输入不完整"}</div>;
+      replayHtml = <div className="text-xs text-destructive" role="status">评估受阻：{rep.reason || "回放输入不完整"}</div>;
     } else if (reviewed) {
       replayHtml = <div className="space-y-2 text-xs text-muted-foreground">
         <div>{rep.assessment?.reason || rep.reason}</div>
@@ -340,8 +358,7 @@ export default function CandidateModal({
       }
     }
 
-    bodyInner = (
-      <div className="min-w-0 space-y-2 text-sm">
+    const source = <>
         <div>
           <div className="mb-1.5 text-xs font-semibold text-muted-foreground">
             技能 / 动作
@@ -369,6 +386,18 @@ export default function CandidateModal({
           </div>
         )}
         <CandidateExecutionSources sources={activeCand?.execution_provenance} />
+        {!!sourceIds.length && <ul className="flex flex-wrap gap-2 text-xs" aria-label="来源会话">
+          {sourceIds.map(id => <li key={id}><SessionReference id={id} /></li>)}
+        </ul>}
+        {!activeCand?.execution_provenance?.length && !sourceIds.length && !activeCand?.rationale &&
+          <p className="text-xs text-muted-foreground">未记录来源会话或进化理由。</p>}
+        {!!activeCand?.source_datasets?.length && <ul className="flex flex-wrap gap-2 text-xs" aria-label="候选来源数据集">
+          {activeCand.source_datasets.map(dataset => <li key={dataset.dataset_id}>
+            <a className="workspace-related-link" href={`?view=datasets&dataset_purpose=candidate_source&dataset=${encodeURIComponent(dataset.dataset_id)}`}>
+              {dataset.name}
+            </a>
+          </li>)}
+        </ul>}
         {activeCand?.evidence_classification && (
           <div>
             <div className="mb-1.5 text-xs font-semibold text-muted-foreground">证据归属</div>
@@ -393,7 +422,8 @@ export default function CandidateModal({
             )}
           </div>
         )}
-
+    </>;
+    const validationSummary = activeEv && activeEv.status !== "blocked" && !publicationPending && !evaluationRunning && <>
         <div className="my-4 rounded-lg border border-border bg-surface-subtle p-3 text-xs">
           <div className="mb-1 flex items-center gap-1 font-semibold">
             {experienceOnly ? "参考经验检查" : reviewed ? "历史结果 · 未回放" : lightweight ? "候选执行结论" : "True Replay 客观结论"}
@@ -472,7 +502,7 @@ export default function CandidateModal({
             <div
               role="region"
               aria-label="A/B 效率汇总"
-              className="overflow-hidden rounded-lg border border-border"
+              className="overflow-x-auto rounded-lg border border-border"
             >
               <EfficiencyTable efficiency={rep.efficiency} />
             </div>
@@ -481,23 +511,20 @@ export default function CandidateModal({
         {!checklistPassed && Object.keys(efficiencyDimensions).length > 0 && (
           <div className="text-xs text-muted-foreground">双方全部 Checklist 满足后才比较效率指标。</div>
         )}
-
+    </>;
+    const changes = <>
         <SecTitle>
           技能包变更
           <InfoTip term="bundle" />
         </SecTitle>
-        {(bundleDiff || staticValidation) && (
-          <div className="mb-3 flex flex-wrap gap-2">
+        <div className="mb-3 flex flex-wrap gap-2">
             {bundleDiff && (
               <Pill tone="blue">变更 {bundleDiff.changed_count || changedFiles.length} 个文件</Pill>
             )}
-            {staticValidation && (
-              <Pill tone={staticValidation.passed ? "green" : "red"}>
-                静态检查{staticValidation.passed ? "通过" : "失败"}
-              </Pill>
-            )}
-          </div>
-        )}
+            <Pill tone={staticValidation ? staticValidation.passed ? "green" : "red" : "gray"}>
+              {staticValidation ? `静态检查${staticValidation.passed ? "通过" : "失败"}` : "未记录静态检查"}
+            </Pill>
+        </div>
         {staticValidation?.errors?.length ? (
           <div className="mb-3 rounded-lg border border-destructive/40 bg-destructive/5 p-3 text-xs text-destructive">
             {staticValidation.errors.join("\n")}
@@ -511,7 +538,7 @@ export default function CandidateModal({
                   <Pill tone={file.status === "deleted" ? "red" : file.status === "added" ? "green" : "blue"}>
                     {file.status}
                   </Pill>
-                  <span className="mono">{file.path}</span>
+                  <span className="mono min-w-0">{file.path}</span>
                 </summary>
                 {changeReasons.get(file.path) && (
                   <div className="mt-2 text-xs text-muted-foreground">
@@ -531,7 +558,10 @@ export default function CandidateModal({
             ))}
           </div>
         )}
-        <SkillMdBlock title={`基线 SKILL.md · ${baselineLabel}`} body={currentMd || missingCurrentText} />
+        <details className="rounded-lg border border-border px-3 py-2">
+          <summary className="cursor-pointer text-xs font-semibold">查看基线 SKILL.md · {baselineLabel}</summary>
+          <div className="mt-2"><SkillMdBlock title="基线原文" body={currentMd || missingCurrentText} /></div>
+        </details>
         <div className="rounded-lg border border-border bg-surface-subtle p-3">
           <div className="mb-2 flex items-center justify-between gap-2">
             <div className="text-xs font-semibold text-muted-foreground">
@@ -543,7 +573,7 @@ export default function CandidateModal({
               </span>
             </div>
             {!readOnly && !editing && (
-              <Button variant="outline" size="sm" disabled={publishing} onClick={startEdit}>
+              <Button variant="outline" size="sm" disabled={publicationPending || evaluationRunning} onClick={startEdit}>
                 编辑
               </Button>
             )}
@@ -606,15 +636,19 @@ export default function CandidateModal({
             />
           )}
         </div>
-        <SecTitle>{experienceOnly ? "参考经验检查明细" : reviewed ? "历史评估明细" : historicalReplay
-          ? "回放明细（原会话 vs 候选）" : lightweight ? "候选执行明细" : "🔁 A/B 回放明细（基线 vs 候选）"}</SecTitle>
-        {experienceOnly ? <div className="text-xs text-muted-foreground">本次只改动经验目录中的 Markdown，无需 A/B 回放。</div> : replayHtml}
-        {!evaluationRunning && activeEv.replay_details_omitted && <Button variant="outline" size="sm" disabled={replayLoading} onClick={loadReplay}>
+    </>;
+    const validation = <>
+        {validationSummary}
+        {activeEv && !publicationPending && !evaluationRunning && <SecTitle>{experienceOnly ? "参考经验检查明细" : reviewed ? "历史评估明细" : historicalReplay
+          ? "回放明细（原会话 vs 候选）" : lightweight ? "候选执行明细" : "🔁 A/B 回放明细（基线 vs 候选）"}</SecTitle>}
+        {experienceOnly && !publicationPending && !evaluationRunning && activeEv?.status !== "blocked"
+          ? <div className="text-xs text-muted-foreground">本次只改动经验目录中的 Markdown，无需 A/B 回放。</div> : replayHtml}
+        {!evaluationRunning && !publicationPending && activeEv?.replay_details_omitted && <Button variant="outline" size="sm" disabled={replayLoading} onClick={loadReplay}>
           {replayLoading ? "正在加载完整回放…" : "加载完整回放证据"}
         </Button>}
         {replayError && <div role="alert" className="text-xs text-destructive">{replayError}</div>}
 
-        <div className="mt-3.5 flex items-center gap-2">
+        {activeEv && <div className="mt-3.5 flex items-center gap-2">
           {!readOnly && (
             <Button
               variant="outline"
@@ -631,20 +665,67 @@ export default function CandidateModal({
           <span className="text-xs text-muted-foreground">
             {readOnly ? "历史候选只读展示" : publicationPending ? "正在发布" : evaluationRunning ? "正在评估" : "已保存的评估结果"}
           </span>
-        </div>
-      </div>
-    );
+        </div>}
+        {presentation === "page" && jobId && <details className="candidate-history-disclosure"
+          onToggle={event => setHistoryExpanded(event.currentTarget.open)}>
+          <summary>历史回放批次</summary>
+          <CandidateReplayHistory key={jobId} candidateId={jobId} active={open && historyExpanded} validating={evaluationRunning} />
+        </details>}
+    </>;
+    bodyInner = <div className="candidate-steps">
+      <ReviewStep number="01" title="来源">{source}</ReviewStep>
+      <ReviewStep number="02" title="改动">{changes}</ReviewStep>
+      <ReviewStep number="03" title="验证">{validation}</ReviewStep>
+    </div>;
   }
 
-  return (
-    <Dialog open={open} onOpenChange={(v) => !v && onClose()}>
-      <DialogContent className="candidate-detail-modal max-h-[92vh] w-[calc(100vw-24px)] min-w-0 !max-w-[1440px] overflow-x-hidden overflow-y-auto p-4 sm:p-5">
-        <DialogHeader>
-          <div className="workspace-kicker">SKILL REVIEW / EVIDENCE</div>
-          <DialogTitle>评估详情 · {candidateName(activeCand, activeEv, jobId)}</DialogTitle>
-        </DialogHeader>
+  const loaded = activeCand && !detailLoading && !detailError && !activeEv?.summary_only;
+  const decisionStatus = activeCand?.review_status || activeCand?.decision?.status;
+  const publishedVersion = activeCand?.published_version ?? activeCand?.decision?.version;
+  const decidedAt = activeCand?.decided_at || activeCand?.decision?.decided_at;
+  const recordedTime = decidedAt && Number.isFinite(Date.parse(decidedAt))
+    ? new Date(decidedAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false }) : "";
+  const content = <>
+        {bodyInner}
+        {loaded && <ReviewStep number="04" title="发布">
+          <div className="candidate-release-state">
+            {decisionStatus === "published" ? <Pill tone="green">{publishedVersion == null ? "已发布 · 版本未记录" : `已发布 · v${publishedVersion}`}</Pill>
+              : decisionStatus === "rejected" ? <Pill tone="red">已驳回</Pill>
+              : decisionStatus === "archived" ? <Pill tone="gray">已归档</Pill>
+              : publicationPending ? <Pill tone="blue">发布中</Pill> : <Pill tone="gray">尚未发布</Pill>}
+            {recordedTime && <span>{recordedTime} · 北京时间</span>}
+            {(activeCand.decision_reason || activeCand.decision?.reason) && <p>{activeCand.decision_reason || activeCand.decision?.reason}</p>}
+          </div>
+          {activeCand.publication && <PublicationRecord record={activeCand.publication} />}
+          {!readOnly && onPublish && <div className="candidate-release-actions">
+            <Button disabled={evaluationRunning || publicationPending || editing || rejecting || !canPublish}
+              onClick={() => publish("auto")}>
+              {publicationPending ? "发布中…" : experienceOnly ? "发布参考经验" : "按验证结论发布"}
+            </Button>
+            <Button variant="outline"
+              disabled={evaluationRunning || publicationPending || editing || rejecting || Boolean(activeCand.latest_base_version)
+                || !activeCand.candidate_revision}
+              title="保留实际回放结论，发布当前内容"
+              onClick={() => publish("confirm")}>人工确认发布</Button>
+            {onReject && <Button variant="ghost" className="text-destructive" disabled={evaluationRunning || publicationPending || editing || rejecting}
+              onClick={async () => {
+                setRejecting(true);
+                try { await onReject(); } finally { setRejecting(false); }
+              }}>{rejecting ? "驳回中…" : "驳回候选"}</Button>}
+            {publishError && <p role="alert" className="w-full text-sm text-destructive">{publishError}</p>}
+          </div>}
+          {!readOnly && onPublish && <label className="mt-2 block text-xs text-muted-foreground">
+            人工确认理由（选填）
+            <Textarea value={confirmationReason} onChange={event => setConfirmationReason(event.target.value)}
+              disabled={publicationPending || evaluationRunning} maxLength={2000}
+              placeholder="例如：人工复核发现裁判漏看了成片字幕" className="mt-1" />
+          </label>}
+          <CandidateTargets skillName={candidateName(activeCand, activeEv, jobId)}
+            canManage={!readOnly && !publicationPending && !evaluationRunning}
+            matrix={activeEv?.replay?.runtime_gate?.target_matrix} />
+        </ReviewStep>}
         {showFeedback && jobId && (
-          <div className="rounded-lg border border-border p-3">
+          <div className="candidate-feedback-panel rounded-lg border border-border p-3">
             <div className="mb-2 text-xs font-semibold text-muted-foreground">用户标记</div>
             <CandidateFeedbackControls
               key={jobId}
@@ -656,28 +737,49 @@ export default function CandidateModal({
             />
           </div>
         )}
-        {jobId && activeCand && !detailLoading && !detailError && !activeEv?.summary_only && <CandidateTargets skillName={candidateName(activeCand, activeEv, jobId)}
-          canManage={!readOnly} matrix={activeEv?.replay?.runtime_gate?.target_matrix} />}
-        {bodyInner}
-        {!readOnly && onPublish && activeCand && !detailLoading && !detailError && !activeEv?.summary_only && (
-          <div className="sticky bottom-0 flex flex-wrap items-center gap-2 border-t border-border bg-background py-3">
-            <Button disabled={evaluationRunning || publicationPending || editing || !canPublish}
-              onClick={() => publish("auto")}>
-              {publicationPending ? "发布中…" : experienceOnly ? "发布参考经验" : "按验证结论发布"}
-            </Button>
-            <Button variant="outline"
-              disabled={evaluationRunning || publicationPending || editing || Boolean(activeCand.latest_base_version)
-                || !activeCand.candidate_revision}
-              title="跳过回放，仍检查文件和当前版本"
-              onClick={() => publish("force")}>强制发布</Button>
-            {publishError && <p role="alert" className="w-full text-sm text-destructive">{publishError}</p>}
-            {!publishError && !publicationPending && !evaluationRunning && activeCand.operation_error && (
-              <p role="alert" className="w-full text-sm text-destructive">
-                {activeCand.operation_error.phase === "publish" ? "上次发布失败" : "上次评估任务失败"}，可重试。已保存的评估结论仍然保留。
-              </p>
-            )}
-          </div>
-        )}
+  </>;
+  const name = candidateName(activeCand, activeEv, jobId);
+  const operationError = loaded && !publicationPending && !evaluationRunning && activeCand.operation_error;
+  const operationNotice = operationError && !publishError && <p className="candidate-operation-notice" role="alert">
+    {operationError.phase === "publish" ? "上次发布失败" : "上次验证失败"}
+    {operationError.code ? `（${operationError.code}）` : "，服务未返回具体原因"}。
+    {!readOnly && (operationError.phase === "publish" ? "可前往「发布」重试。" : "可前往「验证」重试。")}
+  </p>;
+  if (presentation === "page") return open ? <article className="workspace-page candidate-detail-page">
+    <header className="candidate-detail-heading">
+      <Button variant="ghost" size="sm" onClick={onClose}><ArrowLeft size={15} aria-hidden="true" />{backLabel}</Button>
+      <div className="workspace-kicker">SKILL CANDIDATE</div>
+      <h1>{name}</h1>
+      {loaded && <div className="candidate-heading-summary">
+        <p>{baselineLabel}{activeCand.candidate_revision ? ` · 候选 r${activeCand.candidate_revision}` : ""}</p>
+        {publicationPending ? <Pill tone="blue">发布中</Pill>
+          : evaluationRunning ? <Pill tone="blue">{activeCand.replay_progress?.waiting_for_ma ? "等待 MA 回放" : "验证中"}</Pill>
+          : decisionStatus === "published" ? <Pill tone="green">{publishedVersion == null ? "已发布" : `正式 v${publishedVersion}`}</Pill>
+          : decisionStatus === "rejected" ? <Pill tone="red">已驳回</Pill>
+          : decisionStatus === "archived" ? <Pill tone="gray">已归档</Pill>
+          : activeEv?.status === "blocked" ? <Pill tone="amber">验证受阻</Pill>
+          : canPublish ? <Pill tone="green">验证通过 · 待发布</Pill>
+          : <Pill tone="amber">{activeEv ? "待评审" : "待验证"}</Pill>}
+      </div>}
+      {loaded && <nav className="candidate-detail-index" aria-label="候选详情目录">
+        {["来源", "改动", "验证", "发布"].map((label, idx) => <button key={label} type="button"
+          onClick={() => document.getElementById(`candidate-step-0${idx + 1}`)?.scrollIntoView({ block: "start" })}>
+          <span aria-hidden="true">0{idx + 1}</span>{label}
+        </button>)}
+      </nav>}
+    </header>
+    {operationNotice}
+    {content}
+  </article> : null;
+  return (
+    <Dialog open={open} onOpenChange={(v) => !v && onClose()}>
+      <DialogContent className="candidate-detail-modal max-h-[92vh] w-[calc(100vw-24px)] min-w-0 !max-w-[1440px] overflow-x-hidden overflow-y-auto p-4 sm:p-5">
+        <DialogHeader>
+          <div className="workspace-kicker">SKILL REVIEW / EVIDENCE</div>
+          <DialogTitle>评估详情 · {name}</DialogTitle>
+        </DialogHeader>
+        {operationNotice}
+        {content}
       </DialogContent>
     </Dialog>
   );

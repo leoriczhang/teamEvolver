@@ -41,7 +41,7 @@ the Sessions for full-cycle evolution.
 
 ### POST /api/skill-evolution/experience
 
-A tenant admin submits 1–10 readable Session archive IDs as `session_ids`, a published `target_skill`, and an optional `connection_id`. The API returns `202` and creates a `skill.experience` task with fixed archive references, content hashes, and configuration. The task drafts reusable collaboration practices, assistant methods, and ways to check results. It retains the Markdown and its source turns, without formal evolution planning or automatic publication.
+A tenant admin submits 1–10 readable Session archive IDs as `session_ids`, a published `target_skill`, and an optional `connection_id` for manual historical distillation. The archives must share the target Skill's connection, which is inferred from the archives if omitted. Older Skill versions are allowed. The API returns `202` and pins the archive references, hashes, and configuration. Results retain their Markdown and source turns and are not published automatically.
 
 Drafts remain readable if the Skill has an open Candidate or lacks an optional experience entry. Submit `{"draft_job_id":"experience:..."}` to retry staging the existing draft without calling the model again.
 
@@ -67,7 +67,7 @@ States: `open` (awaiting review) → `validating` (evaluation or validation runn
 
 | Parameter | Description |
 | --- | --- |
-| `scope` | `open` (default, includes `validating`), `processed`, `all` |
+| `scope` | `open` (default, includes `validating`), `processed`, `published` (published candidates only, newest publication first), `all` |
 | `limit` | 1–200, default 20 |
 | `offset` | ≥0 |
 | `compact` | `true` omits large fields |
@@ -80,7 +80,7 @@ Candidates in `validating` include `replay_progress`: `total`, `completed`, `suc
 
 ### GET /api/skill-candidates/{candidate_id}/detail
 
-Candidate detail: Skill name, baseline version, revision, bundle, change notes, evidence Sessions, latest evaluation result and event history.
+Candidate detail: Skill name, baseline version, revision, bundle, change notes, evidence Sessions, latest evaluation result and event history. `source_datasets` lists visible source Datasets for this candidate revision. `published_version` identifies the version actually published.
 
 `include_replay` defaults to `true`, returning full Replay evidence. The console initially uses `include_replay=false`, keeping Skill content, diffs, item-level Checklist judgements and the decision while omitting full Replay trajectories. `evaluation.replay_details_omitted=true` indicates that full Replay evidence can be requested separately. Stored detail evaluations carry `cached=true`. Polling reuses detail only when both revision and `updated_at` match; loading and request failures have explicit states.
 
@@ -123,12 +123,13 @@ of the legacy `succeeded` count of completed pairs. Basic acceptance never rewri
 | mode | Behavior |
 | --- | --- |
 | `auto` | Formal changes require a full A/B pass. Experience notes require checks on the same revision and a separate administrator review before publication. |
+| `confirm` | An administrator confirms publication of the specified `candidate_revision` with an optional `confirmation_reason`. Package and baseline checks still apply; existing replay results stay intact. |
 
 Validation pins current Evidence, Candidate bytes, Replay Adapter revision and the `replay` module
 configuration. Missing execution configuration or Cases prevents A/B from passing.
 Only `open` Candidates can be submitted.
 
-Publication runs in the background. A blocked publication keeps its details open and shows the reason.
+Publication runs in the background. A blocked publication keeps its details open and shows the reason. The published `publication` record stores content origin, automatic or manual trigger, and Checklist results tied to the published package. Unfinished and inconclusive runs remain visible without counting toward the pass ratio.
 
 ### POST /api/skill-candidates/{candidate_id}/reject
 
@@ -175,7 +176,7 @@ Fields of `settings.evolve` and `settings.validation`:
 | `bundle_edit_max_bytes` | 262144 | Per editable file limit |
 | `bundle_prompt_max_bytes` | 786432 | Bundle limit placed in the Prompt |
 | `auto_evaluate` | false | Submit evaluation automatically after a Candidate is generated |
-| `assessment_timeout_seconds` | 600 | Total model assessment budget under `validation`, integer 30–1800 seconds |
+| `assessment_timeout_seconds` | `null` | Model assessment deadline under `validation`; unlimited with `null`, or a positive integer in seconds |
 | `publish_mode` | manual | Publish automatically after accepted validation or wait for human review |
 
 `assessment_timeout_seconds` is tenant scoped and pinned with the validation command's configuration revision;

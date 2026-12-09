@@ -30,16 +30,16 @@ Items missing `id` or `text`, or with an invalid `kind`, are dropped. When Candi
 After each interaction turn an independent judge evaluates the Checklist (`team_replay/judging.py:judge_checklist`):
 
 1. **Input**: Checklist, per-turn interactions, full message trajectory and artifacts.
-2. **Output**: `{items:[{id, satisfied, evidence}], all_satisfied, positive_observations}`. The output must cover every `id`, and each item needs a boolean `satisfied` and a string `evidence`.
-3. **Evidence requirement**: an item with `satisfied=true` but empty `evidence` counts as unmet.
-4. **Fail closed**: when the model is unavailable or the output is invalid, every item is marked unmet, the report says `judge="unavailable"`, and the branch stops.
+2. **Output**: `{items:[{id, satisfied, status, evidence}], all_satisfied, positive_observations}`. `satisfied` records whether each item passed; `status` distinguishes an observed failure from missing evidence.
+3. **Evidence requirement**: only concrete evidence can pass a check. Follow up with a correction for an observed failure, or ask for a verifiable deliverable if evidence is missing.
+4. **Judge unavailable**: retry the assessment. If it remains unavailable, record the technical problem without issuing a pass or fabricating user feedback.
 
 The judge system prompt is `JUDGE_SYSTEM` and can be overridden through the Replay judge configuration.
 
 ## Progressive Disclosure
 
 1. The first turn sends only the Case `query`.
-2. After each judge evaluation, `select_disclosure_items` picks the next batch, in order, from unmet and undisclosed items (`replay.progressive_disclosure.batch_size`, default 4).
+2. After assessment, the Judge uses the original user turns, requests already made in replay, and gaps in the latest delivery to choose follow-up checks. Passed items are never disclosed again, and the group has no fixed size.
 3. The user simulator sees only this batch and already disclosed requirements, and produces natural user feedback as the next turn input; feedback contains no item IDs or scores.
 4. Stop when all items are satisfied; keep giving feedback on previously disclosed unmet items. Reaching an interaction or timeout guard preserves incomplete evidence and yields an inconclusive verdict.
 

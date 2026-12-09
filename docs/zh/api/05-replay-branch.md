@@ -126,7 +126,7 @@ Baseline 与 Candidate 必须解析出相同的 Skill 集合；实验可以替�
 | --- | --- | --- |
 | GET | `/api/datasets?search=&limit=100&offset=0` | 列表 |
 | POST | `/api/datasets` | 创建（201）。传完整文档，或传 `{"name", "description", "session_ids" / "filters"}` 从 Session 生成 Case |
-| GET | `/api/datasets/{dataset_id}?search=&limit=&offset=` | 详情，Case 分页最多 500 |
+| GET | `/api/datasets/{dataset_id}?search=&limit=&offset=` | 数据集详情与用例摘要，每页最多 500 条；支持搜索 Query、Trace ID 和 Session ID。完整用例及其会话快照通过单个 Case 接口读取 |
 | PATCH | `/api/datasets/{dataset_id}` | 修改 `name`、`description`、`skills`、`cases`，可带 `expected_revision` |
 | DELETE | `/api/datasets/{dataset_id}` | 删除 |
 | POST | `/api/datasets/{dataset_id}/cases` | 从 Session 追加 Case |
@@ -149,7 +149,7 @@ Baseline 与 Candidate 必须解析出相同的 Skill 集合；实验可以替�
 | `dataset` | 是 | 内联数据集文档 |
 | `baseline` / `candidate` | 是 | Skill：`{"revision", "payload"}`；Memory：`{"revision", "uri", "content"}`，两个分支 URI 必须相同 |
 | `runtime` | 是 | `{"type": "<runtime_type>", ...}` |
-| `options` | 否 | `concurrency`（1–2）、`timeout_seconds`（默认 0 表示不设总截止，正整数至少 30 秒）、`max_interactions`（1–20） |
+| `options` | 否 | `concurrency`、`timeout_seconds`、`max_interactions` 均为非负整数；留空沿用租户设置，0 表示不限 |
 
 ```json
 {"status": "queued", "run_id": "skill:...", "job_id": "skill:...", "status_url": "/api/jobs/skill:..."}
@@ -157,7 +157,7 @@ Baseline 与 Candidate 必须解析出相同的 Skill 集合；实验可以替�
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/replays/skill` | 当前租户的 Skill 回放记录；`limit`、`offset` 分页，按发起时间倒序 |
+| GET | `/api/replays/skill` | 当前租户的 Skill 回放记录；`limit`、`offset` 分页，按发起时间倒序；可按 `candidate_id` 查询该候选各次修订作为成员参与的回放 |
 | GET | `/api/replays/{domain}/{run_id}` | 运行状态与结果。Skill 回放可用 `?view=history` 查看固定的候选版本、会话标识和双方实际用量 |
 | GET | `/api/replays/{domain}/{run_id}/input` | 受理时固定的 `spec`、`job` 与 `input_hash` |
 

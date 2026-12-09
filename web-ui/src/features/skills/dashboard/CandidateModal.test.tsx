@@ -67,7 +67,7 @@ describe("candidate detail completeness", () => {
   it("shows the frozen generation version next to its baseline contents", () => {
     show({ ...candidate, base_version: 12, baseline: { kind: "version", version: 12 } }, incomplete);
     expect(screen.getByText("基于 Skill v12")).toBeTruthy();
-    expect(screen.getByText("基线 SKILL.md · 基于 Skill v12")).toBeTruthy();
+    fireEvent.click(screen.getByText("查看基线 SKILL.md · 基于 Skill v12"));
     expect(screen.getByText("BASELINE CONTENT", { selector: "pre" })).toBeTruthy();
   });
 
@@ -140,16 +140,16 @@ describe("candidate detail completeness", () => {
     });
     expect((screen.getByRole("button", { name: "按验证结论发布" }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText("需要完成回放验证")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "强制发布" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "人工确认发布" })).toBeTruthy();
     expect(screen.queryByText(/缺少 Checklist 判定/)).toBeNull();
   });
 
-  it("lets the operator explicitly force-publish the current revision", () => {
+  it("lets the operator confirm publication of the current revision", () => {
     const onPublish = vi.fn();
     show(candidate, null, { onPublish });
     expect((screen.getByRole("button", { name: "按验证结论发布" }) as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.click(screen.getByRole("button", { name: "强制发布" }));
-    expect(onPublish).toHaveBeenCalledWith("force", candidate.candidate_revision);
+    fireEvent.click(screen.getByRole("button", { name: "人工确认发布" }));
+    expect(onPublish).toHaveBeenCalledWith("confirm", candidate.candidate_revision);
   });
 
   it("allows a checked experience-only change to publish without A/B", () => {

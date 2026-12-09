@@ -65,11 +65,11 @@ New tenants use manual evaluation by default (`skills.auto_evaluate=false`). Ena
 | Endpoint | mode | Result |
 | --- | --- | --- |
 | `POST /api/skill-candidates/{id}/evaluate` | `evaluate` | Evaluate only, no publish |
-| `POST /api/skill-candidates/{id}/validate` `{"mode":"auto"}` | `auto` | Publishes when static checks and the runtime gate pass and the verdict is accept; rejects on reject |
+| `POST /api/skill-candidates/{id}/validate` `{"mode":"auto"}` | `auto` | Publishes when static checks and the runtime gate pass and the verdict is accept; otherwise keeps the Candidate and its results for review |
 
 `skill.validate` pins Candidate revision, Baseline version, current Evidence, Replay configuration and
 adapter revision. The Worker chooses between a relevant Candidate replay and full A/B.
-Failed static checks reject the Candidate. A missing gate for the
+Failed static checks produce a reject verdict. A missing gate for the
 chosen method downgrades acceptance to inconclusive. Candidate completion and A/B efficiency are saved
 independently; historical Cases are no longer appended by default.
 

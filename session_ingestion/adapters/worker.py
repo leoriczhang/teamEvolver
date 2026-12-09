@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import asyncio
 
+from teamEvolver.runtime.blocking import run_blocking
+
 from ._runtime import apply_session_id_exclusions, load_from_content
 
 
@@ -28,15 +30,13 @@ class StreamingAdapter:
                 if not isinstance(batch, (list, tuple)) or len(batch) > 1000:
                     raise ValueError("adapter batch must contain at most 1000 Session IDs")
                 ids, _ = apply_session_id_exclusions(metadata, filters, list(dict.fromkeys(batch)))
-                semaphore = asyncio.Semaphore(8)
                 async def fetch(sid):
-                    async with semaphore:
-                        try:
-                            raw, traces = await asyncio.to_thread(adapter.fetch_session, sid)
-                            session = await asyncio.to_thread(adapter.convert_session, raw, traces)
-                            return {"external_id": sid, "session": session}
-                        except Exception:
-                            return {"external_id": sid, "status": "error"}
+                    try:
+                        raw, traces = await run_blocking(adapter.fetch_session, sid)
+                        session = await run_blocking(adapter.convert_session, raw, traces)
+                        return {"external_id": sid, "session": session}
+                    except Exception:
+                        return {"external_id": sid, "status": "error"}
                 for item in await asyncio.gather(*(fetch(sid) for sid in ids)):
                     yield item
         finally:

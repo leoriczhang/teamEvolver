@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -78,26 +79,69 @@ def branch(monkeypatch):
     task = SimpleNamespace(tenant_id="default", task_id="evolve")
     repo.consume_experience_sessions = AsyncMock()
 
-    async def run_experience():
+    async def run_experience(*, versions=None, legacy=False):
         services.extras.setdefault("session_payloads", None)
+        if isinstance(library.get_skill.return_value, dict):
+            library.get_skill.return_value.setdefault("skill_id", "team:existing")
         monkeypatch.setattr(workflow, "load_command", AsyncMock(return_value={
             "result": None,
-            "payload": {"operation": "automatic", "sources": sessions, "config_revision": 1, "config": {}},
+            "payload": {"operation": "automatic", "sources": sessions, "config_revision": 1, "config": {},
+                        **({} if legacy else {"source_policy": workflow.CURRENT_SKILL_POLICY})},
         }))
+        for item in sessions:
+            item["used_skill_versions"] = (
+                versions.get(item["session_id"], []) if versions is not None else
+                [{"name": "existing", "skill_id": "team:existing", "version": 3}]
+            )
         return await workflow.run_experience(
             SimpleNamespace(tenant_id="default", task_id="experience:auto:test"), services,
         )
 
-    async def run(planner, synthesizer, *, parallel_groups=4, config_overrides=None, payload=None):
+    async def run(planner, synthesizer, *, parallel_groups=None, config_overrides=None, payload=None,
+                  capacity=cycle.TenantCapacity()):
+        if parallel_groups is not None:
+            capacity = replace(capacity, evolution_parallel_groups=parallel_groups)
         return await cycle._cycle(
             task, services, payload or {}, SkillsModuleConfig(1, {"auto_evaluate": False,
-                                                              "evolution_parallel_groups": parallel_groups,
                                                               **(config_overrides or {})}),
-            planner, synthesizer, None, guard, None,
+            planner, synthesizer, None, guard, None, capacity=capacity,
         )
 
     return SimpleNamespace(run=run, candidates=candidates, repo=repo, guard=guard, sessions=sessions,
                            library=library, services=services, run_experience=run_experience)
+
+
+@pytest.mark.asyncio
+async def test_automatic_experience_only_sends_current_native_version_to_the_model(branch, monkeypatch):
+    name = "film"
+    branch.library.get_skill.return_value = {
+        "version": 8, "skill_id": "native-film", "connection_id": "ma-a", "backend": "managed-agents",
+    }
+    branch.library.read_version_bundle = AsyncMock(return_value={"SKILL.md": b"# Film"})
+    branch.sessions.extend({"session_id": sid} for sid in ("wrong-resource", "wrong-connection", "unknown"))
+    for item in branch.sessions:
+        item["runtime"] = {"connection_id": "ma-b" if item["session_id"] == "wrong-connection" else "ma-a"}
+    monkeypatch.setattr(cycle, "groups", lambda sessions: {name: sessions})
+    distill = AsyncMock(return_value=[])
+    branch.services.extras = {"skill_experience_distiller": distill}
+    await branch.run_experience(versions={
+        sid: [{"name": name, "skill_id": skill_id, "version": version}]
+        for sid, skill_id, version in (
+            ("s1", "native-film", "8"), ("s2", "native-film", "7"), ("wrong-resource", "other-film", 8),
+            ("wrong-connection", "native-film", 8), ("unknown", "native-film", None),
+        )
+    })
+    assert [item["session_id"] for item in distill.await_args.kwargs["sessions"]] == ["s1"]
+
+
+@pytest.mark.asyncio
+async def test_queued_legacy_experience_does_not_apply_its_unrestricted_sources(branch):
+    distill = AsyncMock()
+    branch.services.extras = {"skill_experience_distiller": distill}
+    await branch.run_experience(legacy=True)
+    distill.assert_not_awaited()
+    branch.repo.consume_experience_sessions.assert_not_awaited()
+    assert branch.repo.finish.await_args.args[-1] == {"status": "superseded_source_policy"}
 
 
 def proposal():
@@ -106,6 +150,43 @@ def proposal():
         "skill": {"name": "new-skill", "description": "Use for shared tasks", "content": "Reusable steps"},
         "evidence_classification": {"team_skill": [{"claim": "candidate-only claim"}]},
     }
+
+
+@pytest.mark.asyncio
+async def test_only_explicit_stage_budget_defers_slow_planner(branch, monkeypatch):
+    monkeypatch.setattr(cycle, "enqueue_command", AsyncMock())
+
+    async def slow(**kwargs):
+        await asyncio.sleep(0.04)
+        return {"action": "skip", "rationale": "Finished"}
+
+    await branch.run(slow, AsyncMock(return_value=[]))
+    [record] = branch.repo.finish.await_args.args[-1]["evolutions"]
+    assert record["action"] == "skip" and record["rationale"] == "Finished"
+
+    # Shorten the test budget without changing the API's whole-second inputs.
+    await branch.run(slow, AsyncMock(return_value=[]),
+                     capacity=cycle.TenantCapacity(evolution_stage_timeout_seconds=0.01))
+    [record] = branch.repo.finish.await_args.args[-1]["evolutions"]
+    assert record["action"] == "planning_deferred"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("minimum", [1, 3])
+async def test_worker_records_the_threshold_that_admitted_or_skipped_a_single_session(branch, minimum):
+    del branch.sessions[1:]
+    planner = AsyncMock(return_value={"action": "skip", "rationale": "Model assessed this Session."})
+    await branch.run(planner, AsyncMock(return_value=[]), config_overrides={
+        "min_group_sessions": minimum, "min_group_users": minimum,
+    })
+    [record] = branch.repo.finish.await_args.args[-1]["evolutions"]
+    assert record["evidence_counts"] == {"sessions": 1, "users": 1, "min_sessions": minimum, "min_users": minimum}
+    if minimum == 1:
+        planner.assert_awaited_once()
+        assert record["rationale"] == "Model assessed this Session."
+    else:
+        planner.assert_not_awaited()
+        assert record["rationale"] == "insufficient distinct Sessions for team evidence"
 
 
 @pytest.mark.asyncio
@@ -574,6 +655,57 @@ async def test_covered_experience_accumulates_sources_and_routes_to_formal_repla
         assert candidate["detail"]["experience_batch"] == batch
         assert synthesize.call_args.kwargs["evidence_context"]["recurrence_replay_guidance"]
         assert queued.call_args.kwargs["mode"] == "evaluate"
+
+
+@pytest.mark.asyncio
+async def test_detached_cloud_skill_does_not_distill_historical_sessions(branch, monkeypatch):
+    name = "proxy-guided-video"
+    connection = "video-studio-local-composer"
+    for session in branch.sessions:
+        session["runtime"] = {"type": "managed-agents", "connection_id": connection}
+    monkeypatch.setattr(cycle, "groups", lambda value: {name: value})
+    branch.library.get_skill.return_value = {
+        "version": 19, "backend": "managed-agents", "skill_id": "cloud-skill",
+        "connection_id": connection, "agents": [],
+    }
+    branch.library.read_version_bundle = AsyncMock(return_value={"SKILL.md": b"# Historical Skill"})
+    distill = AsyncMock(return_value=[])
+    branch.services.extras = {"skill_experience_distiller": distill}
+
+    await branch.run_experience()
+
+    distill.assert_not_awaited()
+    assert branch.repo.finish.await_args.args[-1]["skills"][name]["status"] == "skill_unmounted"
+    branch.candidates.create.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_topics_only_can_start_from_published_bundle_without_an_open_candidate(branch):
+    name = "existing"
+    head = {"name": name, "version": 3}
+    branch.library.get_skill.return_value = {"version": 3}
+    paths = ["references/experience/overview.md", "references/experience/details.md"]
+    published = {
+        "SKILL.md": b"---\nname: existing\ndescription: Shared tasks\n---\n",
+        paths[0]: b"# Overview\nMeasure the frame boundaries.\n",
+        paths[1]: b"# Details\nMeasure the subtitle offsets.\n",
+    }
+    branch.library.read_version_bundle = AsyncMock(return_value=published)
+    branch.services.extras = {"skill_experience_topic_merger": AsyncMock(return_value=[{
+        "paths": paths, "title": "Subtitle timing",
+        "markdown": "# Subtitle timing\n\nApplicable scenarios: Narrated video.\n\n"
+                    "## Align timing to frames\n\nCheck offsets and frame boundaries.\n",
+    }])}
+    config = SkillsModuleConfig(1, {})
+    _, status, bundle, _, _ = await staging.stage_distilled_experience(
+        SimpleNamespace(tenant_id="default", task_id="maintenance"), branch.services,
+        library=branch.library, head=head, published=published, notes=[], config=config,
+        limits=config.bundle_limits, actor="tester", topics_only=True,
+    )
+    assert status == "candidate_created"
+    assert "references/experience/Subtitle timing.md" in bundle
+    assert not set(paths) & bundle.keys()
+    assert branch.candidates.create.await_args.kwargs["base_version"] == 3
 
 
 @pytest.mark.asyncio

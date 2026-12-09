@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import copy
 import time
+from itertools import count
 from typing import Any, Callable, Mapping
 
-from teamEvolver.prompts.replay.continuations import KNOWN_REQUIREMENTS_HEADER, SERVICE_RECOVERY
+from teamEvolver.prompts.replay.continuations import SERVICE_RECOVERY
 from teamEvolver.storage.artifacts import deduplicate_artifacts
 
 from ._util import stable_hash
@@ -18,9 +19,9 @@ from .hooks import (
     ReplayUnsupported,
     validate_observation,
 )
-from .judging import judge_checklist, render_user_feedback
+from .judging import judge_checklist, original_user_turns, plan_user_followup, render_user_feedback
 from .metrics import UNAVAILABLE, count_tool_calls
-from .policy import normalize_case_checklist, normalize_checklist_report, progressive_config, select_disclosure_items
+from .policy import DISCLOSURE_POLICY, normalize_case_checklist, normalize_checklist_report
 
 
 def _ma_service_failures(messages):
@@ -46,12 +47,14 @@ def run_branch(
     checklist = normalize_case_checklist(case)
     result: dict[str, Any] = {
         "branch": context.treatment.branch, "runtime": context.runtime_type,
+        "disclosure_policy": DISCLOSURE_POLICY,
         "request_id": context.request_id, "ok": False, "completed": False,
         "context_input_hash": stable_hash(context.context_snapshot),
         "execution_manifest_hash": stable_hash({
             "runtime_type": context.runtime_type, "materials": context.materials,
             "timeout_seconds": context.timeout_seconds, "query": query,
             "max_interactions": max_interactions,
+            "disclosure_policy": DISCLOSURE_POLICY,
         }),
         "messages": [], "interactions": [], "artifacts": [], "disclosures": [],
         "trace_ids": [], "metrics_incomplete_reasons": [],
@@ -63,14 +66,11 @@ def run_branch(
     disclosed_ids: set[str] = set()
     disclosed_texts: list[str] = []
     service_recovery_used = False
-    batch_size = progressive_config(case)["batch_size"]
+    original = original_user_turns(case, context.source_session)
     final_only = (case.get("provenance") or {}).get("evaluation_scope") == "final_delivery"
-    turn_limit = 1 if final_only else max(1, min(20, max_interactions))
-    result["interaction_limit"] = turn_limit
     lightweight = case.get("validation_method") == "candidate_execution"
-    if lightweight and not final_only:
-        current_message += KNOWN_REQUIREMENTS_HEADER + "\n".join(item["text"] for item in checklist)
-        turn_limit = min(2, turn_limit)
+    turn_limit = max_interactions
+    result["interaction_limit"] = turn_limit
     try:
         if not query.strip() or not checklist:
             raise ValueError("Replay requires an initial query and a nonempty Checklist")
@@ -78,7 +78,7 @@ def run_branch(
             session = factory.open(copy.deepcopy(context))
         if not callable(getattr(session, "send", None)) or not callable(getattr(session, "close", None)):
             raise TypeError("factory.open(context) must return a ReplaySession with send() and close()")
-        for turn in range(1, turn_limit + 1):
+        for turn in count(1):
             if context.timeout_seconds > 0 and time.monotonic() - started >= context.timeout_seconds:
                 raise TimeoutError("Replay branch timeout")
             observation = validate_observation(session.send(current_message))
@@ -114,15 +114,17 @@ def run_branch(
             result["final_response"] = observation.response
             judge_started = time.monotonic()
             previous_report = copy.deepcopy(result["checklist_report"]) if turn > 1 else None
-            report = judge(
-                harness={**harness, "timeout_seconds": min(120, int(harness.get("timeout_seconds") or 120)),
-                         "previous_checklist_report": previous_report},
-                checklist=copy.deepcopy(checklist),
-                interactions=copy.deepcopy([interaction]),
-                messages=[] if final_only else copy.deepcopy(list(observation.messages)),
-                artifacts=copy.deepcopy(list(observation.artifacts)),
-            )
-            report = normalize_checklist_report({"checklist_report": report}, expected_checklist=checklist)
+            for _ in range(2):
+                report = judge(
+                    harness={**harness, "previous_checklist_report": previous_report},
+                    checklist=copy.deepcopy(checklist),
+                    interactions=copy.deepcopy([interaction]),
+                    messages=[] if final_only else copy.deepcopy(list(observation.messages)),
+                    artifacts=copy.deepcopy(result["artifacts"]),
+                )
+                report = normalize_checklist_report({"checklist_report": report}, expected_checklist=checklist)
+                if report.get("judge") not in {"", "unavailable", "not_run"}:
+                    break
             # Independent assessment has its own budget; do not charge its wait
             # against the Agent's execution deadline.
             judge_elapsed = time.monotonic() - judge_started
@@ -134,7 +136,7 @@ def run_branch(
             report["rounds"] = turn
             result["checklist_report"] = copy.deepcopy(report)
             interaction["checklist_report"] = copy.deepcopy(report)
-            if report.get("judge") == "unavailable":
+            if report.get("judge") in {"", "unavailable", "not_run"}:
                 result["error_code"] = "REPLAY_JUDGE_UNAVAILABLE"
                 result.update(status="assessment_pending", stop_reason="assessment_pending",
                               execution_status="returned", assessment_status="pending")
@@ -142,7 +144,7 @@ def run_branch(
             if report.get("external_blocked"):
                 failures = (_ma_service_failures(observation.messages)
                             if context.runtime_type == "managed-agents" and not lightweight else [])
-                if (failures and not service_recovery_used and turn < turn_limit
+                if (failures and not service_recovery_used and (not turn_limit or turn < turn_limit)
                         and (context.timeout_seconds <= 0 or time.monotonic() - started < context.timeout_seconds)):
                     service_recovery_used = True
                     result["service_recovery"] = {"after_turn": turn, "tool_event_ids": failures}
@@ -158,18 +160,17 @@ def run_branch(
             if report.get("all_satisfied"):
                 result.update(completed=True, status="completed", stop_reason="checklist_satisfied")
                 break
-            if turn >= turn_limit:
+            if turn_limit and turn >= turn_limit:
                 result["stop_reason"] = "interaction_limit"
+                if report.get("unassessed_count"):
+                    result.update(status="assessment_pending", execution_status="returned", assessment_status="pending")
                 break
             if context.timeout_seconds > 0 and time.monotonic() - started >= context.timeout_seconds:
                 raise TimeoutError("Replay branch timeout")
-            selected = ([item for item in checklist
-                         if item["id"] in {r["id"] for r in report.get("items", []) if not r.get("satisfied")}]
-                        if lightweight else select_disclosure_items(
-                            checklist=checklist, report=report, disclosed_ids=disclosed_ids, batch_size=batch_size,
-                        ))
-            if not selected:
-                raise RuntimeError("Checklist has unmet items but no continuation requirements")
+            selected, selection = plan_user_followup(
+                harness=harness, checklist=checklist, report=report, disclosed_ids=disclosed_ids,
+                original=original, interactions=result["interactions"], initial_request=query,
+            )
             current_message = feedback(
                 harness=harness, response=observation.response, initial_request=query,
                 positive_observations=list(report.get("positive_observations") or []),
@@ -178,6 +179,7 @@ def run_branch(
             )
             result["disclosures"].append({
                 "after_turn": turn, "ids": [item["id"] for item in selected], "message": current_message,
+                "selection": selection,
             })
             for item in selected:
                 if item["id"] not in disclosed_ids:

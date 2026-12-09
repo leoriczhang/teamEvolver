@@ -436,7 +436,7 @@ def evaluate_job(
                 raise ReplayUnsupported("Test Dataset must specify source_runtime.type")
             if factory is None:
                 factory = resolve_factory(source)
-            output = _evaluate_case(job_id, job, case, source, factory, timeout, max(1, min(20, int(max_interactions))))
+            output = _evaluate_case(job_id, job, case, source, factory, timeout, max(0, int(max_interactions)))
         except Exception as exc:
             output = {"status": "skipped" if isinstance(exc, (ReplayUnsupported, AdapterError)) else "failed",
                       "mode": "true_replay", "accepted": False, "verdict": "inconclusive", "no_regression": False,
@@ -454,7 +454,7 @@ def main() -> None:
     parser.add_argument("--job-file")
     parser.add_argument("--case", type=int)
     parser.add_argument("--timeout", type=int, default=0, help="Total branch deadline in seconds; 0 disables it")
-    parser.add_argument("--max-interactions", type=int, default=4)
+    parser.add_argument("--max-interactions", type=int, default=DEFAULT_REPLAY_CONFIG["max_interactions"])
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--adapter-file", help="Owner-managed Python factory for standalone execution")

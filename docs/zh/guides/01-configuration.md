@@ -40,8 +40,6 @@ teamEvolver config show
 | `TEAMEVOLVER_LLM_BASE_URL` | `llm_api_base` | OpenAI 兼容端点 |
 | `TEAMEVOLVER_LLM_API_KEY` | `llm_api_key` | 模型 Key |
 | `TEAMEVOLVER_LLM_MODEL` | `llm_model_id` | 模型 ID |
-| `TEAMEVOLVER_LLM_CONCURRENCY` | `llm_max_concurrency` | 单进程模型并发，默认 8 |
-| `TEAMEVOLVER_LLM_QUEUE_CAPACITY` | `llm_queue_capacity` | 模型调用排队上限，默认 64 |
 | `TEAMEVOLVER_TENANT_TOKEN` | `tenant_machine_token` | `default` 租户的租户 Key，必须以 `tevt_` 开头 |
 | `TEAMEVOLVER_SELF_REGISTRATION_ENABLED` | `self_registration_enabled` | 是否允许匿名注册，默认 true |
 | `TEAMEVOLVER_API_HOST` / `TEAMEVOLVER_API_PORT` | `proxy_host` / `proxy_port` | API 监听地址，默认 `0.0.0.0:52010` |
@@ -102,13 +100,14 @@ YAML 示例见仓库 `config/config.yaml`。PostgreSQL TLS 通过 YAML 字段 `s
 
 ### 租户模块配置
 
-每个租户在 `tenant_configs` 中有 5 行模块配置，创建租户或执行 `teamEvolver schema apply` 时写入默认行。模块配置缺失时相关接口返回 503，不回退到 YAML。
+每个租户在 `tenant_configs` 中有 6 行模块配置，创建租户或执行 `teamEvolver schema apply` 时写入默认行。模块配置缺失时相关接口返回 503，不回退到 YAML。
 
 | 模块 | 内容 | 写入接口 |
 | --- | --- | --- |
 | `session` | `datasource_schedule` 等 | `PUT /api/datasource/schedule` |
 | `skills` | Bundle 上限、进化参数、`model`、`prompt_overrides`、`stage_settings` | `/api/skill-evolution/settings`、`/api/skill-evolution/prompts/*`、`/api/model-settings` |
-| `replay` | `concurrency`（默认 2）、`timeout_seconds`（0，不设总截止）、`max_interactions`（20） | `/api/replay/settings` |
+| `replay` | 用例并发、分支时限和交互轮数，默认均为 0（不限） | `/api/replay/settings` |
+| `runtime` | 后台与模型并发、模型队列和请求时限、进化分组并发和阶段时限，`null` 表示不限 | `/api/tenants/{tenant_id}/runtime-config` |
 | `memory` | `aggregation` 对象 | `POST /api/aggregation/settings` |
 | `miner` | 知识库挖掘根目录与 Skill | 无专用接口 |
 

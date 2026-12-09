@@ -36,7 +36,7 @@ export default function EvolutionWorkspaceView({
   return (
     <div>
       <div className="section-tabs pt-2.5">
-        <div className="workspace-switch" role="tablist" aria-label="进化链路">
+        <div className="workspace-switch" role="tablist" aria-label="进化规则">
           {visibleTabs.map(({ key, label, icon: Icon }) => (
             <button
               key={key}

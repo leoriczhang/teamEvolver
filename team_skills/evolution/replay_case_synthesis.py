@@ -64,7 +64,6 @@ class LLMCrossSessionCaseSynthesizer:
                 min_requirements=MIN_CHECKS,
                 max_requirements=MAX_CHECKS,
                 min_source_sessions=MIN_SOURCE_SESSIONS,
-                batch_size=2,
             )
             try:
                 return hydrate_cross_session_cases(

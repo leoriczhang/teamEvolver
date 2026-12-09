@@ -50,7 +50,7 @@ class Model:
                 "query": "Complete task with the third revision.",
                 "request_sources": [{"turn": int(n), "quote": row["user"]} for n, row in turns.items()],
                 "final_reply_turn": max(map(int, turns)),
-                "checks": [{"turn": 1, "role": "user", "kind": "output",
+                "checks": [{"turn": 1, "role": "user", "kind": "output", "evidence_mode": "text",
                             "quote": turns["1"]["user"], "text": "Complete task"}],
             })
         cases = []

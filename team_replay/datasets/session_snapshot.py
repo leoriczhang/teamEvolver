@@ -45,7 +45,6 @@ def snapshot_case(session: dict, row: dict) -> dict:
             "progressive_disclosure": {
                 "enabled": True,
                 "initial_visibility": "query_only",
-                "batch_size": 4,
                 "stop_when": "all_checklist_items_satisfied",
             },
         },

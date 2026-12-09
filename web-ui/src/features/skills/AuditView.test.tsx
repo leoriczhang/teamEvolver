@@ -3,7 +3,7 @@
 import { api } from "@/api/client";
 import AuditView from "@/features/skills/AuditView";
 import "@testing-library/jest-dom/vitest";
-import { act,cleanup,render,screen,within } from "@testing-library/react";
+import { act,cleanup,fireEvent,render,screen,within } from "@testing-library/react";
 import { afterEach,beforeEach,describe,expect,it,vi } from "vitest";
 
 vi.mock("@/api/client", () => ({ api: vi.fn() }));
@@ -20,6 +20,7 @@ const completedCycle = {
       {
         skill_name: "knowledge-15001", action: "skip",
         rationale: "insufficient distinct users for team evidence", session_ids: ["session-one", "session-two"],
+        evidence_counts: { sessions: 2, users: 1, min_sessions: 2, min_users: 2 },
       },
       {
         skill_name: "knowledge-15002", action: "skip",
@@ -55,8 +56,36 @@ describe("AuditView", () => {
     expect(screen.getByText(/9 会话 \/ 2 技能组/)).toBeVisible();
     expect(screen.getAllByText("跳过", { exact: true })).toHaveLength(2);
     expect(screen.getByText(/不同用户.*不足/)).toBeVisible();
+    expect(screen.getByText(/独立会话 2 \/ 最少 2.*不同用户 1 \/ 最少 2/)).toBeVisible();
     expect(screen.getByText(/不同.*Session.*不足|不同会话.*不足/)).toBeVisible();
     expect(screen.queryByText(/planner 判断当前 Skill 无需优化/)).not.toBeInTheDocument();
+  });
+
+  it("saves only the two edited thresholds with the current tenant revision", async () => {
+    const settings = { revision: 7, evolve: { min_group_sessions: 2, min_group_users: 2 }, validation: {} };
+    mockedApi.mockImplementation((path, options) => {
+      if (path.startsWith("/history?")) return Promise.resolve({ cycles: [completedCycle] });
+      if (options?.method === "PUT") {
+        return Promise.resolve({ ...settings, revision: 8, evolve: { min_group_sessions: 3, min_group_users: 1 } });
+      }
+      return Promise.resolve(settings);
+    });
+    render(<AuditView active canManage />);
+    const sessions = await screen.findByRole("spinbutton", { name: "最少独立会话数" });
+    const users = screen.getByRole("spinbutton", { name: "最少不同用户数" });
+    const save = screen.getByRole("button", { name: "保存门槛" });
+    fireEvent.change(sessions, { target: { value: "0" } });
+    expect(save).toBeDisabled();
+    fireEvent.change(sessions, { target: { value: "3" } });
+    fireEvent.change(users, { target: { value: "1" } });
+    fireEvent.click(save);
+    expect(await screen.findByText(/门槛已保存/)).toBeVisible();
+    const request = mockedApi.mock.calls.find(([, options]) => options?.method === "PUT");
+    expect(request?.[0]).toBe("/api/skill-evolution/settings");
+    expect(JSON.parse(String(request?.[1]?.body))).toEqual({
+      revision: 7, evolve: { min_group_sessions: 3, min_group_users: 1 },
+    });
+    expect(screen.getByText(/独立会话 2 \/ 最少 2.*不同用户 1 \/ 最少 2/)).toBeVisible();
   });
 
   it("shows the created candidate and its identifier from the nested execution result", async () => {

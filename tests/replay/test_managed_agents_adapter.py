@@ -429,7 +429,8 @@ def test_real_ma_transport_runs_full_nine_and_five_turn_branches_before_comparin
         round_number = int((kwargs["harness"].get("previous_checklist_report") or {}).get("rounds", 0)) + 1
         done = round_number >= (9 if branch == "baseline" else 5)
         return {"judge": "model", "items": [
-            {"id": "R1", "satisfied": done, "evidence": "Actual video" if done else ""},
+            {"id": "R1", "satisfied": done, "status": "passed" if done else "failed",
+             "evidence": "Actual video" if done else "Agent reports delivery is still in progress"},
         ]}
 
     results = execute_pair(

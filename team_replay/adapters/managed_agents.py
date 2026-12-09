@@ -18,7 +18,7 @@ import httpx
 from teamEvolver.managed_agents import MAError
 from teamEvolver.managed_agents.events import child_threads, complete, metrics, stable_end, tag_values, text, turns
 
-from ..artifacts import skill_treatment_files, skill_treatment_members
+from ..artifacts import archived_delivery_hashes, skill_treatment_files, skill_treatment_members
 from ..hooks import AgentObservation, ReplayUnsupported
 from .ma_materials import SANDBOX_MATERIAL_ROOT, bootstrap_environment
 from .ma_scratch import scratch_environment, scratch_resource
@@ -351,18 +351,7 @@ class ManagedAgentsSession:
 
     def original_artifacts(self, baseline):
         """Read only final files pinned by the archived delivery receipt."""
-        expected = {}
-        for interaction in reversed(baseline["interactions"]):
-            for raw in re.findall(r"<gateway-result>(.*?)</gateway-result>", interaction["response"], re.S):
-                try:
-                    receipt = json.loads(raw)
-                    files = receipt.get("files") or []
-                    expected.update({item["name"]: item["sha256"] for item in files
-                                     if re.fullmatch(r"[0-9a-f]{64}", item.get("sha256", ""))})
-                except (TypeError, ValueError, AttributeError, KeyError):
-                    continue
-            if expected:
-                break
+        expected = archived_delivery_hashes(baseline["interactions"])
         if not expected:
             return []
 
@@ -556,7 +545,7 @@ class ManagedAgentsSession:
             raw = base64.b64decode(material["content_b64"], validate=True)
             if hashlib.sha256(raw).hexdigest() != material["sha256"] or len(raw) > 20 * 1024 * 1024:
                 raise ReplayUnsupported("Replay material content mismatch or size limit")
-            path = material["path"]
+            path = material.get("original_path") or material["path"]
             if path.startswith("/") or "\\" in path or any(p in {"", ".", ".."} for p in path.split("/")):
                 raise ReplayUnsupported("Unsafe Replay material path")
             mount_path = path

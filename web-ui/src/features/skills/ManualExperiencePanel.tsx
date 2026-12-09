@@ -4,6 +4,7 @@ import { MarkdownDocument } from "@/components/MarkdownWorkspace";
 import { Button } from "@/components/ui/button";
 import { fmtTime } from "@/lib/format";
 import { useEffect, useState } from "react";
+import HistoricalExperienceSources from "./HistoricalExperienceSources";
 
 const endpoint = "/api/skill-evolution/experience";
 export type ExperienceTarget = { name: string; connection: string; source: string };
@@ -49,6 +50,7 @@ export default function ManualExperiencePanel({ targets, loading }: {
 }) {
   const [ids, setIds] = useState(() => new URLSearchParams(window.location.search).get("experience_session") || "");
   const [targetKeyValue, setTargetKey] = useState("");
+  const [showArchives, setShowArchives] = useState(false);
   const [jobs, setJobs] = useState<Job[]>([]);
   const [selected, setSelected] = useState("");
   const [result, setResult] = useState<{ id: string; data: Result } | null>(null);
@@ -119,22 +121,36 @@ export default function ManualExperiencePanel({ targets, loading }: {
           void submit({ session_ids: sourceIds, target_skill: target.name, connection_id: target.connection });
         }
       }}>
-        <p className="text-sm text-muted-foreground">挑选值得复用的会话，提炼其中的协作方式、做法和结果检查。生成的经验需审核后发布。</p>
-        <label className="block space-y-1 text-sm font-medium">
-          <span>会话归档 ID（最多 10 条）</span>
-          <textarea rows={3} value={ids} onChange={event => setIds(event.target.value)}
-            placeholder="一行一个 ID，也可用逗号分隔"
-            className="block w-full resize-y rounded-md border border-input bg-background p-2 font-mono text-sm" />
-        </label>
+        <h3 className="text-base font-semibold">从历史会话提炼</h3>
+        <p className="text-sm text-muted-foreground">
+          自动提炼只使用实际用到最新版 Skill 的会话。这里可以手动选取旧版本会话，提炼结果进入目标 Skill 的待发布候选。
+        </p>
         <label className="block space-y-1 text-sm font-medium">
           <span>目标 Skill</span>
-          <select value={targetKeyValue} onChange={event => setTargetKey(event.target.value)}
-            className="block w-full rounded-md border border-input bg-background p-2 text-sm">
+          <select value={targetKeyValue} onChange={event => {
+            const next = targets.find(item => targetKey(item) === event.target.value);
+            if (target && next && target.connection !== next.connection) setIds("");
+            setTargetKey(event.target.value);
+          }} className="block w-full rounded-md border border-input bg-background p-2 text-sm">
             <option value="">{loading ? "正在读取 Skill…" : "选择已发布的 Skill"}</option>
             {targets.map(item => <option key={targetKey(item)} value={targetKey(item)}>
               {item.name} · {item.source}
             </option>)}
           </select>
+        </label>
+        <Button type="button" variant="outline" size="sm" disabled={!target} aria-expanded={showArchives && !!target}
+          onClick={() => setShowArchives(value => !value)}>
+          {showArchives ? "收起历史归档" : "浏览历史归档"}
+        </Button>
+        {target && showArchives && <HistoricalExperienceSources key={target.connection}
+          connection={target.connection} selected={sourceIds} onToggle={id =>
+            setIds((sourceIds.includes(id) ? sourceIds.filter(value => value !== id) : [...sourceIds, id]).join("\n"))
+          } />}
+        <label className="block space-y-1 text-sm font-medium">
+          <span>会话归档 ID（最多 10 条）</span>
+          <textarea rows={3} value={ids} onChange={event => setIds(event.target.value)}
+            placeholder="一行一个 ID，也可用逗号分隔"
+            className="block w-full resize-y rounded-md border border-input bg-background p-2 font-mono text-sm" />
         </label>
         <Button type="submit" size="sm" disabled={submitting || !target || !sourceIds.length || sourceIds.length > 10}>
           {submitting ? "正在提交…" : "开始提炼"}

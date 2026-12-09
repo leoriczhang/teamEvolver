@@ -95,7 +95,7 @@ async def summarize(llm, runs):
         for attempt in range(2):
             raw = await llm.chat(
                 messages, response_format={"type": "json_object"}, max_tokens=8192,
-                total_timeout_seconds=150, trace_name="skill.evolution.daily_report",
+                trace_name="skill.evolution.daily_report",
             )
             try:
                 groups = _validated_groups(raw, batch)
@@ -218,7 +218,7 @@ async def _ask(llm, prompt, kind, references, *, omit=()):
     for attempt in range(2):
         raw = await llm.chat(
             messages, response_format={"type": "json_object"}, max_tokens=4096,
-            total_timeout_seconds=90, trace_name=f"skill.evolution.daily_brief.{kind}",
+            trace_name=f"skill.evolution.daily_brief.{kind}",
         )
         try:
             return _validate(raw, kind, references)

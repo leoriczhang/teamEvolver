@@ -39,14 +39,8 @@ class EmbeddedReplayGateway:
             raise ValueError(
                 "Embedded Skill gateway cannot materialize a Memory treatment"
             )
-        interactions = max(
-            1,
-            int(
-                max_interactions
-                or spec.limits.get("max_interactions")
-                or DEFAULT_REPLAY_CONFIG["max_interactions"]
-            ),
-        )
+        interactions = int(max_interactions if max_interactions is not None else
+                           spec.limits.get("max_interactions", DEFAULT_REPLAY_CONFIG["max_interactions"]))
         result = self.evaluator(
             spec.run_id,
             job=skill_job_from_spec(spec),
@@ -117,7 +111,7 @@ class HostReplayGateway:
 
         pinned = replace(spec, limits={
             **spec.limits, "timeout_seconds": timeout_seconds,
-            "max_interactions": max_interactions or spec.limits.get(
+            "max_interactions": max_interactions if max_interactions is not None else spec.limits.get(
                 "max_interactions", DEFAULT_REPLAY_CONFIG["max_interactions"],
             ),
         })
@@ -141,7 +135,7 @@ class HostReplayGateway:
             if prior not in statuses:
                 continue
             report = (self.judge or judge_checklist)(
-                harness={**self.host.judge_harness(), "timeout_seconds": 120},
+                harness=self.host.judge_harness(),
                 checklist=copy.deepcopy(case["checks"]), interactions=branch.get("interactions") or [],
                 messages=branch.get("messages") or [], artifacts=branch.get("artifacts") or [],
             )
@@ -153,19 +147,22 @@ class HostReplayGateway:
                 complete = report["all_satisfied"] and not blocked
                 limit = branch.get("interaction_limit")
                 turns = len(branch.get("interactions") or [])
+                pending = bool(report.get("unassessed_count"))
                 needs_continuation = (
-                    not complete and not blocked
-                    and (type(limit) is not int or turns < limit)
+                    bool(report["unmet_ids"] or report["unassessed_ids"]) and not blocked
+                    and (type(limit) is not int or not limit or turns < limit)
                 )
                 if needs_continuation:
                     status = "execution_incomplete"
                 else:
-                    status = "external_blocked" if blocked else "completed" if complete else "checklist_incomplete"
+                    status = ("external_blocked" if blocked else "completed" if complete else
+                              "assessment_pending" if pending else "checklist_incomplete")
                 branch.update(completed=complete, status=status,
                               external_blocked=blocked, blocking_conditions=report.get("blocking_conditions") or [],
-                              assessment_status="completed",
+                              assessment_status="pending" if status == "assessment_pending" else "completed",
                               stop_reason=("execution_resume_required" if needs_continuation else
-                                           "external_blocked" if blocked else "assessment_completed"),
+                                           "external_blocked" if blocked else
+                                           "checklist_evidence_unavailable" if pending else "assessment_completed"),
                               ok=True)
                 branch.pop("error_code", None)
             elif prior == "external_blocked" and (branch.get("checklist_report") or {}).get("judge") not in {

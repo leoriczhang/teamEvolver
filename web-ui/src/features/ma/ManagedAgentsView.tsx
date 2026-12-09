@@ -181,7 +181,7 @@ export default function ManagedAgentsView({ active, canManage = false }: { activ
             <Input className="w-[240px]" aria-label="补采 Session ID" placeholder="Session ID（留空按时间扫描）"
               value={sessionIds} onChange={e => setSessionIds(e.target.value)} />
             <Button size="sm" disabled={busy} onClick={() => run("collect")}>补采会话</Button>
-            <a className="ml-auto text-xs text-accent underline" href="?view=dashboard&tab=candidates">查看 Candidate 评审 →</a>
+            <a className="ml-auto text-xs text-accent underline" href="?view=candidates">查看候选 →</a>
           </div>}
           <div role="tablist" aria-label="连接详情" className="flex gap-5 border-b">
             {(["resources", "sessions", "releases", "prompts"] as const).filter(value => value !== "prompts" || canManage).map((value, index) =>

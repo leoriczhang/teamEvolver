@@ -9,7 +9,7 @@ from ..llm import configure_tenant_model_capacity
 from ..tenants.registry import TenantContext, reset_current_tenant, set_current_tenant
 from .capacity import read_capacity
 from .leases import LeaseGuard
-from .worker import run_worker
+from .worker import WorkerLane, run_lane
 
 logger = logging.getLogger(__name__)
 OWNER_RESOURCE = "runtime:tenant-worker"
@@ -50,35 +50,29 @@ async def _owned_lanes(services, tenant, owner, stop, handle, guard, report, ref
                 if not await guard.heartbeat(conn, handle, lease_seconds=OWNER_LEASE_SECONDS):
                     raise RuntimeError("tenant worker ownership lease lost")
             _, capacity = await read_capacity(services, tenant)
-            configure_tenant_model_capacity(tenant, capacity.llm_max_concurrency, capacity.llm_queue_capacity)
-            desired = {} if stop.is_set() else {
-                (name, index): kinds
-                for name, (kinds, count) in capacity.lanes(services.registry.kinds()).items()
-                for index in range(count)
-            }
-            shrinking = {
-                name for name, _ in lanes
-                if sum(key[0] == name for key in lanes) > sum(key[0] == name for key in desired)
-            }
-            for key, (task, lane_stop) in list(lanes.items()):
-                if key not in desired or key[0] in shrinking:
-                    lane_stop.set()  # shrink/disable drains existing attempts before freeing ownership
+            configure_tenant_model_capacity(tenant, capacity.llm_max_concurrency, capacity.llm_queue_capacity,
+                                            capacity.llm_request_timeout_seconds)
+            desired = {} if stop.is_set() else capacity.lanes(services.registry.kinds())
+            for key, (task, lane_stop, lane) in list(lanes.items()):
+                if key not in desired:
+                    lane_stop.set()
+                else:
+                    lane.kinds, lane.limit = desired[key]
                 if task.done():
                     task.result()
                     lanes.pop(key)
                     health.pop(key, None)
-            for key, kinds in desired.items():
+            for key, (kinds, limit) in desired.items():
                 if key in lanes:
-                    continue  # a draining slot still counts until its handler finishes
-                if any(slot[0] == key[0] and lane_stop.is_set() for slot, (_, lane_stop) in lanes.items()):
-                    continue  # do not refill while a retired slot still consumes the old budget
+                    continue
                 lane_stop = asyncio.Event()
+                lane = WorkerLane(kinds, limit)
                 health[key] = True
-                lanes[key] = (asyncio.create_task(run_worker(
-                    services, owner_id=f"{owner}:{tenant}:{key[0]}-{key[1]}",
-                    stop_event=lane_stop, tenants=(tenant,), kinds=kinds, schedule_tasks=False,
+                lanes[key] = (asyncio.create_task(run_lane(
+                    services, owner_id=f"{owner}:{tenant}:{key}",
+                    stop_event=lane_stop, tenant=tenant, lane=lane,
                     on_health=lambda healthy, key=key: lane_health(key, healthy),
-                ), name=f"tenant-{tenant}-{key[0]}-{key[1]}"), lane_stop)
+                ), name=f"tenant-{tenant}-{key}"), lane_stop, lane)
             if stop.is_set():
                 scheduler_stop.set()
                 if not lanes:
@@ -89,10 +83,10 @@ async def _owned_lanes(services, tenant, owner, stop, handle, guard, report, ref
     finally:
         scheduler_stop.set()
         scheduler.cancel()
-        for task, lane_stop in lanes.values():
+        for task, lane_stop, _ in lanes.values():
             lane_stop.set()
             task.cancel()
-        await asyncio.gather(scheduler, *(task for task, _ in lanes.values()), return_exceptions=True)
+        await asyncio.gather(scheduler, *(task for task, _, _ in lanes.values()), return_exceptions=True)
 
 
 async def _tenant_worker(services, tenant, owner, stop, report, refresh):

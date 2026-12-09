@@ -210,7 +210,7 @@ export default function ExperienceLibraryView({ active, canManage = false }: { a
         <div className="workspace-hero-actions">
           {canManage && <Button variant={showDistill ? "secondary" : "default"} size="sm"
             aria-expanded={showDistill} onClick={() => setShowDistill(value => !value)}>
-            {showDistill ? "收起提炼任务" : "从会话提炼经验"}
+            {showDistill ? "收起历史提炼" : "从历史会话提炼"}
           </Button>}
           <Button variant="outline" size="sm" onClick={() => setRefresh(value => value + 1)} disabled={loading}>
             <RefreshCw aria-hidden="true" className="size-4" />刷新
@@ -258,6 +258,11 @@ export default function ExperienceLibraryView({ active, canManage = false }: { a
                   </summary>
                   <div className="ml-4 mt-3">
                     <MarkdownDocument content={draft.markdown} />
+                    {draft.target_candidate_id && (
+                      <a className="workspace-related-link mb-2" href={`?view=candidates&candidate=${encodeURIComponent(draft.target_candidate_id)}`}>
+                        打开所属候选
+                      </a>
+                    )}
                     <ul className="mb-3 text-xs text-muted-foreground" aria-label="来源轮次">
                       {draft.sources.map((source, idx) => (
                         <li key={`${source.session_id}:${source.turn}:${idx}`}>

@@ -136,19 +136,14 @@ def review_bundle(published, notes, *, max_file_bytes, add_entry=False):
     return bundle, "ready_for_review"
 
 
-async def rewrite_experience(llm, notes, *, concurrency=8):
+async def rewrite_experience(llm, notes):
     """Batch unique inputs, retry rejected rows individually, and report failures."""
     inputs = dict(enumerate(sorted(set(notes))))
-    gate = asyncio.Semaphore(concurrency)
     output, rejected = {}, {}
 
     async def review(ids, retry=True):
         try:
-            async with gate:
-                rows = await _ask(
-                    llm, REWRITE, {"notes": [{"id": str(i), "markdown": inputs[i]} for i in ids]},
-                    "notes", timeout_seconds=90,
-                )
+            rows = await _ask(llm, REWRITE, {"notes": [{"id": str(i), "markdown": inputs[i]} for i in ids]}, "notes")
         except (TimeoutError, MethodologyOutputError, RuntimeError) as exc:
             rows = []
             reason = type(exc).__name__

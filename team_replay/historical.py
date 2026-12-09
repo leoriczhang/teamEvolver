@@ -1,22 +1,23 @@
 """Checkpointed historical comparison: only the Candidate executes in MA."""
 from __future__ import annotations
 
-import asyncio
 import copy
 from dataclasses import replace
 
 import httpx
 
 from teamEvolver.managed_agents import MAError
+from teamEvolver.runtime.blocking import run_blocking
 from teamEvolver.storage.artifacts import deduplicate_artifacts
 
 from ._util import stable_hash
+from .config import DEFAULT_REPLAY_CONFIG
 from .datasets.delivery_admission import assistant_reply
 from .engine import make_context, treatment_for_case
 from .hooks import RUNTIME_METRICS, validate_observation
-from .judging import judge_checklist, render_user_feedback
+from .judging import judge_checklist, original_user_turns, plan_user_followup, render_user_feedback
 from .metrics import compare_efficiency
-from .policy import normalize_checklist_report
+from .policy import DISCLOSURE_POLICY, normalize_checklist_report
 
 POLL_SECONDS = 600
 UNASSESSED = {None, "", "unavailable", "not_run"}
@@ -82,12 +83,13 @@ async def historical_step(spec, case, *, factory, harness, run_id, state, save, 
     context = make_context("candidate", treatment_for_case(spec.candidate.payload, case), case, source, 0,
                            snapshot=provenance.get("context_snapshot") or {})
     context = replace(context, request_id="replay_" + stable_hash([run_id, case["case_id"]])[:32])
-    state = copy.deepcopy(state or {"phase": "prepare", "prompt": case["query"], "turn": 1, "rounds": []})
+    state = copy.deepcopy(state or {"phase": "prepare", "prompt": case["query"], "turn": 1, "rounds": [],
+                                    "disclosure_policy": DISCLOSURE_POLICY})
     session = None
     report = {}
 
     async def transport(name, *args):
-        return await asyncio.to_thread(getattr(session, name), *args)
+        return await run_blocking(getattr(session, name), *args)
 
     def final_interaction(branch):
         response = (
@@ -96,9 +98,9 @@ async def historical_step(spec, case, *, factory, harness, run_id, state, save, 
         )
         return [{"prompt": case["query"], "response": response}]
 
-    async def assess(branch):
-        report = await asyncio.to_thread(
-            judge or judge_checklist, harness={**harness, "timeout_seconds": 120},
+    async def assess(branch, previous=None):
+        report = await run_blocking(
+            judge or judge_checklist, harness={**harness, "previous_checklist_report": previous},
             checklist=case["checks"], interactions=final_interaction(branch) if final_only else branch["interactions"],
             messages=[] if final_only else branch["messages"], artifacts=branch["artifacts"],
         )
@@ -107,7 +109,7 @@ async def historical_step(spec, case, *, factory, harness, run_id, state, save, 
         )
 
     try:
-        session = await asyncio.to_thread(factory.open, context)
+        session = await run_blocking(factory.open, context)
         if state["phase"] == "prepare":
             state.update(remote=await transport("prepare_detached"), phase="submit")
             await save(state)
@@ -131,25 +133,38 @@ async def historical_step(spec, case, *, factory, harness, run_id, state, save, 
             state.update(phase="judge", judge_attempts=0)
             await save(state)
         branch = _candidate(state)
-        report = state.get("report") if state["phase"] == "finalize" else await assess(branch)
-        limit = max(1, min(20, int(spec.limits.get("max_interactions") or 6)))
+        finalizing = state["phase"] == "finalize"
+        report = state["report"] if finalizing else await assess(branch, state.get("previous_report"))
+        limit = int(spec.limits.get("max_interactions", DEFAULT_REPLAY_CONFIG["max_interactions"]))
         if report.get("judge") in UNASSESSED:
             state["judge_attempts"] = state.get("judge_attempts", 0) + 1
             if state["judge_attempts"] < 3:
                 await save(state)
                 return None
-        elif (not final_only and not report["all_satisfied"]
-              and not report.get("external_blocked") and state["turn"] < limit):
-            unmet = set(report["unmet_ids"])
-            selected = [item for item in case["checks"] if item["id"] in unmet][:4]
-            followup = await asyncio.to_thread(
+        elif (not finalizing and not report["all_satisfied"] and not report.get("external_blocked")
+              and (not limit or state["turn"] < limit)):
+            selected, selection = await run_blocking(
+                plan_user_followup, harness=harness, original=original_user_turns(case, source),
+                interactions=branch["interactions"], initial_request=case["query"],
+                checklist=case["checks"], report=report, disclosed_ids=set(state.get("disclosed_ids") or []),
+            )
+            followup = await run_blocking(
                 feedback or render_user_feedback, harness=harness, response=branch["final_response"],
                 positive_observations=report["positive_observations"], selected_items=selected,
                 disclosed_requirements=state.get("disclosed") or [], round_number=state["turn"] + 1,
                 initial_request=case["query"],
             )
-            state.setdefault("disclosed", []).extend(item["text"] for item in selected)
-            state.update(prompt=followup, turn=state["turn"] + 1, phase="submit")
+            disclosed_ids = set(state.get("disclosed_ids") or [])
+            for item in selected:
+                if item["id"] not in disclosed_ids:
+                    state.setdefault("disclosed", []).append(item["text"])
+                    disclosed_ids.add(item["id"])
+            state["disclosed_ids"] = sorted(disclosed_ids)
+            state.setdefault("disclosures", []).append({
+                "after_turn": state["turn"], "ids": [item["id"] for item in selected],
+                "message": followup, "selection": selection,
+            })
+            state.update(prompt=followup, turn=state["turn"] + 1, phase="submit", previous_report=report)
             await save(state)
             await transport("restore_detached", state["remote"], state["turn"])
             state.update(accepted_ids=await transport("submit_detached", followup), phase="waiting")
@@ -189,9 +204,11 @@ def _candidate(state):
     return {
         "branch": "candidate", "session_id": remote.get("session_id", ""),
         "source": "candidate_replay", "execution_snapshot": remote.get("execution_snapshot") or {},
+        "disclosure_policy": state.get("disclosure_policy"),
         "messages": [m for turn in rounds for m in turn["messages"]],
         "interactions": [{k: turn[k] for k in ("prompt", "response", "trace_id", "metrics")} for turn in rounds],
         "artifacts": deduplicate_artifacts([item for turn in rounds for item in turn["artifacts"]]),
+        "disclosures": state.get("disclosures") or [],
         "interaction_turns": len(rounds), "final_response": rounds[-1]["response"] if rounds else "",
         **{key: sum(t["metrics"][key] for t in rounds) for key in RUNTIME_METRICS
            if rounds and all(key in t["metrics"] for t in rounds)},
@@ -213,7 +230,7 @@ def _failure(case, state, error):
 
 def _result(spec, case, baseline, candidate, report):
     blocked = bool(report.get("external_blocked"))
-    available = report.get("judge") not in UNASSESSED
+    available = report.get("judge") not in UNASSESSED and not report.get("unassessed_count")
     completed = _passed(report)
     candidate.update(checklist_report=report, completed=completed, ok=True,
                      status=("completed" if completed else "external_blocked" if blocked
@@ -223,7 +240,8 @@ def _result(spec, case, baseline, candidate, report):
     # Do not use the comparison to claim a causal efficiency improvement.
     efficiency = compare_efficiency(baseline, candidate, checklists=checklists)
     original = checklists["baseline"]
-    baseline_known = original.get("judge") not in UNASSESSED and not original.get("external_blocked")
+    baseline_known = (original.get("judge") not in UNASSESSED and not original.get("external_blocked")
+                      and not original.get("unassessed_count"))
     winner = ("tie" if baseline["completed"] else "candidate") if completed and baseline_known else "inconclusive"
     verdict = "accept" if completed else "reject" if available and not blocked else "inconclusive"
     return {

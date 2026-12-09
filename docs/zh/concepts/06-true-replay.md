@@ -9,8 +9,8 @@ True Replay 对每个 Test Dataset Case 打开相互隔离的 Baseline 与 Candi
 1. 租户绑定的 ReplayAdapterFactory 打开独立会话；第一轮只发送数据集 query。
 2. 收集真实 Agent 回复、轨迹、产物和指标（`AgentObservation`）。
 3. 独立裁判（`team_replay/judging.py:judge_checklist`）按 Checklist 给出逐项证据，判定完成门禁。
-4. 未完成时，`team_replay/policy.py:select_disclosure_items` 确定性选择本轮允许披露的未满足项（默认每批 4 项），独立用户模拟器（`render_user_feedback`）生成自然反馈。
-5. 反馈写入 user 历史并继续执行，直到所有条目都有满足证据。`max_interactions` 和超时只是执行保护；触发保护时保存未完成证据并关闭会话，不进入效率比较。
+4. 未通过时，Judge 结合原用户逐轮的 Query、回放中已提出的要求和最新验收证据，从未通过项中选择本轮追问，没有固定条数。独立用户模拟器只收到选中的要求；对确认的缺陷要求修改，对证据不足的项目要求补交可核验的成品。
+5. 在同一会话继续交互，所有项目都有通过证据才完成。默认不限轮数；主动取消、达到显式上限或发生阻断执行的故障时，保存未完成结果，不进入效率比较。
 
 客户适配器接触不到 Checklist、裁判状态或未披露要求。反馈只表达当前目标与缺口，不含条目 ID、评分和 A/B 内部用语。裁判不可用时 fail closed。
 
@@ -56,7 +56,9 @@ True Replay 对每个 Test Dataset Case 打开相互隔离的 Baseline 与 Candi
 
 Candidate 验证逐 Case 写入检查点，按 `replay.concurrency`（1–2）并发执行 Case；每个 Case 的 Baseline 与 Candidate 并行执行。`GET /api/replays/skill/{run_id}` 返回 `total`、`completed`、`succeeded`、`failed` 及逐 Case 状态。分支超时记为失败并继续其他 Case，重领不重复执行已记录的 Case。绑定新 Adapter 不会自动重跑历史候选；需再次提交候选 `evaluate`，受理时固定新 revision。
 
-Candidate 验证使用 2 个当次 Case 和最多 3 个历史 Case。当次 Case 由模型从至少 2 条不同 Session 中归纳典型共性任务模式，每个 Case 包含 6–8 条 Checklist，不逐条复制全部 Session。历史池包含进化数据集和标记 `metadata.enabled_for_evolution` 的回归集；普通实验集不进入验证。历史采样不重复、排除与当次相同的任务，优先覆盖不同数据集；不足 3 条时使用全部可用 Case。数据集 revision、材料和采样结果在受理时冻结，Worker 重试不重新采样。
+数据集目录分为「历史回归数据集」和「候选来源数据集」。历史回归集用于确认既有表现是否退化。具备 MA 来源的开放 Candidate 会由 Worker 按候选 ID、revision 和文件树自动准备来源集：只从候选直接引用的 Session 或变更文件引用的证据取材，保留真实请求，模型生成并核对独立 Checklist。来源集不套用历史回归自动纳入的三轮交付条件；缺少原材料或不能核实的引用会列为未覆盖。新 revision 生成新数据集，旧记录保留。
+
+正式的受控验证固定当次来源集，再从独立历史回归集中抽取最多三条同 Skill、同 MA 连接的可回放原题，排除候选曾引用的 Session 和重复用例。两组结果分别展示；等待来源集时不启动回放，缺少一类或有未覆盖来源时不能判定双线验收通过。正式验证保留现有 A/B 门禁，两支使用相同真实任务、材料和 Checklist；旧 Session 不接收消息。Worker 重试复用固定的数据集版本和采样结果。
 
 候选评审详情的“所有数据集回放内容”展示每个数据集的结论、三项效率指标、全部 Case 的 A/B 对话、Checklist 证据、工具轨迹和产物。`replay.datasets` 保存逐数据集结果与冻结输入，`replay.sampling` 保存采样数量。
 
@@ -68,7 +70,7 @@ Candidate 验证使用 2 个当次 Case 和最多 3 个历史 Case。当次 Case
 | --- | --- | --- |
 | `concurrency` | 2 | 每租户同时运行的 Replay 槽位，由 `resource_leases` 控制 |
 | `timeout_seconds` | 0 | 单分支总时限；0 表示不设截止，正值至少 30 秒 |
-| `max_interactions` | 20 | 单分支保护上限；完成后立即停止，达到上限未完成则结论未定 |
+| `max_interactions` | 0 | 0 表示不限轮数；可设置正整数轮数，达到上限也不将未通过项算完成 |
 | `llm_model_id` | 空 | 裁判与用户模拟器使用的模型，空则用租户模型配置 |
 
 配置中不允许出现 Key 或密码类字段。
@@ -85,7 +87,7 @@ Candidate 验证使用 2 个当次 Case 和最多 3 个历史 Case。当次 Case
 | `checks` | Checklist 项：`id`、`text`、`kind`（`output` / `trajectory`），可选 `polarity: must_not` |
 | `materials` | 输入文件 |
 | `provenance` | 来源 Session 等 |
-| `replay` | 可选 `progressive_disclosure.batch_size` |
+| `replay` | 原有 `progressive_disclosure.batch_size` 仅用于旧数据集兼容，不限制新回放的追问数量 |
 
 数据集保存为不可变 revision（`dataset_revisions`），编辑使用 `expected_revision` 乐观锁。接口见 [ReplayAdapterFactory 与 Replay API](../api/05-replay-branch.md)。
 

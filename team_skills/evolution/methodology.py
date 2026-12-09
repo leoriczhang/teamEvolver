@@ -30,7 +30,7 @@ class MethodologyOutputError(ValueError):
     """The model did not satisfy the requested evidence response shape."""
 
 
-async def _ask(llm, system, payload, key, *, timeout_seconds=240, max_tokens=8192, chat_options=None):
+async def _ask(llm, system, payload, key, *, max_tokens=8192, chat_options=None):
     messages = [
         {"role": "system", "content": system},
         {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
@@ -38,7 +38,7 @@ async def _ask(llm, system, payload, key, *, timeout_seconds=240, max_tokens=819
     for attempt in range(2):
         raw = await llm.chat(
             messages, response_format={"type": "json_object"}, max_tokens=max_tokens,
-            total_timeout_seconds=timeout_seconds, trace_name=f"skill.evolution.methodology.{key}",
+            trace_name=f"skill.evolution.methodology.{key}",
             **(chat_options or {}),
         )
         try:
@@ -64,67 +64,108 @@ def _text(row, key, limit=500):
     return value.strip()[:limit] if isinstance(value, str) else ""
 
 
-async def _extract(llm, sources):
-    turns = {sid: {r["turn"]: r["text"] for r in user_turns(s)} for sid, s in sources.items()}
-    result, seen = {sid: [] for sid in sources}, set()
+async def _extract_batch(llm, batch):
+    available = {(sid, turn): text for sid, turn, text, _ in batch}
+    result, seen = {key: [] for key in available}, set()
     per_turn = Counter()
-    rows = [(sid, turn, text) for sid, index in turns.items() for turn, text in index.items()]
-    # Bound prompts by actual characters even for very long conversations.
+    turns = [{"session_id": sid, "turn": turn, "text": text, "main_task_summary": summary}
+             for sid, turn, text, summary in batch]
+    for row in await _ask(llm, EXTRACT, {"user_turns": turns}, "signals"):
+        sid, turn = _text(row, "session_id", 220), row.get("turn")
+        quote, signal, kind = (_text(row, key) for key in ("quote", "signal", "kind"))
+        if (type(turn) is not int or (sid, turn) not in available or not quote or not signal
+                or quote not in available[sid, turn] or kind not in {"requirement", "correction", "acceptance"}):
+            continue
+        key = (sid, turn, quote, " ".join(signal.casefold().split()))
+        if key in seen or per_turn[(sid, turn)] >= MAX_SIGNALS_PER_TURN:
+            continue
+        seen.add(key)
+        per_turn[(sid, turn)] += 1
+        result[sid, turn].append({"session_id": sid, "turn": turn, "quote": quote, "signal": signal, "kind": kind})
+    return [result[sid, turn] for sid, turn, _, _ in batch]
+
+
+def _batches(rows):
     batch, chars = [], 0
-    batches = []
-    for sid, turn, text in rows:
+    for row in rows:
+        text = row[2]
         if batch and (len(batch) >= BATCH_SIZE or chars + len(text) > 8500):
-            batches.append(batch)
+            yield batch
             batch, chars = [], 0
-        batch.append({"session_id": sid, "turn": turn, "text": text,
-                      "main_task_summary": str(sources[sid].get("_summary") or "")[:300]})
+        batch.append(row)
         chars += len(text)
     if batch:
-        batches.append(batch)
-    for batch in batches:
-        available = {(r["session_id"], r["turn"]) for r in batch}
-        for row in await _ask(llm, EXTRACT, {"user_turns": batch}, "signals"):
-            sid, turn = _text(row, "session_id", 220), row.get("turn")
-            quote, signal, kind = (_text(row, key) for key in ("quote", "signal", "kind"))
-            if (type(turn) is not int or (sid, turn) not in available or not quote or not signal
-                    or quote not in turns[sid][turn] or kind not in {"requirement", "correction", "acceptance"}):
-                continue
-            key = (sid, turn, quote, " ".join(signal.casefold().split()))
-            if key in seen or per_turn[(sid, turn)] >= MAX_SIGNALS_PER_TURN:
-                continue
-            seen.add(key)
-            per_turn[(sid, turn)] += 1
-            result[sid].append({"session_id": sid, "turn": turn, "quote": quote, "signal": signal, "kind": kind})
-    return result
+        yield batch
 
 
 class TurnSignalCache:
-    """Overlapping Skill groups share one extraction per immutable Session."""
-    def __init__(self):
-        self.lock = asyncio.Lock()
+    """Share in-flight turns between groups and retain each successful batch."""
+    def __init__(self, checkpoint=None):
+        self.checkpoint = checkpoint
         self.signals = {}
+        self.inflight = {}
+
+    async def _load(self, llm, batch):
+        try:
+            if self.checkpoint is None:
+                rows = await _extract_batch(llm, batch)
+            else:
+                rows = await self.checkpoint(batch, lambda missing: _extract_batch(llm, missing), EXTRACT)
+            self.signals.update(zip(batch, rows, strict=True))
+        finally:
+            for row in batch:
+                self.inflight.pop(row, None)
 
     async def get(self, llm, sources):
-        async with self.lock:
-            uncached = {sid: s for sid, s in sources.items() if sid not in self.signals}
-            if uncached:
-                self.signals.update(await _extract(llm, uncached))
-            return [signal for sid in sources for signal in self.signals[sid]]
+        rows = list(dict.fromkeys((sid, turn["turn"], turn["text"], str(s.get("_summary") or "")[:300])
+                                  for sid, s in sources.items() for turn in user_turns(s)))
+        # Claim all missing turns before yielding to any other group.
+        for batch in _batches(row for row in rows if row not in self.signals and row not in self.inflight):
+            task = asyncio.create_task(self._load(llm, batch))
+            task.add_done_callback(lambda done: None if done.cancelled() else done.exception())
+            self.inflight.update(dict.fromkeys(batch, task))
+        pending = {self.inflight[row] for row in rows if row in self.inflight}
+        if pending:
+            outcomes = await asyncio.gather(*(asyncio.shield(task) for task in pending), return_exceptions=True)
+            for outcome in outcomes:
+                if isinstance(outcome, BaseException):
+                    raise outcome
+        return [signal for row in rows for signal in self.signals[row]]
+
+    async def close(self):
+        pending = set(self.inflight.values())
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
 
 
 async def discover(llm, *, name, sessions, min_sessions, min_users, signal_cache=None):
+    required_sessions = max(2, min_sessions)
     sources = {s["session_id"]: s for s in sessions if user_turns(s)}
-    if len({independent_session_id(s) for s in sources.values()}) < 2:
+    if len({independent_session_id(s) for s in sources.values()}) < required_sessions:
         return []
-    extracted = await (signal_cache or TurnSignalCache()).get(llm, sources)
+    if signal_cache is None:
+        local = TurnSignalCache()
+        try:
+            extracted = await local.get(llm, sources)
+        finally:
+            await local.close()
+    else:
+        extracted = await signal_cache.get(llm, sources)
     signals = {f"s{i}": {**row, "signal_id": f"s{i}"} for i, row in enumerate(extracted, 1)}
-    if len({independent_session_id(sources[r["session_id"]]) for r in signals.values()}) < 2:
+    if len({independent_session_id(sources[r["session_id"]]) for r in signals.values()}) < required_sessions:
         return []
+    user_keys = {sid: evidence_user(source.get("user_alias"), source) for sid, source in sources.items()}
+    labels = {key: f"user-{i}" for i, key in enumerate(sorted(set(user_keys.values()) - {""}), 1)}
     index = [{**r, "quote": r["quote"][:320], "signal": r["signal"][:240],
               "parent": independent_session_id(sources[r["session_id"]]),
+              "user": labels.get(user_keys[r["session_id"]]),
               "has_replay_source": bool(sources[r["session_id"]].get("turns"))}
              for r in signals.values()]
-    proposed = await _ask(llm, CLUSTER, {"skill": name, "signals": index}, "methods")
+    system = CLUSTER.replace("__METHOD_MIN_SESSIONS__", str(required_sessions)).replace(
+        "__MIN_GROUP_USERS__", str(min_users),
+    )
+    proposed = await _ask(llm, system, {"skill": name, "signals": index}, "methods")
     methods = []
     for row in proposed:
         identifiers = row.get("signal_ids")
@@ -133,19 +174,26 @@ async def discover(llm, *, name, sessions, min_sessions, min_users, signal_cache
         evidence = [signals[i] for i in dict.fromkeys(i for i in identifiers if isinstance(i, str) and i in signals)]
         relevant = [sources[r["session_id"]] for r in evidence]
         parents = {independent_session_id(s) for s in relevant}
-        users = {user for s in relevant if (user := evidence_user(s.get("user_alias"), s))}
+        users = {user_keys[r["session_id"]] for r in evidence} - {""}
         fields = {key: _text(row, key) for key in ("when", "procedure", "acceptance")}
-        if (len(parents) < max(2, min_sessions) or not all(fields.values())
+        if (len(parents) < required_sessions or not all(fields.values())
                 or not any(s.get("turns") for s in relevant)):
             continue
-        if len(users) >= max(2, min_users):
-            scope = "cross_user"
+        if len(users) >= max(1, min_users):
+            scope = "cross_user" if len(users) > 1 else "cross_session_single_user"
         elif not users and all(p.startswith("ma:") for p in parents):
             scope = "cross_session_identity_unknown"
         else:
             continue
+        # Keep at least one row per distinct user and Session before trimming
+        # repeated signals so higher thresholds remain provable in the plan.
+        by_user = {user_keys[r["session_id"]]: r for r in evidence if user_keys[r["session_id"]]}
+        by_parent = {independent_session_id(sources[r["session_id"]]): r for r in evidence}
+        chosen = {r["signal_id"]: r for r in [*by_user.values(), *by_parent.values()]}
         methods.append({"methodology_id": f"method-{len(methods) + 1}", **fields,
-                        "identity_scope": scope, "evidence": evidence[:16]})
+                        "identity_scope": scope, "min_sessions": required_sessions,
+                        "min_users": min_users if scope != "cross_session_identity_unknown" else 0,
+                        "evidence": list(chosen.values())[:max(16, required_sessions + min_users)]})
         if len(methods) == 6:
             break
     return methods
