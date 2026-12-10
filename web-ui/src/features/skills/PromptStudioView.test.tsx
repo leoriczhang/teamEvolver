@@ -13,6 +13,59 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+it("previews a historical version without changing the editor and explicitly activates it", async () => {
+  const url = "/api/skill-evolution/prompts/experience_manual";
+  const versions = [{version: 2, name: "新版", body: "第二版正文"}, {version: 1, name: "首版", body: "第一版正文"}];
+  const writes: unknown[] = [];
+  let active = 2;
+  vi.mocked(api).mockImplementation(async (path, init) => {
+    if (path === "/api/skill-evolution/pipeline") return {nodes: [], edges: []};
+    if (path === "/api/skill-evolution/prompts") return {prompts: [{id: "experience_manual", label: "经验提炼"}]};
+    if (path === "/api/skill-evolution/settings") return {revision: 4, evolve: {}, validation: {}};
+    if (path === "/api/skill-evolution/session-samples?limit=50") return {sessions: []};
+    if (path !== url) throw Error(String(path));
+    if (init?.method === "PUT") {
+      const body = JSON.parse(String(init.body));
+      writes.push(body);
+      if (body.prompt) {
+        active = 3;
+        versions.unshift({version: active, name: body.version_name, body: body.prompt});
+      } else if (body.use_version !== undefined) active = body.use_version;
+      else versions.find(v => v.version === active)!.name = body.version_name;
+    }
+    return {id: "experience_manual", label: "经验提炼", active_version: active, versions, revision: 4,
+      text_only: true, default_prompt: "默认正文", effective_prompt: versions.find(v => v.version === active)?.body};
+  });
+  render(<PromptStudioView active centralizedSettings user={{id: "admin", role: "admin"}} />);
+  const select = await screen.findByLabelText("查看版本");
+  fireEvent.change(select, {target: {value: "1"}});
+  expect(screen.getByDisplayValue("第二版正文")).toBeVisible();
+  expect(screen.getByText("第一版正文")).toBeVisible();
+  expect(writes).toEqual([]);
+  fireEvent.click(screen.getByRole("button", {name: "使用此版本"}));
+  expect(await screen.findByDisplayValue("第一版正文")).toBeVisible();
+  expect(writes).toEqual([{expected_revision: 4, use_version: 1}]);
+  const name = screen.getByRole("textbox", {name: "版本名称"});
+  const save = screen.getByRole("button", {name: "保存并生效"});
+  expect(name).toHaveValue("首版");
+  expect(save).toBeDisabled();
+  fireEvent.change(name, {target: {value: "重命名"}});
+  expect(screen.getByText("仅重命名 v1，不创建新版")).toBeVisible();
+  fireEvent.change(name, {target: {value: ""}});
+  fireEvent.change(screen.getByDisplayValue("第一版正文"), {target: {value: "新正文"}});
+  const date = new Date().toISOString().slice(0, 10);
+  expect(screen.getByText(`将创建 v3 · ${date}`)).toBeVisible();
+  fireEvent.click(screen.getByRole("button", {name: "首版"}));
+  fireEvent.change(screen.getByRole("textbox", {name: "当前生效版本名称"}), {target: {value: "已核验"}});
+  fireEvent.click(screen.getByRole("button", {name: "保存名称"}));
+  expect(await screen.findByRole("button", {name: "已核验"})).toBeVisible();
+  expect(screen.getByDisplayValue("新正文")).toBeVisible();
+  expect(writes[1]).toEqual({expected_revision: 4, version_name: "已核验"});
+  fireEvent.click(save);
+  await waitFor(() => expect(name).toHaveValue(date));
+  expect(writes[2]).toEqual({expected_revision: 4, prompt: "新正文", version_name: date});
+});
+
 it("loads the skill pipeline and prompts for editing", async () => {
   vi.mocked(api).mockImplementation(async (path: string) => {
     if (path === "/api/skill-evolution/pipeline") {

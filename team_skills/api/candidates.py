@@ -747,6 +747,10 @@ def create_router(services, **kwargs):
             command = await EvolutionRepository(tx).command(conn, job_id)
         if command is None:
             raise HTTPException(404, "skill command not found")
-        return {"job_id": job_id, "result": command["result"]}
+        frozen = (command["payload"].get("config") or {}).get("prompt_snapshot", {})
+        return {"job_id": job_id, "result": command["result"], **({
+            "pinned_prompts": {stage: {"version": p["version"], "sha256": p["sha256"]}
+                               for stage, p in frozen.items()}
+        } if frozen else {})}
 
     return router

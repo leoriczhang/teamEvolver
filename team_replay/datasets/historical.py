@@ -5,6 +5,7 @@ import copy
 import json
 from urllib.parse import urlsplit
 
+from teamEvolver.prompt_runtime import selected as selected_prompt
 from teamEvolver.prompts.replay.templates import (
     CANDIDATE_SOURCE_CHECKLIST_ADDENDUM,
     HISTORICAL_CHECKLIST_SEPARATION_SYSTEM,
@@ -72,7 +73,7 @@ async def historical_case(llm, source, skill_name, *, case_id="", methodology_id
     # reasoning can exhaust the deadline before writing the JSON response.
     options = {"extra_body": {"thinking": {"type": "disabled"}}} if host.endswith(".volces.com") else {}
     raw = await llm.chat(
-        [{"role": "system", "content": HISTORICAL_CHECKLIST_SYSTEM +
+        [{"role": "system", "content": selected_prompt("historical_checklist", HISTORICAL_CHECKLIST_SYSTEM) +
           ("\n\n" + CANDIDATE_SOURCE_CHECKLIST_ADDENDUM if candidate_change is not None else "")},
          {"role": "user", "content": json.dumps({
              "turns": turns, "public_input_evidence": verified, "has_shared_storage_mount": shared_storage,
@@ -194,7 +195,8 @@ async def historical_case(llm, source, skill_name, *, case_id="", methodology_id
             query += f"\n{url}"
     else:
         separation = json.loads(await llm.chat(
-            [{"role": "system", "content": HISTORICAL_CHECKLIST_SEPARATION_SYSTEM},
+            [{"role": "system", "content": selected_prompt(
+                "historical_separation", HISTORICAL_CHECKLIST_SEPARATION_SYSTEM)},
              {"role": "user", "content": json.dumps({"query": query, "checks": checks}, ensure_ascii=False)}],
             response_format={"type": "json_object",}, max_tokens=1500,
             trace_name="replay.historical_checklist_separation", **options,

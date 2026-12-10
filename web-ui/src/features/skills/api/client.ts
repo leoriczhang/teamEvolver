@@ -528,6 +528,10 @@ export interface PromptSummary {
 }
 
 export interface PromptDetail extends PromptSummary {
+  revision: number;
+  active_version: number;
+  versions: {version: number; name: string; body: string}[];
+  text_only?: boolean;
   variables?: string[];
   default_prompt: string;
   effective_prompt: string;

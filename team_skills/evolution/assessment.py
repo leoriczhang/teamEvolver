@@ -7,6 +7,7 @@ import json
 from team_replay._util import stable_hash
 from team_skills.config import DEFAULT_SKILLS_CONFIG
 from team_skills.evolution.source_context import source_contract
+from teamEvolver.prompt_runtime import selected
 from teamEvolver.prompts.skills.evolution import (
     ASSESSMENT_SYSTEM as SYSTEM,
 )
@@ -67,7 +68,7 @@ async def assess(job, *, evidence, requested_method, client,
                  timeout_seconds=DEFAULT_SKILLS_CONFIG["assessment_timeout_seconds"]):
     payload = review_input(job, evidence, requested_method)
     raw = await client.chat(
-        [{"role": "system", "content": SYSTEM},
+        [{"role": "system", "content": selected("candidate_assess", SYSTEM)},
          {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}],
         max_tokens=8192, response_format={"type": "json_object"},
         trace_name="skill.candidate.assessment",

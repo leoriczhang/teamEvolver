@@ -41,6 +41,12 @@ async def run_experience(task, services):
     if command["result"] is not None:
         return HandlerResult.succeed(task.task_id)
     payload = command["payload"]
+    from teamEvolver.prompt_runtime import prompt_context
+    with prompt_context(payload.get("config", {})):
+        return await _run_selected(task, services, command, payload)
+
+
+async def _run_selected(task, services, command, payload):
     if payload.get("operation") == "automatic":
         return await _run_automatic(task, services, command)
     config = SkillsModuleConfig(payload["config_revision"], payload["config"])

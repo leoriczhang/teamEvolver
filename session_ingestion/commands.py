@@ -63,11 +63,14 @@ async def accept(services, *, tenant_id, source, external_id, user_id, account_i
     task_id = f"{ingestion_id}:{kind}"
     async with services.tx.tenant_tx(tenant_id) as conn:
         config = await load_session_config(services.extras["config_repo"], conn)
+        capture = services.extras.get("session_prompt_config")
+        prompt_config = await capture(conn) if capture else {}
     payload = IngestionTaskPayload(
         schema_version="session-ingestion.v1", source=source, ingestion_id=ingestion_id, tenant_id=tenant_id,
         external_id=external_id, user_id=user_id, account_id=account_id, config_revision=config.revision,
         adapter_id=adapter_id, adapter_revision=adapter_revision, payload_ref=payload_ref,
         payload_hash=session_payload_hash(session), pull=pull or {},
+        prompt_config=prompt_config,
     )
     await asyncio.to_thread(services.extras["session_payloads"].put_payload_json,
                             payload_ref, payload.to_json(), session)

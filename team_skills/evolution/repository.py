@@ -188,6 +188,9 @@ class EvolutionRepository:
             if existing["request_hash"] != request_hash or existing["kind"] != kind:
                 raise SkillMutationConflict("Idempotency-Key was used for a different command")
             return existing, False
+        if kind in {"skill.evolve", "skill.validate", "skill.experience"} and "config" in payload:
+            from team_skills.prompt_studio.catalog import pin_prompts
+            payload = {**payload, "config": pin_prompts(payload["config"])}
         payload_hash = digest(payload)
         raw = canonical(await JsonSnapshots(self.tx, tenant_id).pack(conn, payload))
         encoded = raw.encode()

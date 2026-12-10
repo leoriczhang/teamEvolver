@@ -125,7 +125,7 @@ class ReplayRepository:
                 continue
             if any(previous.get(k) != job.get(k) for k in (
                 "job_id", "candidate_revision", "candidate_skill", "current_skill",
-                "replay_config", "replay_adapter", "ma_records",
+                "replay_config", "replay_adapter", "ma_records", "replay_prompt_hashes",
             )):
                 continue
             old_cases = {c["case_id"]: c for c in previous.get("replay_cases") or []}

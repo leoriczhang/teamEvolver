@@ -15,6 +15,7 @@ from teamEvolver.tenants.registry import current_tenant_id
 from ..commands import enqueue_command
 from ..prompt_studio import catalog as studio
 from ..prompt_studio.context import prompt_context
+from ..prompt_studio.versions import PromptVersions
 from .candidates import accepted, actor, command_id
 from .common import read_json
 
@@ -22,12 +23,18 @@ from .common import read_json
 def create_router(services):
     router = APIRouter(tags=["prompt-studio"])
     tx, configs = services.tx, services.extras["config_repo"]
+    versions = PromptVersions(tx)
 
     async def read():
         async with tx.tenant_tx(current_tenant_id()) as conn:
             return await configs.read_tenant_module(conn, "skills")
 
     async def show(stage_id=None, graph=False):
+        if stage_id:
+            async with tx.tenant_tx(current_tenant_id()) as conn:
+                row = await configs.read_tenant_module(conn, "skills")
+                return {**studio.get_prompt(stage_id, row.config), "revision": row.revision,
+                        **await versions.detail(conn, stage_id, row.config)}
         row = await read()
         with prompt_context(row.config):
             if graph:
@@ -69,6 +76,10 @@ def create_router(services):
             raise HTTPException(400, "prompt_only must be boolean")
         if stage_id not in studio._STAGE_CATALOG:
             raise HTTPException(404, "unknown Prompt stage")
+        if studio._STAGE_CATALOG[stage_id].get("text_only") and set(raw) - {
+            "prompt", "use_version", "version_name", "expected_revision",
+        }:
+            raise HTTPException(400, "this stage supports Prompt text settings only")
         if set(raw) - {
             "prompt",
             "model",
@@ -78,26 +89,39 @@ def create_router(services):
             "expected_revision",
             "clear_api_key",
             "api_key",
+            "version_name",
+            "use_version",
         }:
             raise HTTPException(400, "unsupported Prompt setting")
+        name = raw.get("version_name")
+        use = raw.get("use_version")
+        if "expected_revision" in raw and (type(raw["expected_revision"]) is not int or raw["expected_revision"] < 1):
+            raise HTTPException(400, "expected_revision must be a positive integer")
+        if reset and set(raw) - {"expected_revision"}:
+            raise HTTPException(400, "reset accepts only expected_revision and prompt_only")
+        if "version_name" in raw and (not isinstance(name, str) or not name.strip() or len(name) > 100):
+            raise HTTPException(400, "version_name must contain 1..100 characters")
+        if "use_version" in raw and (type(use) is not int or use < 0 or "prompt" in raw or name or reset):
+            raise HTTPException(400, "use_version requires a nonnegative version without edits")
         async with tx.tenant_tx(current_tenant_id()) as conn:
+            await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", f"prompts:{current_tenant_id()}")
             row = await configs.read_tenant_module(conn, "skills")
             value = copy.deepcopy(row.config)
-            overrides = value.setdefault("prompt_overrides", {})
             settings = value.setdefault("stage_settings", {})
+            if "prompt" in raw and (not isinstance(raw["prompt"], str) or not raw["prompt"].strip()):
+                raise HTTPException(400, "prompt is empty")
+            try:
+                await versions.change(conn, current_tenant_id(), stage_id, value, studio._default_prompt(stage_id),
+                                      body=raw.get("prompt"), use=0 if reset else use, name=name and name.strip())
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from exc
             if reset:
-                overrides.pop(stage_id, None)
                 if not prompt_only:
                     settings.pop(stage_id, None)
             else:
-                if "prompt" in raw:
-                    if not isinstance(raw["prompt"], str) or not raw["prompt"].strip():
-                        raise HTTPException(400, "prompt is empty")
-                    overrides[stage_id] = raw["prompt"]
-                settings[stage_id] = {
-                    **settings.get(stage_id, {}),
-                    **{k: raw[k] for k in ("model", "base_url", "temperature", "max_tokens") if k in raw},
-                }
+                if set(raw) & {"model", "base_url", "temperature", "max_tokens", "clear_api_key", "api_key"}:
+                    settings.setdefault(stage_id, {}).update(
+                        {k: raw[k] for k in ("model", "base_url", "temperature", "max_tokens") if k in raw})
                 if raw.get("clear_api_key"):
                     settings[stage_id].pop("secret_ref", None)
                 if raw.get("api_key"):
@@ -111,11 +135,11 @@ def create_router(services):
                     ref = await SecretRepository(tx, SecretBox(master)).store(
                         conn, tenant_id=current_tenant_id(), plaintext=raw["api_key"], purpose="llm-stage")
                     settings[stage_id]["secret_ref"] = ref.ref
-            await configs.write_tenant_module(
+            revision = await configs.write_tenant_module(
                 conn, module="skills", expected_revision=raw.get("expected_revision", row.revision), config=value
             )
-        with prompt_context(value):
-            return studio.get_prompt(stage_id)
+            return {**studio.get_prompt(stage_id, value), "revision": revision,
+                    **await versions.detail(conn, stage_id, value)}
 
     @router.put(
         "/api/skill-evolution/prompts/{stage_id}",
@@ -249,6 +273,8 @@ def create_router(services):
         raw = await read_json(request)
         if set(raw) - {"session_id", "prompt"} or stage_id not in studio._STAGE_CATALOG:
             raise HTTPException(400, "expected Session and current Prompt stage")
+        if studio._STAGE_CATALOG[stage_id].get("text_only"):
+            raise HTTPException(400, "this stage requires task-specific input")
         async with tx.tenant_tx(current_tenant_id()) as conn:
             row = await configs.read_tenant_module(conn, "skills")
             session = await SessionQueries(tx).get_session(conn, session_id=raw.get("session_id", ""))

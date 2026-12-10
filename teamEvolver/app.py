@@ -313,6 +313,20 @@ def build_role_services(*, role, tx, config, handlers=None):
     if secrets is not None:
         extras["secret_repo"] = secrets
     services = build_services(role=role, tx=tx, handlers=domain_handlers, extras=extras)
+    from team_skills.prompt_studio.catalog import pin_prompts
+    from teamEvolver.prompt_runtime import settings as current_prompt_settings
+
+    async def session_prompt_config(conn):
+        row = await extras["config_repo"].read_tenant_module(conn, "skills")
+        stages = ("session_split", "analyze_session", "analyze_trace_badcase", "evidence_summary")
+        return pin_prompts({
+            "revision": row.revision,
+            "model": row.config.get("model", {}),
+            **{key: {s: v for s, v in row.config.get(key, {}).items() if s in stages}
+               for key in ("stage_settings", "prompt_active", "prompt_overrides")},
+        }, stages)
+
+    services.extras["session_prompt_config"] = session_prompt_config
     if services.runs_worker:
         from session_ingestion.adapters.worker import AdapterSource
         from session_ingestion.handlers import SessionIngestionDeps
@@ -331,10 +345,12 @@ def build_role_services(*, role, tx, config, handlers=None):
 
         async def analyze(s):
             tenant = current_tenant_id()
-            async with tx.tenant_tx(tenant) as conn:
-                row = await extras["config_repo"].read_tenant_module(conn, "skills")
-            with evidence_summary_cache(extras["session_payloads"]), prompt_context(row.config):
-                client = await model_for(services, tenant, row.config.get("model", {}))
+            config = current_prompt_settings()
+            if not config:
+                async with tx.tenant_tx(tenant) as conn:
+                    config = await session_prompt_config(conn)
+            with evidence_summary_cache(extras["session_payloads"]), prompt_context(config):
+                client = await model_for(services, tenant, config.get("model", {}))
                 return await analyze_session(client, s)
 
         async def split(s):
@@ -345,10 +361,12 @@ def build_role_services(*, role, tx, config, handlers=None):
 
         async def trace(s):
             tenant = current_tenant_id()
-            async with tx.tenant_tx(tenant) as conn:
-                row = await extras["config_repo"].read_tenant_module(conn, "skills")
-            with evidence_summary_cache(extras["session_payloads"]), prompt_context(row.config):
-                client = await model_for(services, tenant, row.config.get("model", {}))
+            config = current_prompt_settings()
+            if not config:
+                async with tx.tenant_tx(tenant) as conn:
+                    config = await session_prompt_config(conn)
+            with evidence_summary_cache(extras["session_payloads"]), prompt_context(config):
+                client = await model_for(services, tenant, config.get("model", {}))
                 return await analyze_session_traces(client, s)
 
         stages = SessionStages(extras["session_payloads"], split, analyze, trace)

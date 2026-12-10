@@ -48,6 +48,10 @@ export default function PromptStudioView({
   const [selectedId, setSelectedId] = useState<string>("");
   const [detail, setDetail] = useState<PromptDetail | null>(null);
   const [draft, setDraft] = useState<string>("");
+  const [versionName, setVersionName] = useState<string | null>(null);
+  const [inlineName, setInlineName] = useState<string | null>(null);
+  const [previewVersion, setPreviewVersion] = useState(0);
+  const detailRequest = useRef(0);
   const [runtimeDraft, setRuntimeDraft] = useState<StageRuntimeDraft>({
     base_url: "",
     model: "",
@@ -70,9 +74,14 @@ export default function PromptStudioView({
   const loaded = useRef(false);
 
   const loadDetail = useCallback(async (stageId: string) => {
+    const seq = ++detailRequest.current;
     try {
       const d = await api<PromptDetail>(`/api/skill-evolution/prompts/${stageId}`);
+      if (seq !== detailRequest.current) return;
+      setInlineName(null);
       setDetail(d);
+      setPreviewVersion(d.active_version);
+      setVersionName(null);
       setDraft(d.effective_prompt);
       setRuntimeDraft({
         base_url: d.base_url || "",
@@ -162,7 +171,9 @@ export default function PromptStudioView({
   }, [active, refresh]);
 
   async function selectPrompt(stageId: string) {
+    if (saving) return;
     setSelectedId(stageId);
+    setDetail(null);
     setShowDefault(false);
     await loadDetail(stageId);
   }
@@ -171,6 +182,7 @@ export default function PromptStudioView({
     if (!isAdmin || !detail) return;
     setSaving(true);
     try {
+      let revision = detail.revision;
       if (processSettings && processDirty) {
         const previous: EvolveProcessSettings = JSON.parse(savedProcessSettings);
         const changed = (group: "evolve" | "validation") => Object.fromEntries(
@@ -182,6 +194,7 @@ export default function PromptStudioView({
           body: JSON.stringify({ revision: previous.revision, evolve: changed("evolve"), validation: changed("validation") }),
         });
         setProcessSettings(savedProcess);
+        revision = savedProcess.revision ?? revision;
         setSavedProcessSettings(JSON.stringify(savedProcess));
         setPreviewRevision(v => v + 1);
       }
@@ -189,8 +202,10 @@ export default function PromptStudioView({
       const d = await api<PromptDetail>(path, promptDirty ? {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...(draft !== detail.effective_prompt ? { prompt: draft } : {}),
-          ...(!centralizedSettings && runtimeDraft) }),
+        body: JSON.stringify({ expected_revision: revision,
+          ...(draft !== detail.effective_prompt ? { prompt: draft } : {}),
+          ...(bodyChanged || renaming ? {version_name: resolvedName} : {}),
+          ...(!centralizedSettings && !detail.text_only && runtimeDraft) }),
       } : undefined);
       if (promptDirty && processSettings) {
         const savedProcess = await api<EvolveProcessSettings>("/api/skill-evolution/settings");
@@ -198,6 +213,8 @@ export default function PromptStudioView({
         setSavedProcessSettings(JSON.stringify(savedProcess));
       }
       setDetail(d);
+      setVersionName(null);
+      setPreviewVersion(d.active_version);
       setDraft(d.effective_prompt);
       setRuntimeDraft({
         base_url: d.base_url || "",
@@ -220,15 +237,45 @@ export default function PromptStudioView({
     }
   }
 
-  async function reset() {
+  async function renameActive() {
+    const name = inlineName?.trim();
+    if (!isAdmin || !detail?.active_version || !name || saving || name === activeName) return;
+    setSaving(true);
+    try {
+      const d = await api<PromptDetail>(`/api/skill-evolution/prompts/${detail.id}`, {
+        method: "PUT", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({expected_revision: detail.revision, version_name: name}),
+      });
+      setDetail(d);
+      setInlineName(null);
+      if (!bodyChanged) setVersionName(null);
+      // The rename shares a revision with process settings. Keep any pending edits.
+      const previous = savedProcessSettings && JSON.parse(savedProcessSettings);
+      if (previous && previous.revision === detail.revision) {
+        setSavedProcessSettings(JSON.stringify({...previous, revision: d.revision}));
+        setProcessSettings(p => p && {...p, revision: d.revision});
+      }
+      toastOk("版本名称已保存", `v${d.active_version} · ${name}`);
+    } catch (e: any) {
+      toastErr("版本改名失败", e.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function switchVersion(resetSettings = false) {
     if (!isAdmin || !detail) return;
     setSaving(true);
     try {
-      const d = await api<PromptDetail>(`/api/skill-evolution/prompts/${detail.id}/reset`, {
-        method: "POST",
-        ...(centralizedSettings && { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ prompt_only: true }) }),
+      const path = `/api/skill-evolution/prompts/${detail.id}`;
+      const d = await api<PromptDetail>(resetSettings ? `${path}/reset` : path, {
+        method: resetSettings ? "POST" : "PUT", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(resetSettings ? {expected_revision: detail.revision}
+          : {use_version: previewVersion, expected_revision: detail.revision}),
       });
       setDetail(d);
+      setPreviewVersion(d.active_version);
+      setVersionName(null);
       setDraft(d.effective_prompt);
       setRuntimeDraft({
         base_url: d.base_url || "",
@@ -243,13 +290,13 @@ export default function PromptStudioView({
         setProcessSettings(savedProcess);
         setSavedProcessSettings(JSON.stringify(savedProcess));
       }
-      toastOk("已恢复阶段默认配置", detail.label);
+      toastOk(resetSettings ? "已恢复阶段默认配置" : "已切换生效版本", detail.label);
       const p = await api<{ prompts: PromptSummary[] }>("/api/skill-evolution/prompts");
       setPrompts(p.prompts || []);
       const g = await api<PipelineGraph>("/api/skill-evolution/pipeline");
       setGraph(g);
     } catch (e: any) {
-      toastErr("恢复默认失败", e.message);
+      toastErr("切换失败，请重新载入阶段后重试", e.message);
     } finally {
       setSaving(false);
     }
@@ -279,8 +326,15 @@ export default function PromptStudioView({
   }
 
   const processDirty = !!processSettings && !!savedProcessSettings && JSON.stringify(processSettings) !== savedProcessSettings;
+  const bodyChanged = !!detail && draft !== detail.effective_prompt;
+  const today = new Date().toISOString().slice(0, 10);
+  const activeName = detail?.versions?.find(v => v.version === detail.active_version)?.name;
+  const defaultName = bodyChanged || !activeName ? today : activeName;
+  const resolvedName = versionName?.trim() || defaultName;
+  const renaming = !!detail?.active_version && !bodyChanged && resolvedName !== activeName;
+  const nextVersion = (detail?.versions?.reduce((n, v) => Math.max(n, v.version), 0) ?? 0) + 1;
   const promptDirty = !!detail && (
-    draft !== detail.effective_prompt
+    bodyChanged || renaming
     || (!centralizedSettings && (runtimeDraft.base_url !== (detail.base_url || "")
     || runtimeDraft.model !== (detail.model || "")
     || runtimeDraft.api_key !== ""
@@ -297,7 +351,7 @@ export default function PromptStudioView({
         title="Skills 自进化链路"
         extra={
           <div className="flex items-center gap-2">
-            <Button variant="ghost" size="sm" onClick={() => { refresh(); setPreviewRevision(v => v + 1); }} disabled={loading}>刷新</Button>
+            <Button variant="ghost" size="sm" onClick={() => { refresh(); if (selectedId) loadDetail(selectedId); setPreviewRevision(v => v + 1); }} disabled={loading || saving}>刷新</Button>
           </div>
         }
       >
@@ -380,24 +434,71 @@ export default function PromptStudioView({
                   </span>
                 }
                 extra={
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center justify-end gap-2">
                     <Button variant="ghost" size="sm" onClick={() => setShowDefault((v) => !v)}>
                       {showDefault ? "隐藏默认" : "对照默认"}
                     </Button>
-                    {(detail.overridden || (!centralizedSettings && detail.settings_overridden)) && (
-                      <Button variant="outline" size="sm" onClick={reset} disabled={!isAdmin || saving}>
-                        {centralizedSettings ? "恢复默认 Prompt" : "全部恢复默认"}
+                    {!centralizedSettings && detail.settings_overridden && (
+                      <Button variant="outline" size="sm" onClick={() => switchVersion(true)} disabled={!isAdmin || saving || dirty || inlineName !== null}>
+                        恢复该阶段默认文本和模型设置
                       </Button>
                     )}
-                    <Button size="sm" onClick={save} disabled={!isAdmin || saving || !dirty}>
-                      {saving ? "保存中…" : "保存并生效"}
-                    </Button>
+                    <div className="grid gap-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        {isAdmin && <label className="flex items-center gap-2 text-xs">版本名称
+                          <input aria-label="版本名称" maxLength={100} value={versionName ?? defaultName}
+                            placeholder={defaultName} disabled={saving} onChange={e => setVersionName(e.target.value)}
+                            className="h-8 w-36 rounded-md border bg-background px-2 text-sm" />
+                        </label>}
+                        <Button size="sm" onClick={save} disabled={!isAdmin || saving || !dirty || inlineName !== null}>
+                          {saving ? "保存中…" : "保存并生效"}
+                        </Button>
+                      </div>
+                      {isAdmin && <span className="text-xs text-muted-foreground">
+                        {bodyChanged ? `将创建 v${nextVersion} · ${resolvedName}`
+                          : renaming ? `仅重命名 v${detail.active_version}，不创建新版`
+                          : `修改正文将创建 v${nextVersion}，默认名称：${today}`}
+                      </span>}
+                    </div>
                   </div>
                 }
               >
                 <div className="space-y-3 p-4">
                   <div className="text-xs text-muted-foreground">{detail.description}</div>
-                  <div className="flex flex-wrap gap-2 text-[11px]">
+                  <div className="space-y-2 rounded-lg border p-3 text-sm">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span>当前生效版本：</span>
+                      {detail.active_version ? <>
+                        <strong>v{detail.active_version} ·</strong>
+                        {!isAdmin ? <strong>{activeName}</strong> : inlineName === null ?
+                          <button type="button" title="修改当前版本名称" disabled={saving}
+                            className="font-semibold underline decoration-dotted underline-offset-4 hover:text-primary"
+                            onClick={() => setInlineName(activeName ?? "")}>{activeName}</button> :
+                          <form className="flex flex-wrap items-center gap-2"
+                            onSubmit={e => { e.preventDefault(); void renameActive(); }}>
+                            <input aria-label="当前生效版本名称" autoFocus maxLength={100} disabled={saving}
+                              className="h-8 w-40 rounded-md border bg-background px-2"
+                              value={inlineName} onFocus={e => e.target.select()} onChange={e => setInlineName(e.target.value)}
+                              onKeyDown={e => { if (e.key === "Escape" && !e.nativeEvent.isComposing) setInlineName(null); }} />
+                            <Button type="submit" size="sm" disabled={saving || !inlineName.trim() || inlineName.trim() === activeName}>保存名称</Button>
+                            <Button type="button" size="sm" variant="ghost" disabled={saving} onClick={() => setInlineName(null)}>取消</Button>
+                          </form>}
+                      </> : <strong>内置默认</strong>}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label>查看版本 <select aria-label="查看版本" className="rounded border p-1" value={previewVersion}
+                        onChange={e => setPreviewVersion(Number(e.target.value))}>
+                        <option value={0}>内置默认（随系统升级更新）</option>
+                        {detail.versions?.map(v => <option key={v.version} value={v.version}>v{v.version} · {v.name}</option>)}
+                      </select></label>
+                      <Button size="sm" variant="outline" disabled={!isAdmin || saving || dirty || inlineName !== null || previewVersion === detail.active_version}
+                        onClick={() => switchVersion()}>{previewVersion ? "使用此版本" : "使用内置默认"}</Button>
+                    </div>
+                    {previewVersion !== detail.active_version && <div><p className="text-xs">仅预览。切换只影响新任务；编辑区仍是当前生效版本。</p>
+                      <pre className="max-h-60 overflow-auto whitespace-pre-wrap p-2 text-xs">{previewVersion
+                        ? detail.versions.find(v => v.version === previewVersion)?.body : detail.default_prompt}</pre></div>}
+                  </div>
+                  {!detail.text_only && <div className="flex flex-wrap gap-2 text-[11px]">
                     <Pill tone="gray">temperature {detail.temperature}</Pill>
                     <Pill tone="gray">max tokens {detail.max_tokens}</Pill>
                     <Pill tone={detail.model ? "blue" : "gray"}>
@@ -410,7 +511,7 @@ export default function PromptStudioView({
                       {detail.module}.{detail.symbol}
                     </Pill>
                     {detail.injects_shared_blocks && <Pill tone="purple">支持共享块 __…__</Pill>}
-                  </div>
+                  </div>}
                   {!!detail.variables?.length && (
                     <div className="rounded-lg border border-border bg-background/60 p-3 text-xs">
                       <div className="mb-1 font-semibold text-muted-foreground">该阶段的输入变量（user 消息由这些构成）</div>
@@ -427,7 +528,7 @@ export default function PromptStudioView({
                     </div>
                   )}
 
-                  {!centralizedSettings && <div className="grid gap-3 rounded-lg border border-border bg-background/60 p-3 md:grid-cols-2">
+                  {!centralizedSettings && !detail.text_only && <div className="grid gap-3 rounded-lg border border-border bg-background/60 p-3 md:grid-cols-2">
                     <div className="md:col-span-2">
                       <div className="mb-1.5 text-xs font-semibold text-muted-foreground">阶段模型</div>
                       <input
@@ -581,7 +682,7 @@ export default function PromptStudioView({
               </Panel>
 
               {/* ---- Test panel ---- */}
-              <Panel title="测试运行（真实输入/输出，非黑盒）">
+              {!detail.text_only && <Panel title="测试运行（真实输入/输出，非黑盒）">
                 <div className="space-y-3 p-4">
                   <div className="flex flex-wrap items-center gap-2">
                     <Pill tone={testSession ? "blue" : "gray"}>
@@ -621,7 +722,7 @@ export default function PromptStudioView({
                     <Empty>选择会话后点击「测试」，即可看到该阶段实际的 system prompt、user 输入和模型输出。</Empty>
                   )}
                 </div>
-              </Panel>
+              </Panel>}
             </>
           )}
         </div>

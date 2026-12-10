@@ -4,6 +4,8 @@ from __future__ import annotations
 import asyncio
 import copy
 
+from teamEvolver.prompt_runtime import prompt_context
+
 
 def archived_session_id(session: dict, ingestion_id: str) -> str:
     """Return the TE Session ID used by archive and console detail requests."""
@@ -46,7 +48,8 @@ class SessionStages:
     async def split(self, session, *, payload):
         session.clear()
         session.update(await self.previous(payload, "normalize"))
-        return await self.split_call(session)
+        with prompt_context(getattr(payload, "prompt_config", None)):
+            return await self.split_call(session)
 
     async def analyze(self, session, *, payload):
         plan = await self.previous(payload, "split")
@@ -57,12 +60,14 @@ class SessionStages:
         session.update(segments[0])
         session["_te_session_id"] = archived_session_id(session, payload.ingestion_id)
         try:
-            return await self.analyze_call(session)
+            with prompt_context(getattr(payload, "prompt_config", None)):
+                return await self.analyze_call(session)
         finally:
             session.pop("_te_session_id", None)
 
     async def trace_analyze(self, session, *, payload):
-        session["trace_analysis"] = await self.trace_call(session)
+        with prompt_context(getattr(payload, "prompt_config", None)):
+            session["trace_analysis"] = await self.trace_call(session)
 
     async def archive(self, session, *, payload):
         session = await self.previous(payload, "trace_analyze")

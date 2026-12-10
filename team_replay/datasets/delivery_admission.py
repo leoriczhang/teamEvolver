@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 
+from teamEvolver.prompt_runtime import selected
 from teamEvolver.prompts.replay.templates import HISTORICAL_DELIVERY_ADMISSION_SYSTEM
 
 MIN_DELIVERY_ROUNDS = 3
@@ -38,7 +39,7 @@ async def admit_delivery_session(llm, source):
     if sum(bool(t["user"].strip()) for t in turns) < MIN_DELIVERY_ROUNDS:
         return None
     result = await llm.chat(
-        [{"role": "system", "content": HISTORICAL_DELIVERY_ADMISSION_SYSTEM},
+        [{"role": "system", "content": selected("historical_admission", HISTORICAL_DELIVERY_ADMISSION_SYSTEM)},
          {"role": "user", "content": json.dumps({"turns": turns}, ensure_ascii=False)}],
         response_format={"type": "json_object"}, max_tokens=2400,
         trace_name="replay.dataset_delivery_admission",

@@ -20,6 +20,14 @@ Select your tenant after signing in. Platform administrators manage users and te
 
 In **Evolution Audit**, open the task's logs to filter by its ID. The console keeps key Worker events for 14 days without requiring Langfuse or storing prompts or response text. Expand an evidence extraction error to see the model, batch, finish reason and validation result. Logs from before this feature was enabled are unavailable.
 
+## Evolution prompt versions
+
+To rename the active custom version, click its name next to **Active version**, edit it and select **Save name**. Its version number stays the same and unsaved prompt edits remain in the editor. The built-in default cannot be renamed.
+
+Select a prompt in **Settings → Evolution Settings → Pipeline**. After editing its text, check the version number and name beside **Save and activate**, for example `v3 · 2026-12-10`. The name defaults to today's date (UTC); you can edit it before saving. Numbers are separate for each prompt in each tenant. Renaming the active custom version preserves its number. Pre-existing custom text becomes v1.
+
+Selecting a version previews it. **Use this version** or **Use built-in default** activates it without removing history or changing model settings. The built-in default follows the installed release. Newly accepted Skill evolution tasks pin the selected templates, numbers and hashes before entering the queue. These prompts control the evolution process; the MA Agent instructions under **Evolution → System Prompt** are separate.
+
 ## Workbench statistics
 
 The default range is the last seven calendar days in Beijing time. Sessions are counted once on the day of the first user message. A collected MA Session that is awaiting archiving can appear under pending or missing records. Select a date, count, or ranking entry to open its Sessions, Candidates, or successful tool receipts. Admission, output, and publication are separate measures.

@@ -12,6 +12,7 @@ from typing import Any, Callable, Mapping
 from urllib.parse import urlsplit
 
 from teamEvolver.llm import _dispatcher_for
+from teamEvolver.prompt_runtime import selected
 from teamEvolver.prompts.replay.continuations import FEEDBACK_RETRY, JSON_SCHEMA_HEADER, JUDGE_RETRY
 from teamEvolver.prompts.replay.templates import (
     FEEDBACK_SYSTEM,
@@ -174,7 +175,7 @@ def judge_checklist(
         expected = {item["id"] for item in checklist}
         if not expected or len(expected) != len(checklist):
             raise ValueError("Checklist must contain unique nonempty requirements")
-        system = str(harness.get("system_prompt") or JUDGE_SYSTEM)
+        system = str(harness.get("system_prompt") or selected("replay_checklist", JUDGE_SYSTEM))
         regular = [item for item in checklist if item.get("evidence_mode") not in MEDIA_MODES]
         media = [item for item in checklist if item.get("evidence_mode") in MEDIA_MODES]
         evidence = {
@@ -196,7 +197,7 @@ def judge_checklist(
                 media_model = harness.get("media_model") or AV_MODEL
                 av = ask(media, {"checklist": media, "verified_media": proof},
                          {**harness, "model": media_model, "media_content": attachments},
-                         JUDGE_SYSTEM + MEDIA_JUDGE_INSTRUCTIONS)
+                         system + MEDIA_JUDGE_INSTRUCTIONS)
                 raw["media_evidence"] = {**proof, "model": media_model, "check_ids": [item["id"] for item in media]}
                 raw["items"].extend(av["items"])
                 raw["positive_observations"].extend(av["positive_observations"])
@@ -284,8 +285,8 @@ def plan_user_followup(
 
     for attempt in range(2):
         try:
-            plan = completion(harness=harness, system=JUDGE_DISCLOSURE_SYSTEM, payload=payload,
-                              schema=DISCLOSURE_SCHEMA, temperature=0)
+            plan = completion(harness=harness, system=selected("replay_disclosure", JUDGE_DISCLOSURE_SYSTEM),
+                              payload=payload, schema=DISCLOSURE_SCHEMA, temperature=0)
             ids, turns, reason = plan.get("ids"), plan.get("source_turns"), plan.get("reason")
             if (isinstance(ids, list) and ids and all(isinstance(i, str) and i in pending for i in ids)
                     and len(ids) == len(set(ids)) and isinstance(turns, list)
@@ -317,7 +318,7 @@ def render_user_feedback(
     }
     selected_ids = {item["id"] for item in selected_items}
     for _ in range(2):
-        raw = completion(harness=harness, system=FEEDBACK_SYSTEM, temperature=0.2,
+        raw = completion(harness=harness, system=selected("replay_feedback", FEEDBACK_SYSTEM), temperature=0.2,
                          schema=FEEDBACK_SCHEMA, payload=payload)
         message = raw.get("message")
         coverage = raw.get("coverage")

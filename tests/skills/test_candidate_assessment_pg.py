@@ -314,6 +314,7 @@ def test_reuse_requires_matching_candidate_task_materials_and_execution_config(p
         for field, replacement in (
             ("candidate_revision", 3), ("candidate_skill", {}), ("current_skill", {}),
             ("replay_config", {"revision": 2}), ("replay_adapter", {"revision": "fake-v2"}),
+            ("replay_prompt_hashes", {"replay_checklist": "changed"}),
             ("ma_records", {"changed": {"runtime_hash": "new"}}),
         ):
             changed = copy.deepcopy(job)

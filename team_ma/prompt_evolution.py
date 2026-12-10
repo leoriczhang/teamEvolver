@@ -193,6 +193,7 @@ async def handle_prompt(task, services):
                 or connection["config_hash"] != payload["config_hash"]):
             return HandlerResult.cancelled()
         mode = payload["request"].get("mode", "evolve")
+        templates = payload.get("prompt_snapshot", {})
         fixed = operation["checkpoint"]
         sources = fixed.get("sources", payload["request"].get("sources"))
         if mode == "normalize":
@@ -237,8 +238,10 @@ async def handle_prompt(task, services):
                 options = ({"extra_body": {"thinking": {"type": "disabled"}}}
                            if str(getattr(llm, "model", "")).startswith("deepseek-v4-") else {})
                 response = await llm.chat(
-                    [{"role": "system", "content": (SYSTEM_PROMPT_NORMALIZATION if mode == "normalize"
-                                                    else SYSTEM_PROMPT_EVOLUTION)},
+                    [{"role": "system", "content": (
+                        templates.get("ma_prompt_normalize", {}).get("text", SYSTEM_PROMPT_NORMALIZATION)
+                        if mode == "normalize" else
+                        templates.get("ma_prompt_evolve", {}).get("text", SYSTEM_PROMPT_EVOLUTION))},
                      {"role": "user", "content": canonical(prompt_input)}],
                     response_format={"type": "json_object"}, max_tokens=6000,
                     trace_name="ma.prompt.evolution", **options,
@@ -249,7 +252,8 @@ async def handle_prompt(task, services):
                 if mode == "normalize":
                     with private_trace_content():
                         review = json.loads(await llm.chat(
-                            [{"role": "system", "content": SYSTEM_PROMPT_NORMALIZATION_REVIEW},
+                            [{"role": "system", "content": templates.get("ma_prompt_review", {}).get(
+                                "text", SYSTEM_PROMPT_NORMALIZATION_REVIEW)},
                              {"role": "user", "content": canonical({"before": baseline["system"], "after": revised})}],
                             response_format={"type": "json_object"}, max_tokens=1200,
                             trace_name="ma.prompt.normalization_review", **options,

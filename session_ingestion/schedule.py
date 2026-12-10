@@ -55,11 +55,13 @@ async def enqueue_due(services, tenant):
         session = {"_pull": filters}
         digest = session_payload_hash(session)
         ref = f"ingest/{tenant}/{iid}.json"
+        capture = services.extras.get("session_prompt_config")
         payload = IngestionTaskPayload(
             schema_version="session-ingestion.v1", source="pull", ingestion_id=iid, tenant_id=tenant,
             external_id="", user_id="", account_id="", config_revision=config.revision,
             adapter_id=binding["adapter_id"], adapter_revision=binding["revision"],
             payload_ref=ref, payload_hash=digest, pull=filters,
+            prompt_config=await capture(conn) if capture else {},
         )
         await asyncio.to_thread(services.extras["session_payloads"].put_payload_json, ref, payload.to_json(), session)
         await SessionIngestionRepository(services.tx).accept(

@@ -272,6 +272,12 @@ async def run_validation(task, services) -> HandlerResult:
     if command["result"] is not None:
         return HandlerResult.succeed(task.payload_ref)
     p = command["payload"]
+    from teamEvolver.prompt_runtime import prompt_context
+    with prompt_context(p.get("config", {})):
+        return await _run_selected_validation(task, services, p)
+
+
+async def _run_selected_validation(task, services, p):
     repo = CandidateRepository(services.tx)
     history = EvolutionRepository(services.tx)
     async with services.tx.tenant_tx(task.tenant_id) as conn:
@@ -369,6 +375,8 @@ async def run_validation(task, services) -> HandlerResult:
         "candidate_skill": candidate, "current_skill": skill_payload(p["skill_name"], baseline),
         "baseline_ref": {"revision": p["base_version"]}, "skill_ids": [p["skill_name"]],
         "replay_config": p.get("replay_config"), "replay_adapter": p.get("replay_adapter"),
+        "replay_prompt_hashes": {stage: item["sha256"] for stage, item in
+                                 p["config"].get("prompt_snapshot", {}).items() if stage.startswith("replay_")},
         "ma_records": p.get("ma_records") or {}, "required_targets": p.get("required_targets") or [],
         "ma_errors": p.get("ma_errors") or {},
     }

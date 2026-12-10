@@ -73,6 +73,7 @@ class IngestionTaskPayload:
     payload_hash: str = ""
     # Pull-only control: the fetch filters/window and the adapter binding file.
     pull: dict[str, Any] = field(default_factory=dict)
+    prompt_config: dict[str, Any] = field(default_factory=dict)
 
     def to_json(self) -> str:
         """Serialise to canonical, sorted-key JSON (stable hash input)."""
@@ -96,6 +97,7 @@ class IngestionTaskPayload:
             "payload_ref": self.payload_ref,
             "payload_hash": self.payload_hash,
             "pull": self.pull or {},
+            **({"prompt_config": self.prompt_config} if self.prompt_config else {}),
         }
 
     @classmethod
@@ -115,6 +117,7 @@ class IngestionTaskPayload:
             payload_ref=str(data.get("payload_ref") or ""),
             payload_hash=str(data.get("payload_hash") or ""),
             pull=dict(data.get("pull") or {}),
+            prompt_config=dict(data.get("prompt_config") or {}),
         )
 
 

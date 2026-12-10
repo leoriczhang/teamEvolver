@@ -28,6 +28,7 @@ from datetime import datetime
 from typing import Any, Optional
 
 from team_skills.evolution.stages.judge import _extract_json_object
+from teamEvolver.prompt_runtime import selected
 from teamEvolver.prompts.sessions.analysis import (
     SPLIT_SYSTEM_PROMPT as _SPLIT_SYSTEM_PROMPT,
 )
@@ -154,7 +155,7 @@ async def _llm_boundaries(
         ],
     }
     messages = [
-        {"role": "system", "content": _SPLIT_SYSTEM_PROMPT},
+        {"role": "system", "content": selected("session_split", _SPLIT_SYSTEM_PROMPT)},
         {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
     ]
     try:
