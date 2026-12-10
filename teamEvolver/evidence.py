@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
 
+from teamEvolver.prompt_runtime import selected
 from teamEvolver.prompts.shared.evidence import (
     EVIDENCE_SYSTEM as _SYSTEM,
 )
@@ -161,7 +162,7 @@ async def bounded_evidence(
         async def summarize_batch(index, batch):
             options = dict(call_options or {})
             messages = [
-                {"role": "system", "content": _SYSTEM},
+                {"role": "system", "content": selected("evidence_summary", _SYSTEM)},
                 {"role": "user", "content": dumps({
                     "expected_record_ids": [record["record_id"] for record in batch],
                     "records": batch,
@@ -170,7 +171,7 @@ async def bounded_evidence(
             model = str(options.get("model") or getattr(llm, "model", "") or "")
             cache = _SUMMARY_CACHE.get()
             cache_key = hashlib.sha256(json.dumps({
-                "system": _SYSTEM, "model": model, "call_options": options,
+                "system": selected("evidence_summary", _SYSTEM), "model": model, "call_options": options,
                 "trace_name": trace_name, "records": batch,
             }, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
             if cache is not None:

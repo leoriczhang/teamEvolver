@@ -43,7 +43,8 @@ def _effective_synthesize_system() -> str:
             return _PROMPT_PROVIDER("dataset_synthesis", _SYNTHESIZE_SYSTEM)
         except Exception:  # noqa: BLE001 - retain built-in default on any failure
             return _SYNTHESIZE_SYSTEM
-    return _SYNTHESIZE_SYSTEM
+    from teamEvolver.prompt_runtime import selected
+    return selected("dataset_synthesis", _SYNTHESIZE_SYSTEM)
 
 
 def _synthesis_call_options() -> dict[str, Any]:

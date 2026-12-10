@@ -15,6 +15,10 @@ In Swagger, expand an operation and read **Parameters** for path, query and head
 
 ## 1. Sign in, select a tenant and test the model
 
+Stage prompts: obtain the stage ID from `GET /api/skill-evolution/prompts`. `GET /api/skill-evolution/prompts/{stage_id}` returns `revision`, `versions` and `active_version` (0 means built-in). PUT to the same path with `expected_revision`: send `prompt` and optional `version_name` to save and activate; send only `version_name` to rename the active custom version; or send `use_version` to activate an existing number without creating a version.
+
+Pass the accepted `job_id` to `GET /api/skill-evolution/jobs/{job_id}/result`. For new evolution jobs, `pinned_prompts` lists version numbers and template SHA-256 hashes at acceptance. It does not imply that every conditional branch ran. Older jobs without snapshots omit the field.
+
 | Operation | API | Input and confirmation |
 | --- | --- | --- |
 | Check readiness | `GET /readyz` | Expect HTTP 200 and `ready: true`. In production, check the API and Worker separately. |

@@ -15,6 +15,10 @@
 
 ## 1. 登录、选择租户和测试模型
 
+阶段 Prompt：从 `GET /api/skill-evolution/prompts` 取阶段 ID，再用 `GET /api/skill-evolution/prompts/{stage_id}` 读取 `revision`、`versions` 和 `active_version`（0 表示内置默认）。向同一路径 PUT，带 `expected_revision`：提交 `prompt` 与可选 `version_name` 保存并生效，仅传 `version_name` 重命名当前自定义版，仅传 `use_version` 切换到指定编号。切换不创建新版本。
+
+用受理返回的 `job_id` 查询 `GET /api/skill-evolution/jobs/{job_id}/result`。新进化任务的 `pinned_prompts` 按阶段列出受理时固定的编号和模板 SHA-256；这份清单不表示每个条件分支都已执行。旧任务没有快照时不补猜。
+
 | 操作 | API | 输入和验收 |
 | --- | --- | --- |
 | 确认服务就绪 | `GET /readyz` | HTTP 200 且 `ready: true`。生产环境分别检查 API 和 Worker。 |

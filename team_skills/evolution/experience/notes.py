@@ -13,6 +13,7 @@ from team_skills.library.publication_policy import (
     has_experience_entry,
     safe_experience_markdown,
 )
+from teamEvolver.prompt_runtime import selected
 from teamEvolver.prompts.experience.maintenance import REWRITE
 
 _FILENAME_INVALID = re.compile(r'[\\/:*?"<>|\x00-\x1f\uFF1A\uFF0F\uFF3C\uFF0A\uFF02\uFF1C\uFF1E\uFF5C]')
@@ -143,7 +144,8 @@ async def rewrite_experience(llm, notes):
 
     async def review(ids, retry=True):
         try:
-            rows = await _ask(llm, REWRITE, {"notes": [{"id": str(i), "markdown": inputs[i]} for i in ids]}, "notes")
+            rows = await _ask(llm, selected("experience_rewrite", REWRITE),
+                              {"notes": [{"id": str(i), "markdown": inputs[i]} for i in ids]}, "notes")
         except (TimeoutError, MethodologyOutputError, RuntimeError) as exc:
             rows = []
             reason = type(exc).__name__

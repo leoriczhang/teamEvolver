@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from hashlib import sha256
 from typing import Any, Optional
 
 from teamEvolver.prompts.replay import templates as replay
@@ -11,6 +12,7 @@ from teamEvolver.prompts.skills import evolution as skill_evolution
 
 from ..config import evidence_thresholds
 from .entity_references import entity_reference_addendum, with_entity_references
+from .stages import STAGES
 
 # ------------------------------------------------------------------ #
 # Pipeline chain (for visualization)                                  #
@@ -280,6 +282,14 @@ _STAGE_CATALOG: dict[str, dict[str, Any]] = {
     },
 }
 
+for _stage, _label, _module, _symbol in STAGES:
+    _STAGE_CATALOG[_stage] = {
+        "id": _stage, "label": _label, "module": _module.__name__, "symbol": _symbol,
+        "default": getattr(_module, _symbol), "injects_shared_blocks": False, "variables": [],
+        "description": _label, "text_only": True,
+    }
+
+
 def _default_prompt(stage_id: str) -> str:
     entry = _STAGE_CATALOG.get(stage_id)
     if not entry:
@@ -379,12 +389,28 @@ def effective_prompt(
     stored we use that fallback. The effective text includes any shared blocks
     and the console reference contract.
     """
+    from .context import settings
+    source = config if config is not None else settings() or {}
+    if stage_id in source.get("prompt_snapshot", {}):
+        return source["prompt_snapshot"][stage_id]["text"]
     overrides = _load_overrides(config)
     if stage_id in overrides and overrides[stage_id].strip():
         return _expand_shared_blocks(stage_id, overrides[stage_id], config)
     if fallback is not None:
         return _expand_shared_blocks(stage_id, fallback, config)
     return _expand_shared_blocks(stage_id, _default_prompt(stage_id), config)
+
+
+def pin_prompts(config, stages=None):
+    """Freeze selected templates including shared blocks, before a job enters the queue."""
+    if "prompt_snapshot" in config:
+        return config
+    snapshot = {}
+    for stage in stages or _STAGE_CATALOG:
+        text = effective_prompt(stage, config=config)
+        version = config.get("prompt_active", {}).get(stage, int(stage in config.get("prompt_overrides", {})))
+        snapshot[stage] = {"version": version, "sha256": sha256(text.encode()).hexdigest(), "text": text}
+    return {**config, "prompt_snapshot": snapshot}
 
 
 # ------------------------------------------------------------------ #
@@ -401,13 +427,11 @@ def _shared_blocks() -> dict[str, str]:
 def list_prompts(config: Any = None) -> list[dict[str, Any]]:
     """Summary of every editable stage prompt (no full bodies)."""
     overrides = _load_overrides(config)
-    stage_settings = _load_stage_settings(config)
     items: list[dict[str, Any]] = []
     for stage_id, entry in _STAGE_CATALOG.items():
         default = _default_prompt(stage_id)
         overridden = stage_id in overrides and overrides[stage_id].strip() != ""
         raw = overrides[stage_id] if overridden else default
-        runtime = stage_call_options(stage_id, config)
         items.append(
             {
                 "id": stage_id,
@@ -415,12 +439,7 @@ def list_prompts(config: Any = None) -> list[dict[str, Any]]:
                 "description": entry["description"],
                 "module": entry["module"],
                 "symbol": entry["symbol"],
-                "temperature": runtime["temperature"],
-                "max_tokens": runtime["max_tokens"],
-                "model": runtime.get("model", ""),
-                "base_url": runtime.get("base_url", ""),
-                "api_key_present": bool(stage_settings.get(stage_id, {}).get("secret_ref")),
-                "settings_overridden": stage_id in stage_settings,
+                **_runtime_display(stage_id, config),
                 "injects_shared_blocks": entry["injects_shared_blocks"],
                 "overridden": overridden,
                 "char_count": len(raw),
@@ -428,6 +447,21 @@ def list_prompts(config: Any = None) -> list[dict[str, Any]]:
             }
         )
     return items
+
+
+def _runtime_display(stage_id, config):
+    entry = _STAGE_CATALOG[stage_id]
+    if entry.get("text_only"):
+        return {"text_only": True}
+    runtime = stage_call_options(stage_id, config)
+    stage_settings = _load_stage_settings(config)
+    return {
+        "temperature": runtime["temperature"], "max_tokens": runtime["max_tokens"],
+        "model": runtime.get("model", ""), "base_url": runtime.get("base_url", ""),
+        "api_key_present": bool(stage_settings.get(stage_id, {}).get("secret_ref")),
+        "default_temperature": float(entry["temperature"]), "default_max_tokens": int(entry["max_tokens"]),
+        "settings_overridden": stage_id in stage_settings,
+    }
 
 
 def get_prompt(stage_id: str, config: Any = None) -> dict[str, Any]:
@@ -438,22 +472,13 @@ def get_prompt(stage_id: str, config: Any = None) -> dict[str, Any]:
     default = _default_prompt(stage_id)
     raw, overridden = _raw_effective(stage_id, config)
     expanded = _expand_shared_blocks(stage_id, raw, config)
-    runtime = stage_call_options(stage_id, config)
-    stage_settings = _load_stage_settings(config)
     payload: dict[str, Any] = {
         "id": stage_id,
         "label": entry["label"],
         "description": entry["description"],
         "module": entry["module"],
         "symbol": entry["symbol"],
-        "temperature": runtime["temperature"],
-        "max_tokens": runtime["max_tokens"],
-        "model": runtime.get("model", ""),
-        "base_url": runtime.get("base_url", ""),
-        "api_key_present": bool(stage_settings.get(stage_id, {}).get("secret_ref")),
-        "default_temperature": float(entry["temperature"]),
-        "default_max_tokens": int(entry["max_tokens"]),
-        "settings_overridden": stage_id in stage_settings,
+        **_runtime_display(stage_id, config),
         "injects_shared_blocks": entry["injects_shared_blocks"],
         "variables": [*entry["variables"], *(
             ["__MIN_GROUP_SESSIONS__", "__MIN_GROUP_USERS__"] if stage_id in {"evolve_skill", "create_skill"} else []

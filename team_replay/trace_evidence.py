@@ -6,6 +6,7 @@ import json
 from bisect import bisect_right
 from concurrent.futures import ThreadPoolExecutor
 
+from teamEvolver.prompt_runtime import selected
 from teamEvolver.prompts.replay.templates import (
     EXTRACT_SYSTEM,
 )
@@ -51,6 +52,8 @@ def prepare_judge_payload(payload, harness, completion):
                      if k in payload["messages"][n]}}
                     for n in range(first, last + 1)]
 
+        system = selected("replay_extract", EXTRACT_SYSTEM)
+
         def extract(item):
             index, text = item
             segments = [{"segment_id": n, "text": text[offset:offset + SEGMENT_CHARS],
@@ -83,12 +86,12 @@ def prepare_judge_payload(payload, harness, completion):
             request = {"checklist": payload["checklist"], "segments": segments, "chunk_index": index}
             try:
                 verified = verify(completion(
-                    harness=harness, system=EXTRACT_SYSTEM, schema=EXTRACT_SCHEMA, temperature=0, payload=request,
+                    harness=harness, system=system, schema=EXTRACT_SCHEMA, temperature=0, payload=request,
                 ))
             except ValueError:
                 verified = verify(completion(
                     harness=harness, schema=EXTRACT_SCHEMA, temperature=0, payload=request,
-                    system=EXTRACT_SYSTEM + "\n上次响应不符合格式。重试时最多选6条，每条引用本段中"
+                    system=system + "\n上次响应不符合格式。重试时最多选6条，每条引用本段中"
                                             "确实存在的 segment_id 和清单里的 requirement_id。",
                 ))
             return {"chunk_index": index, "sha256": hashlib.sha256(text.encode()).hexdigest(), "quotes": verified}

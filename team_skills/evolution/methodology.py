@@ -10,6 +10,7 @@ from team_skills.evolution.agent.contract import extract_json_object
 from team_skills.evolution.session_processing import evidence_user, independent_session_id
 from teamEvolver.llm import ChatReceipt
 from teamEvolver.observability.task_logs import record_task_log
+from teamEvolver.prompt_runtime import selected
 from teamEvolver.prompts.skills.methodology import CLUSTER, EXTRACT, format_retry
 
 MAX_SIGNALS_PER_TURN = 12
@@ -101,7 +102,7 @@ async def _extract_batch(llm, batch):
     turns = [{"session_id": sid, "turn": turn, "text": text, "main_task_summary": summary}
              for sid, turn, text, summary in batch]
     batch_id = sha256(json.dumps(list(available)).encode()).hexdigest()[:16]
-    for row in await _ask(llm, EXTRACT, {"user_turns": turns}, "signals",
+    for row in await _ask(llm, selected("method_extract", EXTRACT), {"user_turns": turns}, "signals",
                           batch={"batch_id": batch_id, "batch_size": len(batch)}):
         sid, turn = _text(row, "session_id", 220), row.get("turn")
         quote, signal, kind = (_text(row, key) for key in ("quote", "signal", "kind"))
@@ -142,7 +143,8 @@ class TurnSignalCache:
             if self.checkpoint is None:
                 rows = await _extract_batch(llm, batch)
             else:
-                rows = await self.checkpoint(batch, lambda missing: _extract_batch(llm, missing), EXTRACT)
+                rows = await self.checkpoint(batch, lambda missing: _extract_batch(llm, missing),
+                                             selected("method_extract", EXTRACT))
             self.signals.update(zip(batch, rows, strict=True))
         finally:
             for row in batch:
@@ -194,7 +196,7 @@ async def discover(llm, *, name, sessions, min_sessions, min_users, signal_cache
               "user": labels.get(user_keys[r["session_id"]]),
               "has_replay_source": bool(sources[r["session_id"]].get("turns"))}
              for r in signals.values()]
-    system = CLUSTER.replace("__METHOD_MIN_SESSIONS__", str(required_sessions)).replace(
+    system = selected("method_cluster", CLUSTER).replace("__METHOD_MIN_SESSIONS__", str(required_sessions)).replace(
         "__MIN_GROUP_USERS__", str(min_users),
     )
     proposed = await _ask(llm, system, {"skill": name, "signals": index}, "methods")

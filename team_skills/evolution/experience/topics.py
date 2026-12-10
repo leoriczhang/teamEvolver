@@ -19,6 +19,7 @@ from team_skills.library.publication_policy import (
     experience_review_errors,
     safe_experience_markdown,
 )
+from teamEvolver.prompt_runtime import selected
 from teamEvolver.prompts.experience.maintenance import (
     COMPOSE_TOPIC,
     MERGE_EXPERIENCE_TOPICS,
@@ -165,7 +166,7 @@ async def merge_experience_topics(llm, *, name, bundle, topic_paths=(), required
     except UnicodeDecodeError as exc:
         raise MethodologyOutputError("Topic input was not valid UTF-8") from exc
     chat_options = _topic_chat_options(llm)
-    instruction = MERGE_EXPERIENCE_TOPICS
+    instruction = selected("experience_merge", MERGE_EXPERIENCE_TOPICS)
     for attempt in range(2):
         groups = await _ask(llm, instruction, payload, "topics",
                             max_tokens=8192 if planning_max_bytes else 4096, chat_options=chat_options)
@@ -187,8 +188,8 @@ async def merge_experience_topics(llm, *, name, bundle, topic_paths=(), required
         correction = ""
         for attempt in range(2):
             try:
-                result = await _ask(llm, COMPOSE_TOPIC + correction, payload_for_topic, "notes",
-                                    max_tokens=8192, chat_options=chat_options)
+                result = await _ask(llm, selected("experience_compose", COMPOSE_TOPIC) + correction,
+                                    payload_for_topic, "notes", max_tokens=8192, chat_options=chat_options)
                 body = _covered_body(result, ids)
                 _validate_topic_markdown(title, body.strip())
                 decision, reason = await review_topic(
@@ -263,8 +264,8 @@ async def _rescan(llm, *, name, payload, originals, residual, rejected, budget, 
             "established_topics": established, "same_title_sets": same_title_sets,
             "rejected_groups": [{"ids": list(ids), "reason": reason[:250]} for ids, reason in rejected.items()],
         }, {i: originals[i] for i in residual}, budget)
-        proposed = await _ask(llm, RESCAN_EXPERIENCE_TOPICS, rescan, "topics", max_tokens=4096,
-                              chat_options=chat_options)
+        proposed = await _ask(llm, selected("experience_rescan", RESCAN_EXPERIENCE_TOPICS),
+                              rescan, "topics", max_tokens=4096, chat_options=chat_options)
         plans = _topic_plans(proposed, residual, established, [(payload["notes"][ids[0]]["title"], set(ids))
                                                                for ids in same_title_sets])
     except (APIError, RuntimeError, TimeoutError, ValueError) as exc:
@@ -275,7 +276,8 @@ async def _rescan(llm, *, name, payload, originals, residual, rejected, budget, 
 
 
 async def review_topic(llm, payload, *, chat_options):
-    rows = await _ask(llm, REVIEW_TOPIC, payload, "checks", max_tokens=1024, chat_options=chat_options)
+    rows = await _ask(llm, selected("experience_review", REVIEW_TOPIC), payload, "checks",
+                      max_tokens=1024, chat_options=chat_options)
     decision = rows[0].get("decision") if len(rows) == 1 else None
     reason = rows[0].get("reason") if len(rows) == 1 else None
     if decision not in ("accept", "reject", "revise") or not isinstance(reason, str) or not reason.strip():

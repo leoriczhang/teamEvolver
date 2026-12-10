@@ -22,6 +22,15 @@ async def enqueue(conn, services, *, tenant_id, connection_id, kind, body=None, 
         if existing["connection_id"] != connection_id or existing["kind"] != kind:
             raise ValueError("Idempotency-Key belongs to another operation")
         payload.update({k: existing["input"][k] for k in ("revision", "config_hash")})
+        if "prompt_snapshot" in existing["input"]:
+            payload["prompt_snapshot"] = existing["input"]["prompt_snapshot"]
+    elif kind == "ma.prompt":
+        from team_skills.prompt_studio.catalog import pin_prompts
+        from teamEvolver.config_runtime import ConfigRepository
+        config = await ConfigRepository(services.tx).read_tenant_module(conn, "skills")
+        payload["prompt_snapshot"] = pin_prompts(
+            config.config, ("ma_prompt_normalize", "ma_prompt_review", "ma_prompt_evolve"),
+        )["prompt_snapshot"]
     operation, created = await repo.accept(
         conn, tenant_id=tenant_id, connection_id=connection_id, operation_id=operation_id, kind=kind, payload=payload,
     )

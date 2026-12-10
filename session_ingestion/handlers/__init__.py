@@ -218,6 +218,7 @@ async def handle_split(task: ClaimedTask, services) -> HandlerResult:
             child_id = f"{payload.ingestion_id}:split:{index:03d}"
             child_ids.append(child_id)
             child_payload = IngestionTaskPayload(
+                prompt_config=payload.prompt_config,
                 schema_version=PAYLOAD_SCHEMA_VERSION,
                 source=payload.source,
                 ingestion_id=child_id,
@@ -490,6 +491,7 @@ async def handle_pull(task: ClaimedTask, services) -> HandlerResult:
                 continue
             child_id = f"{payload.ingestion_id}:{item['external_id']}"
             child_payload = IngestionTaskPayload(
+                prompt_config=payload.prompt_config,
                 schema_version=PAYLOAD_SCHEMA_VERSION,
                 source=payload.source,
                 ingestion_id=child_id,

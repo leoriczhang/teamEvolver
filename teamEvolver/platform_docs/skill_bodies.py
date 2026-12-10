@@ -227,7 +227,11 @@ BODIES = {
         draft_ids=array("草稿列表中已审阅的 ID。", minItems=1, maxItems=1000),
         candidate_id="要合入的已有候选 ID。",
     ),
-    "PUT /api/skill-evolution/prompts/{stage_id}": obj(prompt="自定义阶段提示词。", expected_revision=REV, **MODEL),
+    "PUT /api/skill-evolution/prompts/{stage_id}": obj(
+        prompt="保存并启用新的提示词正文。", expected_revision=REV,
+        version_name=text("新版本名称；不改正文时重命名当前自定义版本。", minLength=1, maxLength=100),
+        use_version=number("切换到已有版本；0 表示内置默认。不可同时编辑。", minimum=0), **MODEL,
+    ),
     "POST /api/skill-evolution/prompts/{stage_id}/reset": obj(
         expected_revision=REV, prompt_only=flag("为 true 只还原提示词，保留阶段模型设置；默认 false。")
     ),
