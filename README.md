@@ -66,7 +66,7 @@ flowchart LR
 
 ## 控制台展示
 
-[![工作台：近七天的会话去向、Skill 调用趋势、使用排名与进化产出](./docs/assets/teamEvolver-console-dashboard.png)](./docs/assets/teamEvolver-console-dashboard.png)
+[![工作台：近七天的会话去向、Skill 调用趋势、使用排名与进化产出](./docs/assets/workbench-overview-cf3a61ad.png)](./docs/assets/workbench-overview-cf3a61ad.png)
 
 工作台实拍（演示数据）。左图按天展示会话进入 Skill 进化或经验提炼的情况，右图展示 Skill 的调用趋势和排名，下方汇总候选、经验和正式发布数。其他页面见[控制台指南](./docs/zh/guides/03-console.md)。
 
