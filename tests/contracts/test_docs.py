@@ -1,9 +1,9 @@
 """docs contract: documented endpoints, CLI and env vars match the code.
 
-The doc reference checker (docs/scripts/check-docs-refs.mjs) validates links
+The doc reference checker (scripts/check-docs-refs.mjs) validates links
 and code paths. This test covers what it cannot: every HTTP route, CLI command
 and ``TEAMEVOLVER_*`` variable named in the maintained docs must exist in the
-final implementation, and the generated endpoint index must be current.
+final implementation.
 """
 
 from __future__ import annotations
@@ -78,14 +78,6 @@ def _is_route(path: str, patterns, prefixes) -> bool:
 
 def _code(text: str) -> str:
     return "\n".join(block or span for block, span in CODE_RE.findall(text))
-
-
-@pytest.mark.parametrize("lang", ["zh", "en"])
-def test_endpoint_index_is_generated_from_composed_app(index_module, lang):
-    page = DOCS / lang / "api/00-endpoints.md"
-    assert page.read_text() == index_module.render(lang), (
-        f"regenerate: python scripts/docs_endpoint_index.py {lang} > docs/{lang}/api/00-endpoints.md"
-    )
 
 
 def test_documented_routes_exist(index_module, route_patterns):

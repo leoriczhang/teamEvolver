@@ -139,6 +139,7 @@ def test_worker_task_kinds_are_declared():
         "miner.skill_compile",
         "ma.discover",
         "ma.prompt",
+        "ma.prompt_publish",
         "ma.collect",
         "ma.reconcile",
         "ma.skill",

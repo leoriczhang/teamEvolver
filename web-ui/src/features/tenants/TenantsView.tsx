@@ -31,7 +31,7 @@ function TokenReveal({
     <div className="rounded-[12px] border border-amber-300 bg-amber-50 p-4">
       <div className="text-[13px] font-bold text-amber-900">{label}</div>
       <div className="mt-1 text-[11px] leading-relaxed text-amber-800">
-        该 Key 可在「成员与接入」重复查看、复制，接入 Agent 时直接复用。它是本租户的机器凭证，用于
+        该 Key 可在「会话接入 → Runtime 主动上报」重复查看、复制，接入 Agent 时直接复用。它是本租户的机器凭证，用于
         Agent 侧 <span className="mono"> Authorization: Bearer </span> 接入：Session 上报、Skill 拉取与
         Context Workspace；请求中需声明
         <span className="mono"> user_id </span>，Account 由租户配置确定。
@@ -423,7 +423,7 @@ export default function TenantsView({
           </Button>
         }
       >
-        <p className="p-3 text-xs text-muted-foreground">成员、配置和 Key 管理：先切换到目标租户，再进入「成员与接入」。</p>
+        <p className="p-3 text-xs text-muted-foreground">切换到目标租户后，可在「当前租户」管理成员和容量，在「会话接入」查看接入凭证。</p>
         {error ? (
           <Empty>
             加载失败：{error}

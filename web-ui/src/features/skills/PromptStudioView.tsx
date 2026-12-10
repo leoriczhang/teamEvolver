@@ -36,9 +36,11 @@ interface StageRuntimeDraft {
 export default function PromptStudioView({
   active,
   user,
+  centralizedSettings = false,
 }: {
   active: boolean;
   user?: UserProfile | null;
+  centralizedSettings?: boolean;
 }) {
   const isAdmin = user?.role === "admin";
   const [graph, setGraph] = useState<PipelineGraph | null>(null);
@@ -187,7 +189,8 @@ export default function PromptStudioView({
       const d = await api<PromptDetail>(path, promptDirty ? {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...(draft !== detail.effective_prompt ? { prompt: draft } : {}), ...runtimeDraft }),
+        body: JSON.stringify({ ...(draft !== detail.effective_prompt ? { prompt: draft } : {}),
+          ...(!centralizedSettings && runtimeDraft) }),
       } : undefined);
       if (promptDirty && processSettings) {
         const savedProcess = await api<EvolveProcessSettings>("/api/skill-evolution/settings");
@@ -204,7 +207,7 @@ export default function PromptStudioView({
         temperature: Number(d.temperature ?? d.default_temperature ?? 0.3),
         max_tokens: Number(d.max_tokens || d.default_max_tokens || 8192),
       });
-      toastOk("阶段配置已保存并生效", "Prompt、模型和过程参数已同步更新");
+      toastOk("阶段配置已保存并生效", centralizedSettings ? undefined : "Prompt、模型和过程参数已同步更新");
       // Refresh list so the override badge updates.
       const p = await api<{ prompts: PromptSummary[] }>("/api/skill-evolution/prompts");
       setPrompts(p.prompts || []);
@@ -223,6 +226,7 @@ export default function PromptStudioView({
     try {
       const d = await api<PromptDetail>(`/api/skill-evolution/prompts/${detail.id}/reset`, {
         method: "POST",
+        ...(centralizedSettings && { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ prompt_only: true }) }),
       });
       setDetail(d);
       setDraft(d.effective_prompt);
@@ -277,12 +281,12 @@ export default function PromptStudioView({
   const processDirty = !!processSettings && !!savedProcessSettings && JSON.stringify(processSettings) !== savedProcessSettings;
   const promptDirty = !!detail && (
     draft !== detail.effective_prompt
-    || runtimeDraft.base_url !== (detail.base_url || "")
+    || (!centralizedSettings && (runtimeDraft.base_url !== (detail.base_url || "")
     || runtimeDraft.model !== (detail.model || "")
     || runtimeDraft.api_key !== ""
     || runtimeDraft.clear_api_key
     || runtimeDraft.temperature !== Number(detail.temperature ?? 0.3)
-    || runtimeDraft.max_tokens !== Number(detail.max_tokens || 8192)
+    || runtimeDraft.max_tokens !== Number(detail.max_tokens || 8192)))
   );
   const dirty = processDirty || promptDirty;
 
@@ -298,7 +302,7 @@ export default function PromptStudioView({
         }
       >
         <div className="p-4">
-          {isAdmin && <EvolutionBatch active={active} revision={previewRevision} />}
+          {isAdmin && !centralizedSettings && <EvolutionBatch active={active} revision={previewRevision} />}
           <PipelineChain
             graph={graph}
             selectedPrompt={selectedId}
@@ -380,9 +384,9 @@ export default function PromptStudioView({
                     <Button variant="ghost" size="sm" onClick={() => setShowDefault((v) => !v)}>
                       {showDefault ? "隐藏默认" : "对照默认"}
                     </Button>
-                    {(detail.overridden || detail.settings_overridden) && (
+                    {(detail.overridden || (!centralizedSettings && detail.settings_overridden)) && (
                       <Button variant="outline" size="sm" onClick={reset} disabled={!isAdmin || saving}>
-                        全部恢复默认
+                        {centralizedSettings ? "恢复默认 Prompt" : "全部恢复默认"}
                       </Button>
                     )}
                     <Button size="sm" onClick={save} disabled={!isAdmin || saving || !dirty}>
@@ -423,7 +427,7 @@ export default function PromptStudioView({
                     </div>
                   )}
 
-                  <div className="grid gap-3 rounded-lg border border-border bg-background/60 p-3 md:grid-cols-2">
+                  {!centralizedSettings && <div className="grid gap-3 rounded-lg border border-border bg-background/60 p-3 md:grid-cols-2">
                     <div className="md:col-span-2">
                       <div className="mb-1.5 text-xs font-semibold text-muted-foreground">阶段模型</div>
                       <input
@@ -513,8 +517,8 @@ export default function PromptStudioView({
                     <div className="text-[11px] text-muted-foreground md:col-span-2">
                       当前采样默认：{detail.default_temperature} temperature · {detail.default_max_tokens} max tokens。连接配置留空时逐项继承当前租户的默认模型。
                     </div>
-                  </div>
-                  {processSettings && (
+                  </div>}
+                  {processSettings && (!centralizedSettings || detail.id === "create_skill") && (
                     <StageProcessSettings
                       stageId={detail.id}
                       settings={processSettings}

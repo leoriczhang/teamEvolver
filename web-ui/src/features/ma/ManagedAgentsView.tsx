@@ -2,6 +2,9 @@ import { Empty, Pill } from "@/components/common";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { getActiveTenantId } from "@/api/client";
+import ModelSettingsView from "@/features/admin/ModelSettingsView";
+import type { UserProfile } from "@/features/admin/api/client";
+import EvolutionPolicy from "@/features/settings/EvolutionPolicy";
 import TenantKeyViewer from "@/features/tenants/TenantKeyViewer";
 import { PlugZap, Plus, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -11,26 +14,30 @@ import ConnectionForm from "./ConnectionForm";
 import ReleaseHistory, { maTime } from "./ReleaseHistory";
 import ResourceBindings from "./ResourceBindings";
 import ReplayResources from "./ReplayResources";
-import PromptEvolution from "./PromptEvolution";
 
 const labels: Record<string, string> = {
   ready: "运行正常", discovering: "发现中", importing: "导入中", syncing: "同步中", error: "需要处理", drift: "版本漂移",
 };
 type LoadSection = "连接列表" | "连接详情" | "成员与 Skill" | "发布历史";
 
-export default function ManagedAgentsView({ active, canManage = false }: { active: boolean; canManage?: boolean }) {
+export default function ManagedAgentsView({ active, canManage = false, onboardingUser }: {
+  active: boolean; canManage?: boolean; onboardingUser?: UserProfile | null;
+}) {
   const [connections, setConnections] = useState<MAConnection[]>([]);
   const [selected, setSelected] = useState("");
   const [detail, setDetail] = useState<MAConnection | null>(null);
   const [resources, setResources] = useState<MAResource[] | null>(null);
   const [releases, setReleases] = useState<MARelease[] | null>(null);
   const [form, setForm] = useState<"create" | "edit" | null>(null);
-  const [tab, setTab] = useState<"resources" | "sessions" | "releases" | "prompts">("resources");
+  const [tab, setTab] = useState<"resources" | "sessions" | "releases">("resources");
   const [error, setError] = useState("");
   const [loadErrors, setLoadErrors] = useState<Partial<Record<LoadSection, string>>>({});
   const [jobStatus, setJobStatus] = useState("");
   const [sessionIds, setSessionIds] = useState("");
   const [busy, setBusy] = useState(false);
+  const [firstSetup, setFirstSetup] = useState<boolean | null>(null);
+  const [modelVerified, setModelVerified] = useState(false);
+  const [firstConnection, setFirstConnection] = useState("");
   const lifetime = useRef<AbortController | null>(null);
   const pendingRefreshes = useRef(new Set<string>());
   const selectedRef = useRef(selected);
@@ -57,6 +64,7 @@ export default function ManagedAgentsView({ active, canManage = false }: { activ
     try {
       const requests = [load(maConnections(), list => {
         setConnections(list.connections);
+        setFirstSetup(previous => previous ?? !list.connections.length);
         if (!selected && list.connections.length) setSelected(list.connections[0].connection_id);
       }, "连接列表")];
       if (selected) {
@@ -71,6 +79,8 @@ export default function ManagedAgentsView({ active, canManage = false }: { activ
       pending.delete(selected);
     }
   }, [selected]);
+  const refreshCurrent = useRef(refresh);
+  refreshCurrent.current = refresh;
   useEffect(() => {
     if (!active) return;
     const controller = new AbortController();
@@ -89,8 +99,12 @@ export default function ManagedAgentsView({ active, canManage = false }: { activ
     try {
       const signal = lifetime.current?.signal || new AbortController().signal;
       await followMAJob(job, signal, status => setJobStatus(`${job.job_id} · ${status}`));
-      if (!signal.aborted) { setJobStatus("任务完成 · " + job.job_id); await refresh(); }
-    } catch (e) { setError(e instanceof Error ? e.message : "任务失败"); await refresh(); }
+      if (!signal.aborted) { setJobStatus("任务完成 · " + job.job_id); await refreshCurrent.current(); }
+    } catch (e) {
+      if (!lifetime.current?.signal.aborted) {
+        setError(e instanceof Error ? e.message : "任务失败"); await refreshCurrent.current();
+      }
+    }
     finally { setBusy(false); }
   }
   async function run(kind: "discover" | "collect" | "reconcile") {
@@ -112,11 +126,35 @@ export default function ManagedAgentsView({ active, canManage = false }: { activ
     } catch (e) { setError(e instanceof Error ? e.message : "更新失败"); }
     finally { setBusy(false); }
   }
+  const guided = !!onboardingUser;
+  const allowCreate = canManage && (!guided || firstSetup === false || modelVerified);
+  const firstReady = !!detail && detail.enabled && detail.status === "ready" &&
+    (!firstConnection || detail.connection_id === firstConnection);
   return <div className="mx-auto max-w-[1320px] space-y-5 p-5">
+    {guided && firstSetup === true && <section aria-label="首次接入 MA" className="space-y-4 rounded-xl border bg-surface-subtle p-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <h2 className="mr-2 text-base font-semibold">首次接入 MA</h2>
+        <Pill tone={modelVerified ? "green" : "blue"}>1 · {modelVerified ? "模型测试通过" : "测试分析模型"}</Pill>
+        <Pill tone={firstReady ? "green" : modelVerified ? "blue" : "gray"}>2 · {firstReady ? "MA 已连接" : "连接 MA"}</Pill>
+        <Pill tone={firstReady ? "blue" : "gray"}>3 · 自动进化（可选）</Pill>
+      </div>
+      {!modelVerified ? <>
+        <p className="text-sm text-muted-foreground">分析模型可与 MA 使用不同平台。等实际调用测试成功后，再开始接入。</p>
+        <ModelSettingsView active user={onboardingUser} onOnboardingVerified={() => setModelVerified(true)} />
+      </> : firstReady ? <EvolutionPolicy section="onboarding" /> : <p className="text-sm text-muted-foreground">
+        {error || detail?.status === "error" ? "资源发现未完成。查看连接错误后，可在下方重新检查。"
+          : firstConnection ? "正在等待资源发现完成。连接显示「运行正常」后可开启自动进化。"
+          : "分析模型已通过测试，接下来新建 MA 连接。"}
+      </p>}
+    </section>}
+    {guided && firstSetup === false && firstReady && <details className="rounded-lg border p-3">
+      <summary className="cursor-pointer text-sm font-semibold">首次接入与自动进化</summary>
+      <div className="mt-3"><EvolutionPolicy section="onboarding" /></div>
+    </details>}
     <div className="flex items-center justify-between gap-3">
       <p className="text-sm text-muted-foreground">连接真实会话、团队 Skill 和云端发布版本。</p>
       <div className="flex gap-2"><Button variant="outline" size="sm" onClick={refresh}>
-        <RefreshCw className="size-4" />刷新</Button>{canManage && <Button size="sm" onClick={() => setForm("create")}>
+        <RefreshCw className="size-4" />刷新</Button>{canManage && <Button size="sm" disabled={!allowCreate || busy} onClick={() => setForm("create")}>
           <Plus className="size-4" />新建连接</Button>}</div>
     </div>
     {error && <div role="alert" className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{error}</div>}
@@ -184,12 +222,10 @@ export default function ManagedAgentsView({ active, canManage = false }: { activ
             <a className="ml-auto text-xs text-accent underline" href="?view=candidates">查看候选 →</a>
           </div>}
           <div role="tablist" aria-label="连接详情" className="flex gap-5 border-b">
-            {(["resources", "sessions", "releases", "prompts"] as const).filter(value => value !== "prompts" || canManage).map((value, index) =>
+            {(["resources", "sessions", "releases"] as const).map((value, index) =>
               <button key={value} role="tab" aria-selected={tab === value} onClick={() => setTab(value)}
                 className={`border-b-2 px-1 py-3 text-sm ${tab === value ? "border-accent font-semibold" : "border-transparent text-muted-foreground"}`}>
-                {["成员与 Skill", "会话采集", "发布历史", "System Prompt 进化"][index]}</button>)}</div>
-          {tab === "prompts" && canManage && <PromptEvolution key={selected} connectionId={selected} enabled={detail.enabled}
-            automatic={!!detail.config.prompt_evolution_enabled} />}
+                {["成员与 Skill", "会话采集", "发布历史"][index]}</button>)}</div>
           {tab === "resources" && (resources
             ? <ResourceBindings connectionId={selected} resources={resources} canManage={canManage} onSaved={refresh} />
             : !loadErrors["成员与 Skill"] && <p className="text-sm text-muted-foreground">正在加载成员与 Skill…</p>)}
@@ -205,6 +241,15 @@ export default function ManagedAgentsView({ active, canManage = false }: { activ
         </div>}
       </div>}
     {form && <ConnectionForm connection={form === "edit" ? detail || undefined : undefined} onClose={() => setForm(null)}
-      onSaved={job => { setForm(null); void refresh(); if (job) void track(job); }} />}
+      replayInSettings={guided}
+      onSaved={job => {
+        const id = form === "create" ? job?.connection?.connection_id : undefined;
+        setForm(null);
+        if (id) {
+          if (guided && firstSetup) setFirstConnection(id);
+          setSelected(id); setDetail(null); setResources(null); setReleases(null); setLoadErrors({});
+        } else void refresh();
+        if (job) void track(job);
+      }} />}
   </div>;
 }

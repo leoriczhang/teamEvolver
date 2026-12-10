@@ -83,6 +83,102 @@ class EvolutionRepository:
         item["result"] = unpack(item["result"])
         return item
 
+    async def activity(self, conn, command_id: str) -> dict:
+        row = await conn.fetchrow(
+            "SELECT COALESCE(c.payload->>'target_skill', c.payload->>'skill_name') AS subject,"
+            " CASE WHEN jsonb_typeof(c.payload->'sources')='array' THEN jsonb_array_length(c.payload->'sources')"
+            " WHEN jsonb_typeof(c.payload->'session_ids')='array' AND c.payload->'session_ids'<>'[]'::jsonb"
+            " THEN jsonb_array_length(c.payload->'session_ids') END AS source_count,"
+            " c.result->>'status' AS outcome,"
+            f" (SELECT count(*) FROM {self.schema}.skill_evolution_branches b"
+            " WHERE b.tenant_id=c.tenant_id AND b.command_id=c.command_id) AS checkpoints"
+            f" FROM {self.schema}.skill_commands c WHERE c.command_id=$1",
+            command_id,
+        )
+        return dict(row) if row else {}
+
+    async def activity_sources(self, conn, command_id: str) -> list[str]:
+        row = await conn.fetchrow(
+            "SELECT c.payload ? '$skill_command_payload' AS stored,"
+            " COALESCE(c.payload->'sources', c.payload->'session_ids', c.payload #> '{detail,session_ids}') AS ids,"
+            " (SELECT b.session_ids"
+            f" FROM {self.schema}.skill_evolution_branches b WHERE b.tenant_id=c.tenant_id"
+            " AND b.command_id=c.command_id AND b.branch_key='__inputs__') AS frozen"
+            f" FROM {self.schema}.skill_commands c WHERE c.command_id=$1",
+            command_id,
+        )
+        if not row:
+            return []
+        if row["frozen"] is not None:
+            return list(dict.fromkeys(row["frozen"]))
+        if row["stored"]:
+            payload = (await self.command(conn, command_id))["payload"]
+            ids = payload.get("sources", payload.get("session_ids", (payload.get("detail") or {}).get("session_ids")))
+        else:
+            ids = unpack(row["ids"])
+        return list(dict.fromkeys(
+            sid for row in (ids if isinstance(ids, list) else [])
+            if isinstance(sid := row.get("session_id") if isinstance(row, dict) else row, str) and sid
+        ))
+
+    async def activity_history(self, conn, tenant_id, start, end, limit, offset) -> list[dict]:
+        rows = await conn.fetch(
+            "SELECT t.task_id, t.kind, t.status, t.attempt, c.created_at,"
+            " COALESCE(c.payload->>'target_skill', c.payload->>'skill_name') AS subject,"
+            " c.result->>'status' AS outcome"
+            f" FROM {self.schema}.skill_commands c JOIN {self.schema}.worker_tasks t"
+            " ON t.tenant_id=c.tenant_id AND t.task_id=c.command_id AND t.kind=c.kind"
+            " WHERE c.tenant_id=$1 AND c.kind IN ('skill.evolve','skill.experience','skill.validate')"
+            " AND c.created_at >= $2 AND c.created_at < $3"
+            " ORDER BY c.created_at DESC,c.command_id DESC LIMIT $4 OFFSET $5",
+            tenant_id, start, end, limit, offset,
+        )
+        return [dict(row) for row in rows]
+
+    async def activity_result(self, conn, command_id, before_at, before_id):
+        row = await conn.fetchrow(
+            "SELECT finished_at AS at, result->>'status' AS outcome, result->>'candidate_id' AS candidate,"
+            " result->'sessions' AS sessions, result->'candidates_queued' AS candidates,"
+            " CASE WHEN jsonb_typeof(result->'skills')='object' THEN"
+            "   (SELECT count(*) FROM jsonb_object_keys(result->'skills')) END AS groups,"
+            " ARRAY(SELECT DISTINCT path FROM jsonb_each_text(CASE WHEN"
+            " jsonb_typeof(result->'incorporated')='object' THEN result->'incorporated' ELSE '{}'::jsonb END)"
+            " AS paths(hash,path) WHERE left(path,22)='references/experience/' ORDER BY path LIMIT 6) AS files"
+            f" FROM {self.schema}.skill_commands WHERE command_id=$1 AND finished_at IS NOT NULL"
+            " AND ($2::timestamptz IS NULL OR (finished_at,'result:final'::text) < ($2,$3::text))",
+            command_id, before_at, before_id,
+        )
+        if not row:
+            return None
+        return {
+            **dict(row),
+            "sessions": unpack(row["sessions"]),
+            "candidates": unpack(row["candidates"]),
+        }
+
+    async def activity_events(self, conn, command_id: str, limit: int, before_at=None, before_id="") -> list[dict]:
+        rows = await conn.fetch(
+            "SELECT branch_key AS id, created_at AS at, cardinality(session_ids) AS session_count,"
+            " result->>'skill_name' AS subject,"
+            " COALESCE(result #>> '{experience,status}', result->>'status') AS outcome,"
+            " result->>'action' AS action, left(result->>'rationale', 480) AS summary,"
+            " CASE WHEN jsonb_typeof(result->'notes')='array' THEN jsonb_array_length(result->'notes') END AS notes,"
+            " result #>> '{experience,candidate_id}' AS experience_candidate, result->>'candidate_id' AS candidate,"
+            " CASE WHEN jsonb_typeof(result->'methods')='array'"
+            " THEN jsonb_array_length(result->'methods') END AS methods,"
+            " CASE WHEN jsonb_typeof(result->'signals')='array'"
+            " THEN jsonb_array_length(result->'signals') END AS signals,"
+            " ARRAY(SELECT DISTINCT path FROM jsonb_each_text(CASE WHEN"
+            " jsonb_typeof(result #> '{experience,incorporated}')='object'"
+            " THEN result #> '{experience,incorporated}' ELSE '{}'::jsonb END) AS paths(hash, path)"
+            " WHERE left(path,22)='references/experience/' ORDER BY path LIMIT 6) AS files"
+            f" FROM {self.schema}.skill_evolution_branches WHERE command_id=$1"
+            " AND ($3::timestamptz IS NULL OR (created_at,'skill:' || branch_key) < ($3,$4::text))"
+            " ORDER BY created_at DESC, branch_key DESC LIMIT $2",
+            command_id, limit, before_at, before_id,
+        )
+        return [dict(row) for row in rows]
+
     async def accept(self, conn, *, tenant_id: str, command_id: str, kind: str,
                      request: dict, payload: dict) -> tuple[dict, bool]:
         await lock_key(conn, tenant_id, f"command:{command_id}")
@@ -193,7 +289,8 @@ class EvolutionRepository:
         """List notes incorporated into a Skill candidate and legacy drafts."""
         rows = await conn.fetch(
             f"SELECT b.command_id,substring(b.branch_key from 16) AS skill_name,b.result->'notes' AS notes,"
-            "b.created_at,coalesce(b.result->>'connection_id',c.payload->>'connection_id') AS connection_id,"
+            "b.created_at,c.created_at AS accepted_at,"
+            "coalesce(b.result->>'connection_id',c.payload->>'connection_id') AS connection_id,"
             "CASE WHEN g.result->'experience'->>'status'='already_staged' "
             "THEN g.result->'experience'->'incorporated' END AS covered,"
             "b.result->>'requires_scope_review'='true' AS requires_scope_review,"
@@ -205,7 +302,8 @@ class EvolutionRepository:
             "WHERE left(b.branch_key,15)='__experience__:' "
             "AND jsonb_typeof(b.result->'notes')='array' AND b.result->'notes'<>'[]'::jsonb "
             "UNION ALL "
-            "SELECT command_id,payload->>'target_skill',result->'notes',finished_at,payload->>'connection_id',"
+            "SELECT command_id,payload->>'target_skill',result->'notes',finished_at,created_at,"
+            "payload->>'connection_id',"
             "CASE WHEN result->>'status'='already_staged' THEN result->'incorporated' END,"
             "result->>'requires_scope_review'='true',result->'incorporated' "
             f"FROM {self.schema}.skill_commands WHERE kind='skill.experience' "
@@ -229,7 +327,7 @@ class EvolutionRepository:
                 drafts.append({
                     "skill_name": name, "path": note["path"], "markdown": note["markdown"],
                     "sources": note.get("sources") or [], "command_id": row["command_id"],
-                    "created_at": row["created_at"], "connection_id": connection_id,
+                    "created_at": row["created_at"], "accepted_at": row["accepted_at"], "connection_id": connection_id,
                     "draft_id": digest([name, connection_id, note["markdown"].strip()]),
                     "covered": covered.get(key),
                 })

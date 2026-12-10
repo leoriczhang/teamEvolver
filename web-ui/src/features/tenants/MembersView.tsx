@@ -15,7 +15,9 @@ type Member = {
   status: "active" | "disabled";
 };
 
-export default function MembersView({ active, tenantId }: { active: boolean; tenantId: string }) {
+export default function MembersView({ active, tenantId, credentials = true }: {
+  active: boolean; tenantId: string; credentials?: boolean;
+}) {
   const [members, setMembers] = useState<Member[]>([]);
   const [userId, setUserId] = useState("");
   const [role, setRole] = useState<Member["role"]>("member");
@@ -57,8 +59,8 @@ export default function MembersView({ active, tenantId }: { active: boolean; ten
   useEffect(() => {
     setToken(""); setOriginalToken(""); setTokenNotice("");
     setRuntime(null);
-    if (active && tenantId) { void refresh(); void loadToken(); }
-  }, [active, tenantId, refresh, loadToken]);
+    if (active && tenantId) { void refresh(); if (credentials) void loadToken(); }
+  }, [active, tenantId, refresh, loadToken, credentials]);
 
   async function retainOriginalToken() {
     setBusy(true);
@@ -127,6 +129,9 @@ export default function MembersView({ active, tenantId }: { active: boolean; ten
     finally { setBusy(false); }
   }
   return <div className="space-y-5 p-6">
+    {!credentials && <Panel title="租户信息">
+      <div className="p-4 text-sm">当前租户 ID：<code>{tenantId}</code></div>
+    </Panel>}
     {runtime && <Panel title="租户执行容量">
       <div className="space-y-4 p-4">
         <RuntimeCapacityFields value={runtime.config} onChange={value => setRuntime({ ...runtime, config: value })} />
@@ -176,7 +181,7 @@ export default function MembersView({ active, tenantId }: { active: boolean; ten
         <Button disabled={busy} onClick={saveQuotas}><Save className="size-4" />保存配额</Button>
       </div>
     </Panel>}
-    <Panel title="Agent 接入凭证">
+    {credentials && <Panel title="Agent 接入凭证">
       <div className="space-y-3 p-4 text-sm">
         <p>Agent 使用租户 Key 和声明的 user_id 接入。控制台成员关系与 Agent 身份独立。</p>
         {canRotate ? <div className="flex gap-2">
@@ -201,6 +206,6 @@ export default function MembersView({ active, tenantId }: { active: boolean; ten
           </div>
         </div>}
       </div>
-    </Panel>
+    </Panel>}
   </div>;
 }

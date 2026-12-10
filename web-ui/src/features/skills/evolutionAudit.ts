@@ -50,6 +50,7 @@ export function auditState(cycle: AuditCycle): { label: string; tone: PillTone }
     return states[cycle.taskStatus] || { label: "状态待确认", tone: "gray" };
   }
   if (cycle.had_processing_error || cycle.status === "failed") return { label: "处理异常", tone: "red" };
+  if (cycle.status === "partial") return { label: "部分分组未完成", tone: "amber" };
   if (Number(cycle.uploaded_skills) > 0) return { label: "已产出", tone: "green" };
   if (Number(cycle.candidates_queued) > 0) return { label: "已完成 · 已生成候选", tone: "amber" };
   if (cycle.evolutions?.length && cycle.evolutions.every(e => e.action === "skip")) {

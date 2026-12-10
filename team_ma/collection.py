@@ -197,6 +197,11 @@ async def collect_one(task, services, client, connection, session_id, excluded):
     record = {**previous, "status": session.get("status"), "last_pulled_at": datetime.now(timezone.utc).isoformat()}
     record.pop("error", None)
     formal_session_id = "session_ma_" + digest([task.subject_id, session_id])[:32]
+    purpose = "internal_test" if any(str(tag).startswith("te-test:") for tag in tags) else "business"
+    first_message = next((e for e in main if e.get("type") == "user.message" and not e.get("session_thread_id")), {})
+    if first_message.get("processed_at"):
+        record.setdefault("business_time", first_message["processed_at"])
+    record.update(title=str(session.get("title") or "").strip()[:120], purpose=purpose)
     events_hash = digest(all_events)
     if not end or not children_done or session.get("status") in {"running", "rescheduling", "requires_action"}:
         async with services.tx.tenant_tx(task.tenant_id) as conn:
@@ -300,7 +305,7 @@ async def collect_one(task, services, client, connection, session_id, excluded):
                  "ma_range_id": range_id, "ma_end_event_id": end["id"],
                  "business_time": projected[0]["timestamp"], "pulled_at": record["last_pulled_at"],
                  "user_id": user_id, "user_attribution": submission["user_attribution"],
-                 "raw_events": raw},
+                 "raw_events": raw, "purpose": purpose},
     }
     envelope = apply_submission(envelope, submission)
     job = await services.extras["ma_accept_session"](

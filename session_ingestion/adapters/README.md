@@ -10,4 +10,4 @@ Adapter source is versioned in PostgreSQL (`adapter_versions`) and bound per ten
 
 Shared mapping extracts structured user IDs, titles, prompts and trace IDs, with provenance. Add source-specific interpretation in your Adapter hooks. Doris table names use `DORIS_TRACES_TABLE`, `DORIS_OBSERVATIONS_TABLE` and `DORIS_MAPPING_TABLE`; their columns must match the queries in `sources/doris.py`. Direct access requires `pymysql`; HTTP access requires an explicit `DORIS_PROXY_URL` and verifies TLS by default.
 
-Endpoints, scheduled pulls and the CLI (`teamEvolver datasource --tenant ACCOUNT status|bind|test|list|pull`) are documented in [Session Ingestion and Data Source API](../../docs/en/api/03-session-ingest.md#data-source-adapters) and [Data Source Onboarding](../../docs/en/guides/10-datasource-onboarding.md).
+For binding, scheduled pulls and CLI usage, see [Data Source Onboarding](../../docs/en/guides/05-datasource-onboarding.md).

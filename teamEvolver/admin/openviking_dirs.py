@@ -1,10 +1,9 @@
 """Idempotent OpenViking directory bootstrap for tenant / connection setup.
 
 A freshly created OpenViking account — or a tenant re-pointed at another
-account — starts with an empty namespace, while the console workspace, skill
-sync, team-memory aggregation and session archiving all assume the layout
-documented in ``docs/zh/concepts/09-storage-layout.md`` exists. This module
-creates the missing skeleton and leaves every existing directory untouched.
+account — starts with an empty namespace. This module creates the canonical
+shared and personal roots used by OpenViking features and leaves existing
+directories untouched.
 
 Contract:
 

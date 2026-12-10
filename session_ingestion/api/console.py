@@ -7,8 +7,11 @@ import json
 from fastapi import APIRouter, Request
 from starlette.exceptions import HTTPException
 
+from teamEvolver.admin.authorization import require_tenant_admin
+from teamEvolver.security.agent_principal import normalize_user_id
 from teamEvolver.tenants.registry import current_tenant_id
 
+from ..identifiers import tenant_user_session_id
 from ..projections import session_list_meta
 from ..repository import SessionIngestionRepository
 from ..skill_versions import session_skill_versions, snapshot_skill_ids
@@ -19,6 +22,23 @@ from . import _require_tenant_admin
 def create_router(services):
     router = APIRouter(tags=["sessions"])
     tx = services.tx
+
+    @router.get("/api/session-intake/push-status")
+    async def push_status(request: Request, external_id: str, user_id: str):
+        require_tenant_admin(getattr(request.state, "console_user", None))
+        tenant_id = current_tenant_id()
+        try:
+            normalized_user_id = normalize_user_id(user_id)
+            tenant_user_session_id(tenant_id, normalized_user_id, external_id)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        async with tx.tenant_tx(tenant_id) as conn:
+            items = await SessionIngestionRepository(tx).push_status(
+                conn, tenant_id=tenant_id, external_id=external_id, user_id=normalized_user_id,
+            )
+        if not items:
+            raise HTTPException(404, "Session push not found")
+        return {"items": items}
 
     async def listing(request, limit, offset, search="", decision="", skill="", start="", end="",
                       *, oldest_first=False, connection_id=None, readable_only=False):

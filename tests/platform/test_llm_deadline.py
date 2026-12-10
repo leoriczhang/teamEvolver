@@ -202,14 +202,16 @@ async def test_sdk_negotiation_and_stream_fallback_share_remaining_budget(model,
             return httpx.Response(400, json={"error": {"message": "Stream must be set to true"}})
         chunk = {
             "id": "stream", "object": "chat.completion.chunk", "created": 0, "model": "test",
-            "choices": [{"index": 0, "delta": {"content": "ok"}, "finish_reason": None}],
+            "choices": [{"index": 0, "delta": {"content": "ok"}, "finish_reason": "stop"}],
         }
-        return httpx.Response(200, headers={"content-type": "text/event-stream"},
+        return httpx.Response(200, headers={"content-type": "text/event-stream", "x-request-id": "stream-request"},
                               content=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n")
 
+    receipt = llm.ChatReceipt()
     with model._client.with_options(http_client=httpx.Client(transport=httpx.MockTransport(handle))) as sdk:
         monkeypatch.setattr(model, "_client_for", lambda **kwargs: sdk)
-        assert await model.chat([], total_timeout_seconds=10) == "ok"
+        assert await model.chat([], total_timeout_seconds=10, receipt=receipt) == "ok"
+    assert (receipt.response_id, receipt.request_id, receipt.finish_reason) == ("stream", "stream-request", "stop")
     assert len(requests) == 3
     budgets = [request.extensions["timeout"]["read"] for request in requests]
     assert 0 < budgets[2] < budgets[1] < budgets[0] <= 9

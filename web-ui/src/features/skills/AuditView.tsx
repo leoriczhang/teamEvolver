@@ -21,7 +21,9 @@ import { toastErr } from "@/lib/toast";
 import { useCallback,useEffect,useRef,useState } from "react";
 import EvolutionThresholdSettings from "./EvolutionThresholdSettings";
 
-export default function AuditView({ active, canManage = false }: { active: boolean; canManage?: boolean }) {
+export default function AuditView({ active, canManage = false, onOpenTaskLogs }: {
+  active: boolean; canManage?: boolean; onOpenTaskLogs?: (id: string) => void;
+}) {
   const [cycles, setCycles] = useState<AuditCycle[]>([]);
   const [sessionId, setSessionId] = useState("");
   const [limit, setLimit] = useState(50);
@@ -151,7 +153,11 @@ export default function AuditView({ active, canManage = false }: { active: boole
                               : "结果尚未生成，处理数量待确认。"}
                           </div>
                         </div>
-                        <Pill tone={state.tone}>{state.label}</Pill>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Pill tone={state.tone}>{state.label}</Pill>
+                          {c.command_id && onOpenTaskLogs && <Button variant="outline" size="sm"
+                            onClick={() => onOpenTaskLogs(c.command_id!)}>查执行日志</Button>}
+                        </div>
                       </div>
                       {c.taskError && <div className="mb-3 break-all text-xs text-destructive">任务错误：{c.taskError}</div>}
 

@@ -4,9 +4,12 @@ from __future__ import annotations
 import asyncio
 import json
 from collections import Counter
+from hashlib import sha256
 
 from team_skills.evolution.agent.contract import extract_json_object
 from team_skills.evolution.session_processing import evidence_user, independent_session_id
+from teamEvolver.llm import ChatReceipt
+from teamEvolver.observability.task_logs import record_task_log
 from teamEvolver.prompts.skills.methodology import CLUSTER, EXTRACT, format_retry
 
 MAX_SIGNALS_PER_TURN = 12
@@ -30,32 +33,59 @@ class MethodologyOutputError(ValueError):
     """The model did not satisfy the requested evidence response shape."""
 
 
-async def _ask(llm, system, payload, key, *, max_tokens=8192, chat_options=None):
+def _read_rows(raw, key):
+    if not raw.strip():
+        return None, "empty_response", None
+    try:
+        decoded = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        extracted = extract_json_object(raw)
+        if not extracted:
+            return None, "invalid_json", exc.pos
+        try:
+            decoded = json.loads(extracted)
+        except json.JSONDecodeError as inner:
+            return None, "invalid_json", raw.index(extracted) + inner.pos
+    if not isinstance(decoded, dict) or key not in decoded:
+        return None, "missing_array", None
+    rows = decoded[key]
+    if not isinstance(rows, list):
+        return None, "invalid_array_type", None
+    if not all(isinstance(row, dict) for row in rows):
+        return None, "invalid_array_item", None
+    return rows, None, None
+
+
+async def _ask(llm, system, payload, key, *, max_tokens=8192, chat_options=None, batch=None):
     messages = [
         {"role": "system", "content": system},
         {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
     ]
     for attempt in range(2):
-        raw = await llm.chat(
-            messages, response_format={"type": "json_object"}, max_tokens=max_tokens,
-            trace_name=f"skill.evolution.methodology.{key}",
-            **(chat_options or {}),
-        )
+        stage = f"skill.evolution.methodology.{key}"
+        receipt = ChatReceipt()
+        context = {"stage": stage, "expected_key": key, "format_attempt": attempt + 1, **(batch or {})}
         try:
-            decoded = json.loads(extract_json_object(raw) or "{}")
-        except json.JSONDecodeError:
-            decoded = {}
-        rows = decoded.get(key) if isinstance(decoded, dict) else None
-        if isinstance(rows, list) and all(isinstance(row, dict) for row in rows):
+            raw = await llm.chat(
+                messages, response_format={"type": "json_object"}, max_tokens=max_tokens,
+                trace_name=stage, receipt=receipt, **(chat_options or {}),
+            )
+        except Exception as exc:
+            fields = {**vars(receipt), "request_id": getattr(exc, "request_id", None) or receipt.request_id}
+            await record_task_log("model.request_failed", "error", **context, **fields,
+                                  error_type=type(exc).__name__, http_status=getattr(exc, "status_code", None))
+            raise
+        rows, reason, parse_position = _read_rows(raw, key)
+        if reason is None:
             return rows
+        await record_task_log(
+            "model.output_invalid", "error" if attempt else "warning", **context, **vars(receipt),
+            reason="output_truncated" if receipt.finish_reason == "length" else reason,
+            validation_error=reason, output_chars=len(raw), parse_position=parse_position,
+        )
         if not attempt:
             # Resend the same evidence. Do not echo the malformed model output.
-            messages = [*messages, {
-                "role": "user",
-                "content": (
-format_retry(key)
-                ),
-            }]
+            messages = [*messages, {"role": "user", "content": format_retry(key)}]
     raise MethodologyOutputError(f"Methodology model did not return a valid {key} array after one format retry")
 
 
@@ -70,7 +100,9 @@ async def _extract_batch(llm, batch):
     per_turn = Counter()
     turns = [{"session_id": sid, "turn": turn, "text": text, "main_task_summary": summary}
              for sid, turn, text, summary in batch]
-    for row in await _ask(llm, EXTRACT, {"user_turns": turns}, "signals"):
+    batch_id = sha256(json.dumps(list(available)).encode()).hexdigest()[:16]
+    for row in await _ask(llm, EXTRACT, {"user_turns": turns}, "signals",
+                          batch={"batch_id": batch_id, "batch_size": len(batch)}):
         sid, turn = _text(row, "session_id", 220), row.get("turn")
         quote, signal, kind = (_text(row, key) for key in ("quote", "signal", "kind"))
         if (type(turn) is not int or (sid, turn) not in available or not quote or not signal

@@ -3,10 +3,9 @@ import { runSkillCommand } from "@/features/skills/api/skillJobs";
 import { Dot,Panel,Pill,StatCard } from "@/components/common";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { ArkPlatformSelect, arkBaseUrls, platformForUrl, type Platform } from "@/components/ArkPlatformSelect";
 import { type UserProfile } from "@/features/admin/api/client";
-import { type EvolveModelSettings,type EvolveModelTestResp,type EvolveProcessSettings,type PromptSummary } from "@/features/skills/api/client";
+import { type EvolveModelSettings,type EvolveModelTestResp,type PromptSummary } from "@/features/skills/api/client";
 import { toastErr,toastOk } from "@/lib/toast";
 import { useCallback,useEffect,useRef,useState,type ReactNode } from "react";
 
@@ -23,8 +22,6 @@ const emptySettings = (): EvolveModelSettings => ({
   temperature: 0.4,
   api_key: "",
 });
-
-const emptyProcessSettings = (): EvolveProcessSettings => ({ evolve: {}, validation: {} });
 
 interface StageDraft {
   model: string;
@@ -49,25 +46,26 @@ function stageDraftFromSummary(s: PromptSummary): StageDraft {
 export default function ModelSettingsView({
   active,
   user,
+  onOnboardingVerified,
 }: {
   active: boolean;
   user?: UserProfile | null;
+  onOnboardingVerified?: () => void;
 }) {
+  const onboarding = !!onOnboardingVerified;
   const [settings, setSettings] = useState<EvolveModelSettings>(() => emptySettings());
-  const [processSettings, setProcessSettings] = useState<EvolveProcessSettings>(
-    () => emptyProcessSettings()
-  );
   const [stages, setStages] = useState<PromptSummary[]>([]);
   const [stageDrafts, setStageDrafts] = useState<Record<string, StageDraft>>({});
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<EvolveModelTestResp | null>(null);
+  const [testError, setTestError] = useState("");
   const [clearKey, setClearKey] = useState(false);
   const [platform, setPlatform] = useState<Platform>("");
   const [savedUrl, setSavedUrl] = useState("");
   const needsNewKey = settings.api_key_present && settings.base_url !== savedUrl && !settings.api_key?.trim();
-  const canSubmit = !!platform && !!settings.base_url.trim() && !needsNewKey && !loading;
+  const canSubmit = !!platform && !!settings.model.trim() && !!settings.base_url.trim() && !needsNewKey && !loading && !saving && !testing;
   const loaded = useRef(false);
   const isAdmin = user?.role === "admin";
   const isTenantScope = settings.scope === "tenant";
@@ -76,15 +74,13 @@ export default function ModelSettingsView({
   const refresh = useCallback(async () => {
     setLoading(true);
     try {
-      const [data, process, promptList] = await Promise.all([
+      const [data, promptList] = await Promise.all([
         api<EvolveModelSettings>("/api/model-settings"),
-        api<EvolveProcessSettings>("/api/skill-evolution/settings"),
-        api<{ prompts: PromptSummary[] }>("/api/skill-evolution/prompts"),
+        onboarding ? Promise.resolve({ prompts: [] }) : api<{ prompts: PromptSummary[] }>("/api/skill-evolution/prompts"),
       ]);
       setSettings({ ...data, api_key: "" });
       setSavedUrl(data.base_url);
       setPlatform(data.api_key_present ? platformForUrl(data.base_url) : "");
-      setProcessSettings(process);
       setStages(promptList.prompts || []);
       const drafts: Record<string, StageDraft> = {};
       for (const s of promptList.prompts || []) {
@@ -93,12 +89,13 @@ export default function ModelSettingsView({
       setStageDrafts(drafts);
       setClearKey(false);
       setTestResult(null);
+      setTestError("");
     } catch (e: any) {
       toastErr("加载模型配置失败", e.message);
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [onboarding]);
 
   useEffect(() => {
     if (active && !loaded.current) {
@@ -164,7 +161,10 @@ export default function ModelSettingsView({
     try {
       await saveDefaultModel();
       // Save all stage overrides that have been modified
-      const stageIds = Object.keys(stageDrafts);
+      const stageIds = stages.filter(stage => {
+        const draft = stageDrafts[stage.id];
+        return draft && JSON.stringify(draft) !== JSON.stringify(stageDraftFromSummary(stage));
+      }).map(stage => stage.id);
       for (const stageId of stageIds) {
         await saveStageModel(stageId);
       }
@@ -183,6 +183,7 @@ export default function ModelSettingsView({
     if (!isAdmin) return;
     setTesting(true);
     setTestResult(null);
+    setTestError("");
     try {
       const payload: EvolveModelSettings = {
         ...settings,
@@ -192,14 +193,18 @@ export default function ModelSettingsView({
         temperature: Number(settings.temperature ?? 0.4),
         clear_api_key: clearKey,
       };
+      if (onboarding) await saveDefaultModel();
       const result = await runSkillCommand<EvolveModelTestResp>("/api/model-settings/test", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
+        body: JSON.stringify(onboarding ? {} : payload),
       });
+      if (!result.ok) throw new Error("模型未通过实际调用测试");
       setTestResult(result);
       toastOk("模型连通性正常", `${result.latency_ms ?? "-"} ms · ${result.response || ""}`);
+      onOnboardingVerified?.();
     } catch (e: any) {
+      setTestError(e.message);
       toastErr("模型测试失败", e.message);
     } finally {
       setTesting(false);
@@ -214,8 +219,8 @@ export default function ModelSettingsView({
   }
 
   return (
-    <div className="mx-auto max-w-[1080px] px-[22px] py-[22px]">
-      <div className="content-toolbar">
+    <div className={onboarding ? "space-y-3" : "mx-auto max-w-[1080px] px-[22px] py-[22px]"}>
+      {!onboarding && <div className="content-toolbar">
         <div>
           <div className="flex items-center gap-2 text-[12px] font-[700] text-[#464c5e]">
             <Dot state={settings.api_key_present ? "on" : "off"} />
@@ -234,15 +239,15 @@ export default function ModelSettingsView({
             {saving ? "保存中…" : "保存全部"}
           </Button>
         </div>
-      </div>
+      </div>}
 
-      <div className="mb-[18px] grid grid-cols-[repeat(auto-fit,minmax(170px,1fr))] gap-3.5">
+      {!onboarding && <div className="mb-[18px] grid grid-cols-[repeat(auto-fit,minmax(170px,1fr))] gap-3.5">
         <StatCard label="配置作用域" value={scopeLabel} mono={isTenantScope} />
         <StatCard label="默认模型" value={settings.model || "未配置"} />
         <StatCard label="Base URL" value={settings.base_url || "未配置"} mono />
         <StatCard label="默认 Key" value={settings.api_key_present ? "已配置" : "未配置"} />
         <StatCard label="编辑权限" value={isAdmin ? "管理员" : "只读"} />
-      </div>
+      </div>}
 
       {/* ── Section 1: 默认模型 ── */}
       <Panel
@@ -256,7 +261,7 @@ export default function ModelSettingsView({
           </span>
         }
       >
-        <div className="space-y-5 p-4">
+        <fieldset disabled={saving || testing} className="space-y-5 p-4">
           {!isAdmin && (
             <div className="rounded-lg border border-border bg-background/60 p-3 text-xs text-muted-foreground">
               当前账号不是管理员，只能查看模型配置。
@@ -306,11 +311,11 @@ export default function ModelSettingsView({
               onChange={(e) => setSettings({ ...settings, api_key: e.target.value })}
             />
           </Field>
-          <div className="text-xs text-muted-foreground -mt-2">
+          {!onboarding && <div className="text-xs text-muted-foreground -mt-2">
             即 curl 命令中 <code className="text-foreground">Authorization: Bearer &lt;token&gt;</code> 的 <code className="text-foreground">&lt;token&gt;</code> 部分。
-          </div>
+          </div>}
 
-          <div className="grid gap-3.5 md:grid-cols-2">
+          {!onboarding && <div className="grid gap-3.5 md:grid-cols-2">
             <Field label="最大输出 Token">
               <Input
                 disabled={!isAdmin}
@@ -331,9 +336,9 @@ export default function ModelSettingsView({
                 onChange={(e) => setSettings({ ...settings, temperature: Number(e.target.value) })}
               />
             </Field>
-          </div>
+          </div>}
 
-          {isAdmin && (
+          {!onboarding && isAdmin && (
             <label className="flex items-center gap-2 text-xs text-muted-foreground">
               <input
                 type="checkbox"
@@ -355,16 +360,22 @@ export default function ModelSettingsView({
               </div>
             </div>
           )}
+          {testError && <p role="alert" className="text-sm text-destructive">{testError}</p>}
 
-          <div className="rounded-lg border border-border bg-background/60 p-3 text-xs leading-relaxed text-muted-foreground">
+          {!onboarding && <div className="rounded-lg border border-border bg-background/60 p-3 text-xs leading-relaxed text-muted-foreground">
             此模型用于所有 LLM 环节的基线配置。下方每个阶段可独立覆盖模型、Base URL、API Key、Temperature、Max Tokens；留空的字段继承此默认模型。
-          </div>
-        </div>
+          </div>}
+        </fieldset>
       </Panel>
 
-      {/* ── Section 2: 进化流水线各阶段模型配置 ── */}
+      {onboarding ? <div className="flex flex-wrap gap-2">
+        <Button disabled={!isAdmin || !canSubmit} onClick={() => void testModel()}>
+          {testing ? "等待模型测试结果…" : "保存并测试分析模型"}
+        </Button>
+        <Button variant="outline" disabled={testing || loading} onClick={() => void refresh()}>重新读取模型</Button>
+      </div> : <>
       <Panel
-        title="进化流水线 — 各阶段模型配置（7 个 LLM 阶段）"
+        title="各阶段模型"
         extra={
           <span className="text-xs text-muted-foreground">
             留空继承默认模型
@@ -481,18 +492,16 @@ export default function ModelSettingsView({
         </div>
       </Panel>
 
-      <div className="mt-5 rounded-xl border border-border bg-surface p-4 text-xs leading-6 text-muted-foreground">
-        本页面统一管理所有 LLM 环节的模型配置。进化流水线的 7 个阶段（会话分析、Trace 分析、改进技能、新建技能、冲突合并、测试集生成、真回放裁判）均可独立覆盖模型和凭据。点击「保存全部」一次性持久化所有配置（包括 API Key）到 PostgreSQL。
-      </div>
+      </>}
     </div>
   );
 }
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div>
-      <Label className="mb-1.5 block text-xs font-semibold text-muted-foreground">{label}</Label>
+    <label className="block">
+      <span className="mb-1.5 block text-xs font-semibold text-muted-foreground">{label}</span>
       {children}
-    </div>
+    </label>
   );
 }

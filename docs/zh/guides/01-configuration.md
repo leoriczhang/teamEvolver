@@ -1,126 +1,39 @@
-# 配置参考
+# 配置 teamEvolver
 
-TeamEvolver 的配置分两层：
+## 启动设置
 
-| 层 | 来源 | 修改方式 | 生效 |
-| --- | --- | --- | --- |
-| 启动配置（bootstrap） | 环境变量 + 可选只读 YAML | 修改后重启进程 | 进程级 |
-| 在线配置 | PostgreSQL：`teamevolver_config`（全局）、`tenant_configs`（每租户 5 个模块）、`tenants.config`（租户覆盖） | 控制台或 API，带 revision 乐观锁 | 新受理的任务固定当时的 revision |
+API 和 Worker 启动时读取环境变量；可用 `TEAMEVOLVER_CONFIG_FILE` 指定只读 YAML。环境变量优先。修改启动设置后重启相应服务，用 `teamEvolver config show` 查看脱敏后的结果。
 
-启动配置只读，CLI 不提供写入命令。在线配置的写入入口见各 API 页面。
-
-MA 连接在独立 revision 表管理，不新增租户配置模块。通用 `scripts/connect_managed_agent.py` 使用 `TEAMEVOLVER_URL`、服务 Root Key 或 `TEAMEVOLVER_CONSOLE_USERNAME` / `TEAMEVOLVER_CONSOLE_PASSWORD`，业务 Key 来自示例的环境变量映射。Replay 限额和文本扩展通过 [MA API 与回放配置](../api/24-managed-agents.md) 的正式设置接口维护。
-
-## 启动配置
-
-### 加载顺序
-
-`teamEvolver/bootstrap.py:load_bootstrap`：
-
-1. `TEAMEVOLVER_CONFIG_FILE` 指定的 YAML（可选）。顶层键必须是 `teamEvolver/config.py:TeamEvolverConfig` 的扁平字段名，出现未知键或旧的分节 / 点路径写法即拒绝启动。
-2. 下表环境变量覆盖对应字段。
-3. 未设置 `TEAMEVOLVER_PG_DSN` 时，由 `TEAMEVOLVER_PG_HOST` 等变量拼出 DSN。
-4. 有 DSN 时 `storage_pg_enabled` 自动为 true。
-
-查看生效结果（凭证已脱敏）：
-
-```bash
-teamEvolver config show
-```
-
-### 环境变量
-
-| 环境变量 | 字段 | 说明 |
-| --- | --- | --- |
-| `TEAMEVOLVER_PG_DSN` | `storage_pg_dsn` | PostgreSQL DSN，必需 |
-| `TEAMEVOLVER_PG_HOST`、`TEAMEVOLVER_PG_PORT`、`TEAMEVOLVER_PG_DATABASE`、`TEAMEVOLVER_PG_USERNAME`、`TEAMEVOLVER_PG_PASSWORD` | — | 未设置 DSN 时用于拼接，默认端口 5432、库名与用户名 `teamevolver` |
-| `TEAMEVOLVER_PG_SCHEMA` | `storage_pg_schema` | 默认 `teamevolver` |
-| `TEAMEVOLVER_OV_ENDPOINT` | `sharing_viking_endpoint` | OpenViking 地址 |
-| `TEAMEVOLVER_OV_API_KEY` | `sharing_viking_api_key` | OpenViking Root Key |
-| `TEAMEVOLVER_LLM_BASE_URL` | `llm_api_base` | OpenAI 兼容端点 |
-| `TEAMEVOLVER_LLM_API_KEY` | `llm_api_key` | 模型 Key |
-| `TEAMEVOLVER_LLM_MODEL` | `llm_model_id` | 模型 ID |
-| `TEAMEVOLVER_TENANT_TOKEN` | `tenant_machine_token` | `default` 租户的租户 Key，必须以 `tevt_` 开头 |
-| `TEAMEVOLVER_SELF_REGISTRATION_ENABLED` | `self_registration_enabled` | 是否允许匿名注册，默认 true |
-| `TEAMEVOLVER_API_HOST` / `TEAMEVOLVER_API_PORT` | `proxy_host` / `proxy_port` | API 监听地址，默认 `0.0.0.0:52010` |
-
-不映射到配置字段、由代码直接读取的变量：
-
-| 环境变量 | 说明 |
+| 配置 | 用途 |
 | --- | --- |
-| `TEAMEVOLVER_CONFIG_FILE` | 启动 YAML 路径 |
-| `TEAMEVOLVER_ROLE` | `api`、`worker` 或 `all`，`teamEvolver start` 未传 `--role` 时使用，默认 `api` |
-| `TEAMEVOLVER_ENV` | 运行环境标签；`all` 角色只允许在 `local`（默认值）下运行 |
-| `TEAMEVOLVER_ROOT_API_KEY` | 服务 Root Key，见 [API 概览](../api/01-overview.md#服务-root-key) |
-| `TEAMEVOLVER_SECRET_MASTER_KEY` | Secret Ref 加密主密钥；未设置时使用 Root Key |
-| `TEAMEVOLVER_MAX_SESSION_BODY_BYTES` | Session 上报请求体上限，默认 32 MiB |
-| `TEAMEVOLVER_LOG_*` | 日志参数，见 [服务日志状态](../api/15-logging-status.md#日志参数) |
-| `TEAMEVOLVER_MULTI_REPLICA`、`TEAMEVOLVER_INSTANCE_ID` | 多副本时按实例分开日志目录 |
-| `TEAMEVOLVER_CUSTOMER_MODE` | 为 `1` 时 `/api/auth/status` 返回 `customer_mode=true`，控制台按客户模式展示 |
-| `TEAMEVOLVER_CONFIG_DIR` | 容器内 YAML 目录（默认 `/app/deploy/config`），也是本机身份库的默认目录 |
-| `TEAMEVOLVER_AGENT_<PROFILE>_REPLAY_API_KEY` | Replay 传输的认证 Key |
-| `OPENVIKING_CLI_BIN` | OpenViking CLI 路径，Workspace CLI 使用 |
-| `LANGFUSE_PULL_HOST`、`LANGFUSE_PULL_PUBLIC_KEY`、`LANGFUSE_PULL_SECRET_KEY` | Langfuse 数据源 Adapter 读取 |
-| `APP_PORT`、`TEAMEVOLVER_PORT` | 容器入口 `container_start.sh` 传给 `--port` |
+| `TEAMEVOLVER_PG_DSN`、`TEAMEVOLVER_PG_SCHEMA` | PostgreSQL 连接和应用 Schema；Schema 默认 `teamevolver`。示例见 [环境变量模板](../../../.env.example)。 |
+| `TEAMEVOLVER_ENV`、`TEAMEVOLVER_ROLE` | 运行环境与角色；`all` 仅用于 `local`。 |
+| `TEAMEVOLVER_API_HOST`、`TEAMEVOLVER_API_PORT` | API 监听地址与端口；默认 `0.0.0.0:52010`。 |
+| `TEAMEVOLVER_ROOT_API_KEY`、`TEAMEVOLVER_SECRET_MASTER_KEY` | 前者用于管理 API；后者加密已保存的凭证，未设置时使用 Root Key。 |
+| `TEAMEVOLVER_LLM_BASE_URL`、`TEAMEVOLVER_LLM_MODEL`、`TEAMEVOLVER_LLM_API_KEY` | 分析模型的服务默认值，可由租户模型配置覆盖。 |
+| `TEAMEVOLVER_OV_ENDPOINT`、`TEAMEVOLVER_OV_API_KEY` | 使用 OpenViking 功能时配置服务地址及 Root Key。 |
+| `TEAMEVOLVER_SELF_REGISTRATION_ENABLED` | 是否开放控制台自主注册；由部署方按访问策略设置。 |
 
-### 常用字段
+## 控制台设置
 
-YAML 示例见仓库 `config/config.yaml`。PostgreSQL TLS 通过 YAML 字段 `storage_pg_ssl` 设置。
+- 「会话接入」管理 MA、数据源和 Runtime 上报。首次接入 MA 可在同一页测试模型、发现资源并开启自动进化。
+- 「进化设置」集中配置运行策略、进化链路、阶段模型、回放与发布。自动进化、自动验证和自动发布分别配置。
+- 「租户与用户」管理当前租户成员、并发和配额。平台管理员还可管理平台账号和租户。
 
-| 字段 | 默认 | 说明 |
-| --- | --- | --- |
-| `team_display_name` | `Team` | 控制台显示名称初始值（在线值由 `/api/team-settings` 修改） |
-| `llm_api_base`、`llm_model_id`、`llm_max_tokens`、`llm_temperature` | `https://api.openai.com/v1`、`gpt-4o-mini`、16384、0.4 | 模型默认值；租户可通过 `/api/model-settings` 覆盖 |
-| `sharing_viking_deployment` | `cloud` | `cloud` 或 `local`（`local` 时控制台显示 OpenViking Studio 链接） |
-| `sharing_viking_account` / `sharing_viking_user` | `default` / `team` | `default` 租户的 Account 与团队 User |
-| `sharing_viking_root_prefix` | `team-skill-evolver` | 团队 Skill 与个人 Skill 目录前缀 |
-| `storage_pg_schema` | `teamevolver` | Schema 名 |
-| `storage_pg_pool_min` / `storage_pg_pool_max` | 2 / 20 | 业务连接池 |
-| `storage_pg_control_pool_max` | 5 | 控制面连接池 |
-| `storage_pg_command_timeout_seconds` | 30 | 单条 SQL 超时 |
-| `storage_pg_ssl` | `prefer` | PostgreSQL TLS 模式 |
-| `skills_runtime_cache_dir` | `~/.teamEvolver/runtime/skills` | 团队 Skill 本机缓存，可随时删除重建 |
-| `self_registration_enabled` | true | 匿名注册开关 |
-| `langfuse_tracing_*` | 关闭 | 出站链路观测凭证；开关与采样等在线值由 `/api/langfuse-tracing-config` 修改 |
-| `logging` | 见日志参数 | 日志设置对象 |
+部署或恢复数据时保留加密主密钥；密钥变化后旧凭证无法解密。租户 Key 只交给对应 Agent，不要当作模型 Key 或服务 Root Key。
 
-## 在线配置
+## 常见问题
 
-### 全局配置
+### 经验提炼的三种触发方式有什么区别
 
-`teamevolver_config` 保存全局设置，由平台管理员修改：
+在目标租户打开「设置 → 进化设置 → 运行策略」，选择「经验提炼触发方式」，再点「保存运行策略」。
 
-| 键 | 接口 |
+| 选项 | 什么时候会启动 |
 | --- | --- |
-| `sharing`（OpenViking 地址、Account、团队 User、Key 的 Secret Ref） | `PUT /api/sharing-config` |
-| `display_name` | `PUT /api/team-settings` |
-| `tracing` | `PUT /api/langfuse-tracing-config` |
+| 跟随自动进化（默认） | 开启「自动 Skill 进化」时，后台按经验提炼自己的间隔检查已归档会话；关闭时，后台不再自动发起提炼。提炼不用等完整进化跑完，也不使用自动进化的间隔。 |
+| 仅手动提炼 | 后台不自动发起提炼。在「Agent 上下文 → 经验库 → 从历史会话提炼」选择目标 Skill 和会话，再启动提炼。 |
+| 独立定时提炼 | 后台按经验提炼间隔检查已归档会话，即使「自动 Skill 进化」关闭也会检查。有符合条件的会话才会启动。 |
 
-全局 `sharing` 中的值覆盖启动配置的 `sharing_viking_*`。
+两种自动提炼模式都使用页面上的「独立经验提炼间隔（秒）」，有符合条件的已归档会话才会启动。如果希望持续沉淀经验，但只在需要时手动发起完整进化，关闭「自动 Skill 进化」，选择「独立定时提炼」。
 
-### 租户模块配置
-
-每个租户在 `tenant_configs` 中有 6 行模块配置，创建租户或执行 `teamEvolver schema apply` 时写入默认行。模块配置缺失时相关接口返回 503，不回退到 YAML。
-
-| 模块 | 内容 | 写入接口 |
-| --- | --- | --- |
-| `session` | `datasource_schedule` 等 | `PUT /api/datasource/schedule` |
-| `skills` | Bundle 上限、进化参数、`model`、`prompt_overrides`、`stage_settings` | `/api/skill-evolution/settings`、`/api/skill-evolution/prompts/*`、`/api/model-settings` |
-| `replay` | 用例并发、分支时限和交互轮数，默认均为 0（不限） | `/api/replay/settings` |
-| `runtime` | 后台与模型并发、模型队列和请求时限、进化分组并发和阶段时限，`null` 表示不限 | `/api/tenants/{tenant_id}/runtime-config` |
-| `memory` | `aggregation` 对象 | `POST /api/aggregation/settings` |
-| `miner` | 知识库挖掘根目录与 Skill | 无专用接口 |
-
-没有专用接口的模块由运维在 `tenant_configs` 中更新对应行的 `config` 并递增 `revision`。
-
-### 租户覆盖
-
-`tenants.config` 保存租户对启动配置字段的覆盖（扁平字段名），通过 `PUT /api/tenants/{tenant_id}/config` 修改，在请求时与启动配置合并。创建租户时自动写入 `sharing_viking_account`。可写字段见 [控制台身份与租户权限](../api/20-console-rbac.md#租户与成员)。
-
-### 凭证
-
-在线配置中的凭证（模型 Key、OpenViking Key、Langfuse Secret、Git / 市场 Token）以 Secret Ref（`sref_<32 hex>`）保存，明文用 `TEAMEVOLVER_SECRET_MASTER_KEY` 加密存于 `secret_refs`。接口只返回“是否已配置”。更换主密钥后旧 Secret Ref 无法解密，需要重新录入凭证。
-
-## 控制台自主注册
-
-`self_registration_enabled`（`TEAMEVOLVER_SELF_REGISTRATION_ENABLED`）是启动配置，修改后重启生效。关闭时只有 Root Key 可调用 `POST /api/auth/register`，见 [自主注册](../api/20-console-rbac.md#自主注册)。
+提炼出有价值的经验后，TE 将其并入对应 Skill 的待发布候选。验证和发布按各自的策略处理。

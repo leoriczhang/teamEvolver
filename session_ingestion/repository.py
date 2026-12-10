@@ -125,6 +125,19 @@ class SessionIngestionRepository:
         )
         return dict(row) if row is not None else None
 
+    async def push_status(self, conn: Any, *, tenant_id: str, external_id: str, user_id: str) -> list[dict]:
+        rows = await conn.fetch(
+            f"WITH original AS (SELECT ingestion_id FROM {self._schema}.ingestions "
+            "WHERE tenant_id=$1 AND dedupe_key=$2 AND source='push' AND user_id=$3) "
+            "SELECT i.ingestion_id,i.external_id,i.status,s.session_id,o.ingestion_id=i.ingestion_id AS original "
+            f"FROM original o JOIN {self._schema}.ingestions i ON i.tenant_id=$1 "
+            "AND (i.ingestion_id=o.ingestion_id OR i.ingestion_id LIKE o.ingestion_id||':split:%') "
+            f"LEFT JOIN {self._schema}.sessions s ON s.tenant_id=i.tenant_id AND s.ingestion_id=i.ingestion_id "
+            "ORDER BY original DESC,i.ingestion_id,s.session_id",
+            tenant_id, f"push:{external_id}", user_id,
+        )
+        return [dict(row) for row in rows]
+
     # -- stage results ---------------------------------------------------- #
 
     async def record_stage(

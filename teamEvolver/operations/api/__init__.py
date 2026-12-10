@@ -24,9 +24,18 @@ from starlette.exceptions import HTTPException
 
 from ...admin.authorization import require_tenant_admin
 from ...tenants.registry import current_tenant_id
+from .job_process import install as install_job_process
+from .workbench import install as install_workbench
+
+_ACTIVITY_KINDS = {
+    "experience": ("skill.experience",),
+    "skill": ("skill.evolve", "skill.validate", "ma.skill"),
+    "replay": ("replay.run", "dataset.run"),
+}
+_ACTIVITY_CATEGORY = {kind: category for category, kinds in _ACTIVITY_KINDS.items() for kind in kinds}
 
 
-def create_router(services=None, **kwargs) -> APIRouter:
+def create_router(services=None, *, describe_job=None, task_process=None, **kwargs) -> APIRouter:
     """Return the operations ``APIRouter`` for the composition root to mount.
 
     ``services`` is the :class:`~teamEvolver.runtime.services.RuntimeServices`
@@ -40,6 +49,9 @@ def create_router(services=None, **kwargs) -> APIRouter:
 
     tx = services.tx
     tasks = services.tasks
+    install_workbench(router, tx)
+    if task_process:
+        install_job_process(router, tx, tasks, task_process, _ACTIVITY_CATEGORY)
 
     def _public(job: dict) -> dict:
         """Project a worker_tasks row to the public job view (no internals)."""
@@ -64,6 +76,33 @@ def create_router(services=None, **kwargs) -> APIRouter:
         if job is None:
             raise HTTPException(status_code=404, detail="job not found")
         return job
+
+    def _activity(job: dict) -> dict:
+        public = _public(job)
+        public.pop("result_ref")
+        return {
+            **public, "category": _ACTIVITY_CATEGORY[job["kind"]],
+            "subject_id": job.get("subject_id") if job["kind"] in _ACTIVITY_KINDS["replay"] else None,
+            "next_check_at": job.get("available_at") if job["status"] in {"retry_wait", "waiting_external"} else None,
+        }
+
+    @router.get("/api/jobs/active")
+    async def active_jobs(category: str = "", limit: int = Query(12, ge=1, le=50), offset: int = Query(0, ge=0)):
+        if category and category not in _ACTIVITY_KINDS:
+            raise HTTPException(400, "unknown job category")
+        tenant_id = current_tenant_id()
+        kinds = _ACTIVITY_KINDS[category] if category else tuple(_ACTIVITY_CATEGORY)
+        async with tx.tenant_tx(tenant_id) as conn:
+            rows = await tasks.list_active(conn, tenant_id=tenant_id, kinds=kinds, limit=limit + 1, offset=offset)
+        return {"jobs": [_activity(row) for row in rows[:limit]], "has_more": len(rows) > limit}
+
+    @router.get("/api/jobs/{job_id}/activity")
+    async def job_activity(job_id: str):
+        async with tx.tenant_tx(current_tenant_id()) as conn:
+            job = await tasks.get(conn, task_id=job_id)
+            if job is None or job["kind"] not in _ACTIVITY_CATEGORY:
+                raise HTTPException(404, "job not found")
+            return {**_activity(job), **(await describe_job(conn, job) if describe_job else {})}
 
     @router.get("/api/jobs/{job_id}")
     async def get_job(job_id: str):  # noqa: ANN202

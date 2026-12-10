@@ -42,6 +42,7 @@ TASK_KINDS: tuple[str, ...] = (
     "ma.reconcile",
     "ma.skill",
     "ma.prompt",
+    "ma.prompt_publish",
 )
 
 TASK_KINDS_SET = frozenset(TASK_KINDS)

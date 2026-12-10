@@ -325,4 +325,10 @@ async def _write(conn, repo, live, target, fusion, bundle, additions, status, *,
             detail["baseline_bundle"] = encode_bundle_payload(published)
         candidate = await repo.create(conn, tenant_id=tenant_id, skill_name=name, bundle=bundle,
                                       base_version=head["version"], limits=limits, detail=detail, actor=actor)
+    source_ids = {row["path"]: sorted({ref["session_id"] for ref in row["sources"]}) for row in sources}
+    await repo.record_topic_changes(
+        conn, tenant_id=tenant_id, candidate=candidate,
+        paths={path: source_ids.get(path, []) for path, body in bundle.items()
+               if experience_path(path) and target.get(path) != body},
+    )
     return candidate, "merged_into_candidate" if live else "candidate_created"

@@ -175,6 +175,32 @@ class MARepository:
             f"SELECT * FROM {self.schema}.ma_operations WHERE operation_id=$1", operation_id,
         ))
 
+    async def prompt_base_proposals(self, conn, connection_id, base):
+        # An MA Agent version can change when only its Skill bindings are
+        # touched. The edit anchors are scoped to the exact Prompt bytes.
+        rows = await conn.fetch(
+            "SELECT operation_id AS job_id,result,coalesce(input->'request'->>'mode','evolve') AS mode "
+            f"FROM {self.schema}.ma_operations WHERE connection_id=$1 AND kind='ma.prompt' "
+            "AND result->>'status'='candidate' AND result->>'agent_id'=$2 "
+            "AND result->>'base_sha256'=$3 "
+            "ORDER BY created_at DESC, operation_id DESC",
+            connection_id, base["id"], base["sha256"],
+        )
+        return [{**dict(row), "result": unpack(row["result"])} for row in rows]
+
+    async def prompt_activity(self, conn, connection_id, kind, *, limit):
+        rows = await conn.fetch(
+            "SELECT o.operation_id AS job_id,o.created_at,o.result,t.status,t.error_code,"
+            "coalesce(o.input->'request'->>'mode','evolve') AS mode "
+            f"FROM {self.schema}.ma_operations o JOIN {self.schema}.worker_tasks t "
+            "ON t.tenant_id=o.tenant_id AND t.task_id=o.operation_id "
+            "WHERE o.connection_id=$1 AND o.kind=$2 "
+            "ORDER BY (t.status IN ('queued','running','retry_wait','waiting_external','reconciling')) DESC,"
+            "o.created_at DESC,o.operation_id DESC LIMIT $3",
+            connection_id, kind, limit,
+        )
+        return [{**dict(row), "result": unpack(row["result"])} for row in rows]
+
     async def skill_version_receipts(self, conn, connection_id, skill_id):
         """Only verified writes to this native resource can establish a version origin."""
         rows = await conn.fetch(

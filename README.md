@@ -1,204 +1,116 @@
 # teamEvolver
 
-<div align="center">
+> **让一个 Agent 在真实任务中学到的做法，成为整个团队可以复用的 Skill。**
 
-### Agent 团队能力进化控制面
+[![GitHub Stars](https://img.shields.io/github/stars/leoriczhang/teamEvolver)](https://github.com/leoriczhang/teamEvolver/stargazers)
+[![GitHub Forks](https://img.shields.io/github/forks/leoriczhang/teamEvolver)](https://github.com/leoriczhang/teamEvolver/forks)
+[![最近提交](https://img.shields.io/github/last-commit/leoriczhang/teamEvolver/main)](https://github.com/leoriczhang/teamEvolver/commits/main/)
 
-[![Python](https://img.shields.io/badge/Python-3.11-3776AB.svg?logo=python&logoColor=white)](https://www.python.org/)
-[![FastAPI](https://img.shields.io/badge/FastAPI-Control%20Plane-009688.svg?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
-[![React](https://img.shields.io/badge/Console-React%20%2B%20TypeScript-149ECA.svg?logo=react&logoColor=white)](https://react.dev/)
-[![OpenViking](https://img.shields.io/badge/Context-OpenViking-0F766E.svg)](https://github.com/volcengine/OpenViking)
-[![License](https://img.shields.io/badge/License-MIT-18181B.svg)](./LICENSE)
-[![English](https://img.shields.io/badge/README-English-2563EB.svg)](./README.en.md)
-
-**把真实 Agent Session 转化为可复用、可验证、可治理的团队 Skill 与团队 Memory。**
-
-</div>
-
----
+[和 Agent 开始](#和-agent-开始) · [核心能力](#核心能力) · [控制台展示](#控制台展示) · [完整文档](./docs/README.md) · [English](./README.en.md) · [MIT License](./LICENSE)
 
 ## 产品定位
 
-teamEvolver 位于 Agent Runtime 之外，负责团队能力的持续进化与治理。它接收 Agent 上报或数据源拉取的 Session，经强制分析得到 Evidence，生成 Skill Candidate 或 Memory Change，再经过静态检查、True Replay、Candidate Review、版本发布和 pull 分发形成闭环。
+teamEvolver 是 Agent 团队的能力进化控制面。业务 Agent 继续用自己的模型和工具完成任务；teamEvolver 从这些任务里找出值得复用的做法，帮助团队判断该改哪个 Skill，以及改完是否有效。
 
-- Agent 继续使用自己的模型、工具、工作区和执行循环。
-- teamEvolver 负责 Evidence、进化、验证、版本、审计和发布。
-- PostgreSQL 是可变业务状态的唯一权威源；OpenViking 保存个人与团队 Memory、个人 Skill、Wiki 等知识制品。
-- 同一个镜像以 `api` 与 `worker` 两种角色运行，两者都可以水平扩容。
+同事用 Agent 写周报，连续两周都要追问：“这几个数字来自哪张表？” 如果问题出在周报 Skill 漏了标注来源，teamEvolver 可以从这些会话中提出一项具体改动：**交付周报时，为每个关键数字附上来源。** 团队可以看到改动依据哪次追问，在真实 Agent 上检验效果，再决定是否发布给其他成员。
 
+## 和 Agent 开始
+
+**你可以全程和编程 Agent 对话，不用打开 teamEvolver 控制台。** 服务启动后，编程 Agent 可以在你的权限范围内通过 [API](./docs/zh/api/05-operations.md) 完成接入、发起 Skill 进化、查看验证结果和发布版本。想亲自查看会话或对比改动时，再打开控制台即可。
+
+把仓库克隆到本地，用编程 Agent 打开项目目录，在对话框里说：
+
+```text
+帮我安装并启动这个项目。
+```
+
+服务启动后，在同一个对话里继续说：
+
+- **已有 Managed Agents（MA）：** “帮我接入已有的 MA。”
+- **使用自有 Agent：** “帮我接入自己的业务 Agent。”
+
+需要你选择平台或确认配置时，编程 Agent 会主动询问。
 
 ## 进化闭环
 
 ```mermaid
 flowchart LR
-    A["Session 上报 / 数据源拉取"] --> B["normalize → analyze → archive"]
-    B --> C["Skill Evolution"]
-    C --> D["Skill Candidate"]
-    D --> E["True Replay<br/>Baseline vs Candidate"]
-    E --> F["Candidate Review"]
-    F --> G["新版本"]
-    G --> H["GET /sync/skills"]
-    I["个人 Memory"] --> J["跨用户聚合 + DreamCycle"]
-    J --> K["团队 Memory"]
-    J --> L["Memory Replay"]
+    A["真实任务会话"] --> B["分析：哪里做得好，哪里返工"]
+    B --> C["提出 Skill 候选"]
+    C --> D["按改动范围验证"]
+    D --> E["审查与发布"]
+    E --> F["成员使用新版本"]
+    F -->|产生新的业务会话| A
 ```
 
-Checklist 是完成门禁，不是加权分数。双方都完成 Checklist 后，True Replay 依次比较交互轮次、工具调用数和 Token 用量。
+以周报为例，下面四个问题可以直接问编程 Agent。如果想亲自核对，也可以在控制台查看同一份记录。
+
+| 你想知道什么 | 去哪里看，看什么 |
+| --- | --- |
+| 为什么改？ | 在「进化 → 会话」找到同事追问来源的那一轮，核对当时实际用的是哪个 Skill 版本。 |
+| 具体改了什么？ | 在「进化 → 候选」对照来源与文件差异：候选是否把“标注来源”写进了交付步骤？生成候选时，线上版本仍然不变。 |
+| 真的试过吗？ | 看验证方式和记录。经验审阅只核对依据；候选执行能确认真实 Agent 是否交付了带来源的周报；要判断是否减少追问，可以用 [True Replay](./docs/zh/concepts/04-true-replay.md) 对同一任务做受控对照。 |
+| 谁用上了新版本？ | 在「进化 → 发布历史」核对发布结果。MA Skill 直接发布到 MA 云端，可再查目标成员挂载的版本；自有 Agent 从团队 Skill 库拉取已发布版本。 |
+
+跟着周报例子走一遍：[第一次 MA Skill 进化](./docs/zh/getting-started/02-for-humans-ma-first-evolution.md)。证据不足时，本轮可以不生成候选；跳过原因和发布条件见[进化与发布](./docs/zh/concepts/02-evolution-loop.md)。
 
 ## 核心能力
 
-| 模块 | 能力 |
+| 团队想做什么 | teamEvolver 提供什么 |
 | --- | --- |
-| Session 接入 | v2 协议上报、租户数据源 Adapter 拉取与定时拉取、价值分类与四维评分 |
-| Skill Evolution | 按 Skill 分组规划、团队证据门槛、生成 Candidate 与同源 Test Dataset |
-| True Replay | 通过租户绑定的 Replay Adapter 在真实 Agent 中运行 Baseline 与 Candidate，Checklist 裁判与渐进披露 |
-| 团队 Skill 库 | PostgreSQL 追加式版本链、发布、回滚、tombstone、幂等变更、ETag pull |
-| 团队 Memory | 跨用户聚合、DreamCycle 维护、Memory Change 与 Memory Replay |
-| 成功经验 | 经验与 Pattern 编译、向 OpenViking 投影 |
-| 知识库挖掘 | 上传资料转 Markdown，OpenViking Compile 生成 Wiki |
-| 实验工作台 | 编辑 Skill Bundle，用数据集对未保存的 Candidate 运行 True Replay |
-| 多租户 | 租户、成员、平台 / 租户管理员、RLS 隔离、租户 Key |
-| Managed Agents 接入 | 通用成员与 Skill 发现、真实 Session 采集、完整隔离 MA Replay、发布后 pull 同步 |
+| 从不同 Agent 收集实际任务 | 自动采集 MA 会话、从外部数据源拉取，或由自有 Agent 按协议上报。 |
+| 把一次有用的做法留给下次 | 提炼适用于特定场景的经验，随所属 Skill 发布；需要修改步骤时，提出带会话依据和文件差异的候选。 |
+| 验证改动是否有效 | 在实验工作台用数据集测试改动。候选执行回答“新版能否完成任务”；True Replay 对同一任务做受控对照，判断是否更省轮次、工具调用或 Token。 |
+| 管理团队版本 | 保留发布记录和验证结论；MA 成员使用云端挂载版本，自有 Agent 从团队 Skill 库拉取版本。 |
+| 复用会话之外的知识 | 按需连接 OpenViking，维护团队 Memory，把已有资料整理为 Wiki 或 Skill 候选。 |
 
-## 控制台
+## 控制台展示
 
-### 运行总览
+[![工作台：近七天的会话去向、Skill 调用趋势、使用排名与进化产出](./docs/assets/teamEvolver-console-dashboard.png)](./docs/assets/teamEvolver-console-dashboard.png)
 
-<a href="./docs/assets/teamEvolver-console-dashboard.png">
-  <img src="./docs/assets/teamEvolver-console-dashboard.png" alt="teamEvolver 运行总览" width="100%">
-</a>
-
-### 进化链路
-
-<a href="./docs/assets/teamEvolver-evolution-pipeline.png">
-  <img src="./docs/assets/teamEvolver-evolution-pipeline.png" alt="teamEvolver 进化链路" width="100%">
-</a>
-
-控制台导航分为技能挖掘、工作台、智能体与能力、知识与方法、进化与实验、审查与发布、设置与接入七组，见 [Web 控制台](./docs/zh/guides/03-console.md)。
+工作台实拍（演示数据）。左图按天展示会话进入 Skill 进化或经验提炼的情况，右图展示 Skill 的调用趋势和排名，下方汇总候选、经验和正式发布数。其他页面见[控制台指南](./docs/zh/guides/03-console.md)。
 
 ## 系统架构
 
+编程 Agent 和 Web 控制台通过同一套 API 操作。API 接受请求，Worker 在后台完成采集、分析、回放和发布。两者使用同一镜像，可按角色分别部署。
+
 ```mermaid
-flowchart TB
-    Agent["Agent Runtime<br/>租户 Key + user_id"] --> LB["负载均衡"]
-    Browser["浏览器控制台"] --> LB
-    LB --> API["teamEvolver api ×N<br/>认证 · 校验 · 短事务 · 202"]
-    API --> PG[("PostgreSQL<br/>RLS · worker_tasks")]
-    Worker["teamEvolver worker ×N<br/>Session 分析 · Evolution · Replay · Memory"] --> PG
-    Worker --> OV[("OpenViking<br/>Memory · Skill · Wiki · Compile")]
-    API --> OV
-    Worker --> Replay["Replay Adapter<br/>客户 Agent"]
+flowchart LR
+    C["编程 Agent / Web 控制台"] --> A["teamEvolver API"]
+    A -->|记录任务| P[("PostgreSQL")]
+    W["teamEvolver Worker"] <-->|领取任务、写回结果| P
+    W -->|执行回放| R["业务 Agent 运行环境"]
+    W -->|发布 MA Skill| M["MA 云端"]
+    W -->|按需读写知识| O["OpenViking"]
 ```
 
-API 只做认证、授权、校验、短事务受理和查询；长任务写入 `worker_tasks` 后返回 `202`，由 Worker 领取执行。详见 [架构总览](./docs/zh/concepts/01-architecture.md)。
+PostgreSQL 保存会话、候选和发布记录；MA Skill 的正式版本和成员挂载以 MA 云端为准。组件职责和租户边界见[架构总览](./docs/zh/concepts/01-architecture.md)。
 
-## 快速开始
+<details>
+<summary><strong>项目结构：从哪里读源码</strong></summary>
 
-**已有火山方舟 MA？** 客户从[第一次 Skill 自进化](./docs/zh/getting-started/04-for-humans-ma-first-evolution.md)开始；负责安装和接入的 Coding Agent 执行 [MA 本地部署手册](./docs/agents/ma/for-agents-ma-local-setup.md)。下面是完整平台的通用部署路径。
-
-要求：Python 3.11、PostgreSQL 14+、OpenViking、OpenAI 兼容模型端点。
-
-```bash
-bash scripts/install_teamEvolver.sh
-source .venv/bin/activate
-
-export TEAMEVOLVER_ENV=local
-export TEAMEVOLVER_PG_DSN="postgresql://te_app:...@127.0.0.1:5432/teamevolver"
-export TEAMEVOLVER_ROOT_API_KEY="<random>"
-export TEAMEVOLVER_OV_ENDPOINT="http://127.0.0.1:1933"
-export TEAMEVOLVER_OV_API_KEY="<OpenViking Root Key>"
-export TEAMEVOLVER_LLM_API_KEY="<model key>"
-
-teamEvolver schema apply
-teamEvolver start --role all
-```
-
-打开 `http://127.0.0.1:52010/`，首次访问进入管理员初始化页。完整步骤见 [快速开始](./docs/zh/getting-started/02-quickstart.md)。
-
-常用命令：
-
-```bash
-teamEvolver status
-teamEvolver config show
-teamEvolver schema status
-teamEvolver stop
-```
-
-生产环境分别运行 `api` 与 `worker` 角色，见 [生产部署指南](./docs/zh/guides/02-deployment.md)。仓库根目录的 `compose.yaml` 从同一镜像启动两个角色：
-
-```bash
-TARGET_ARCH=x86_64 sh cicd_scripts/build.sh
-docker compose build
-docker compose up -d
-```
-
-## Agent 接入
-
-使用 [协议 v2](./docs/zh/agent-integrations/06-protocol-v2.md)：服务地址、租户 Key 与 `user_id` 即可接入，不需要 Agent 注册。
-
-| 用途 | 接口 |
+| 路径 | 职责 |
 | --- | --- |
-| 上报 Session | `POST /ingest_session` |
-| 获取上下文 | `/internal/agents/context/*` |
-| 拉取团队 Skill | `GET /sync/skills` |
+| [teamEvolver/](./teamEvolver/) | 平台入口、API 和 Worker 运行时、数据库、身份与配置 |
+| [session_ingestion/](./session_ingestion/) | 会话接入、分析与归档 |
+| [team_skills/](./team_skills/) | Skill 库、经验、候选、进化与发布；[team_replay/](./team_replay/) 负责回放与数据集 |
+| [team_ma/](./team_ma/) | MA 连接、会话采集、云端版本及成员挂载 |
+| [team_memory/](./team_memory/) | 团队 Memory 聚合与维护；[team_miner/](./team_miner/) 从资料中挖掘 Skill 与知识 |
+| [web-ui/](./web-ui/) | React 控制台 |
 
-OpenViking Root Key 与模型 Key 只在服务端使用。True Replay 通过租户绑定的 Replay Adapter 为每个分支创建独立会话。
+开发约定、依赖边界和验证命令见 [AGENTS.md](./AGENTS.md)。
 
-火山方舟 MA 可直接在控制台「MA 接入」配置入口与隔离回放资源，集中采集和同步。通用脚本支持 `plan / apply / status`，以 CodingVideo 为示例，见 [Managed Agents 接入](./docs/zh/agent-integrations/07-managed-agents.md)。
-
-## 安全与一致性
-
-- 所有业务表启用 RLS，按 `tenant_id` 隔离；应用角色必须是 NOSUPERUSER、NOBYPASSRLS。
-- 凭证以 Secret Ref 保存，接口只返回是否已配置。
-- Worker 通过租约与 fence 防止重复执行；结果未知的外部写入进入对账，不盲目重试。
-- 团队 Skill 变更在一个事务内写入版本、文件与幂等记录；Agent 固定通过 pull 获取版本。
-- Context 引用由服务端签发，绑定 `(tenant_id, user_id)`，15 分钟后过期。
-- 团队 Memory 与团队 Skill 对 Agent 只读；Agent 只能写个人 Memory。
-- 无法确定性重放的外部副作用工具在 Replay 中直接失败，不回退为真实调用。
-
-## 项目结构
-
-```text
-team-evolver/
-├── teamEvolver/          # 平台层：组合根、启动配置、数据库、运行时、存储、OpenViking 客户端、身份、CLI
-├── session_ingestion/    # Session 上报、数据源拉取、强制分析阶段
-├── team_skills/          # Skill 库、Candidate、Evolution、成功经验、导入导出、实验工作台
-├── team_replay/          # True Replay、Test Dataset、Replay Adapter
-├── team_ma/              # MA 连接、采集、受管版本与 pull 消费
-├── team_memory/          # 团队 Memory 聚合、DreamCycle 维护、Memory Replay
-├── team_miner/           # 挖掘模块组合入口
-│   ├── knowledge_miner/ # 知识库挖掘：资料 → Wiki
-│   └── skill_miner/     # Skill 挖掘：资料 → Skill 包
-├── web-ui/               # React + TypeScript 控制台源码
-├── tests/                # 单元、集成、架构与文档契约测试
-└── docs/                 # 中英双语 Markdown 文档
-```
+</details>
 
 ## 文档
 
-文档索引见 [docs/README.md](./docs/README.md)。
-
-| 章节 | 内容 |
+| 我想…… | 入口 |
 | --- | --- |
-| 开始使用 | [产品简介](./docs/zh/getting-started/01-introduction.md)、[快速开始](./docs/zh/getting-started/02-quickstart.md)、[安装部署](./docs/zh/getting-started/03-installation.md) |
-| 核心概念 | [架构总览](./docs/zh/concepts/01-architecture.md)、[进化闭环](./docs/zh/concepts/02-evolution-loop.md)、[Skill 体系](./docs/zh/concepts/03-skills.md)、[Memory 体系](./docs/zh/concepts/04-memory.md)、[True Replay](./docs/zh/concepts/06-true-replay.md)、[存储空间](./docs/zh/concepts/09-storage-layout.md) |
-| 使用指南 | [配置参考](./docs/zh/guides/01-configuration.md)、[生产部署](./docs/zh/guides/02-deployment.md)、[Web 控制台](./docs/zh/guides/03-console.md)、[可观测性](./docs/zh/guides/04-observability.md)、[故障排查](./docs/zh/guides/06-troubleshooting.md) |
-| Agent 接入 | [接入概览](./docs/zh/agent-integrations/01-overview.md)、[协议 v2](./docs/zh/agent-integrations/06-protocol-v2.md)、[自定义 Agent](./docs/zh/agent-integrations/05-custom-agent.md) |
-| API 参考 | [API 概览](./docs/zh/api/01-overview.md)、[端点索引](./docs/zh/api/00-endpoints.md) |
-| English | [English Documentation](./docs/en/getting-started/01-introduction.md) |
+| 了解控制台各页面的用途 | [控制台指南](./docs/zh/guides/03-console.md) |
+| 了解自有 Agent 如何上报会话、拉取 Skill | [接入协议 v2](./docs/zh/agent-integrations/01-protocol-v2.md) |
+| 了解部署方式和各组件的职责 | [本地快速开始](./docs/zh/getting-started/01-quickstart.md) · [生产部署](./docs/zh/guides/02-deployment.md) · [架构总览](./docs/zh/concepts/01-architecture.md) |
+| 让编程 Agent 执行接入和进化操作 | [MA 本地启动与接入手册](./engineering/ma/for-agents-ma-local-setup.md) · [MA 进化 API 操作清单](./engineering/ma/for-agents-ma-evolution-api.md) |
 
-修改代码后按 [文档维护指南](./docs/zh/api/99-docs-maintenance.md) 同步文档，并运行 `node docs/scripts/check-docs-refs.mjs --strict`。
+## Star 趋势
 
-## 开发验证
-
-```bash
-bash scripts/install_teamEvolver.sh
-npm --prefix web-ui ci
-bash scripts/verify_local.sh
-```
-
-`verify_local.sh` 执行 Python 编译、测试套件、前端测试与生产构建。
-
-## License
-
-[MIT](./LICENSE)
+[![teamEvolver 在 GitHub 上的累计 Star 数随日期的变化](https://api.star-history.com/image?repos=leoriczhang/teamEvolver&type=date&legend=top-left)](https://www.star-history.com/#leoriczhang/teamEvolver&Date)

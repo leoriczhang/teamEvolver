@@ -32,6 +32,9 @@ def _session_title(session: Mapping, meta: Mapping) -> str:
 
 def session_list_meta(session: Mapping, meta: Mapping | None = None, *, skill_names=None) -> dict:
     result = copy.deepcopy(dict(meta or session.get("meta") or {}))
+    metadata = session.get("metadata")
+    if isinstance(metadata, Mapping) and isinstance(metadata.get("split_from_session"), str):
+        result["split_from_session"] = metadata["split_from_session"]
     turns = [turn for turn in session.get("turns") or [] if isinstance(turn, Mapping)]
     evidence_turns = [
         item for turn in turns for item in [turn, *(turn.get("agent_threads") or [])]
