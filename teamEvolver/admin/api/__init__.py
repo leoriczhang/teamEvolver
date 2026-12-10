@@ -117,7 +117,11 @@ def _register_auth_routes(router: APIRouter, config, sessions: ConsoleSessionMan
     def _pg_enabled() -> bool:
         return bool(getattr(config, "storage_pg_enabled", False))
 
-    @router.get("/api/auth/status")
+    @router.get(
+        "/api/auth/status",
+        summary="检查登录状态和初始化状态",
+        description="authenticated 表示当前浏览器是否已登录；needs_setup 为真时需先初始化管理员。",
+    )
     async def auth_status(request: Request):  # noqa: ANN202
         import os
 
@@ -137,7 +141,11 @@ def _register_auth_routes(router: APIRouter, config, sessions: ConsoleSessionMan
             "active_tenant_id": (user or {}).get("tenant_id"),
         }
 
-    @router.post("/api/auth/bootstrap")
+    @router.post(
+        "/api/auth/bootstrap",
+        summary="初始化首位管理员",
+        description="仅在 needs_setup 为真时提交 username 和 password，成功后响应写入控制台会话 Cookie。",
+    )
     async def auth_bootstrap(request: Request):  # noqa: ANN202
         if _pg_enabled() and not await asyncio.to_thread(sessions.users_empty):
             require_platform_admin(getattr(request.state, "console_user", None))
@@ -174,7 +182,11 @@ def _register_auth_routes(router: APIRouter, config, sessions: ConsoleSessionMan
         set_console_cookie(resp, request, token)
         return resp
 
-    @router.post("/api/auth/login")
+    @router.post(
+        "/api/auth/login",
+        summary="登录控制台",
+        description="提交 username 和 password。成功后浏览器保存 Cookie，后续在同一服务地址访问控制台和 Swagger。",
+    )
     async def auth_login(request: Request):  # noqa: ANN202
         body = await request.json()
         if not isinstance(body, dict):
@@ -199,7 +211,11 @@ def _register_auth_routes(router: APIRouter, config, sessions: ConsoleSessionMan
         set_console_cookie(resp, request, token)
         return resp
 
-    @router.post("/api/auth/register")
+    @router.post(
+        "/api/auth/register",
+        summary="注册控制台账号",
+        description="提交账号资料；是否允许自助注册取决于平台配置。注册账号不等于加入租户。",
+    )
     async def auth_register(request: Request):  # noqa: ANN202
         # Only the authorizer can grant this bypass. Neither an admin cookie nor
         # a supplied (but unverified) key is sufficient.
@@ -242,7 +258,11 @@ def _register_auth_routes(router: APIRouter, config, sessions: ConsoleSessionMan
         set_console_cookie(resp, request, token)
         return resp
 
-    @router.post("/api/auth/logout")
+    @router.post(
+        "/api/auth/logout",
+        summary="退出当前会话",
+        description="撤销当前登录会话并清除浏览器的控制台 Cookie。",
+    )
     async def auth_logout(request: Request):  # noqa: ANN202
         from ..authn import console_session_token
 
@@ -273,7 +293,11 @@ async def _ensure_user_directories(cfg, user=None):
 
 def _register_users_routes(router: APIRouter, config, sessions, effective_config) -> None:
 
-    @router.get("/api/users")
+    @router.get(
+        "/api/users",
+        summary="列出平台用户",
+        description="返回用户的公开资料，供平台管理员选择需要管理的账号。",
+    )
     async def api_list_users(request: Request):  # noqa: ANN202
         data = await asyncio.to_thread(IdentityStore(config).load_registry)
         users = data.get("users") or []
@@ -296,7 +320,11 @@ def _register_users_routes(router: APIRouter, config, sessions, effective_config
             "default_team_user": cfg.sharing_viking_user or "team",
         })
 
-    @router.get("/api/users/{user_id}")
+    @router.get(
+        "/api/users/{user_id}",
+        summary="读取用户资料",
+        description="用 user_id 查找用户，返回对调用者可见的资料。",
+    )
     async def api_get_user(user_id: str, request: Request):  # noqa: ANN202
         if _request_user(request).get("id") != user_id:
             require_platform_admin(_request_user(request))
@@ -304,7 +332,11 @@ def _register_users_routes(router: APIRouter, config, sessions, effective_config
         _idx, user = _find_user(data, user_id)
         return JSONResponse(content=_public_user(user, config))
 
-    @router.post("/api/users")
+    @router.post(
+        "/api/users",
+        summary="创建或更新用户",
+        description="管理员提交用户资料，返回保存后的公开记录。",
+    )
     async def api_upsert_user(body: dict[str, Any], request: Request):  # noqa: ANN202
         require_platform_admin(_request_user(request))
         if body.get("role", "user") != "user" or "platform_role" in body:
@@ -318,7 +350,11 @@ def _register_users_routes(router: APIRouter, config, sessions, effective_config
         await _ensure_user_directories(cfg, user)
         return JSONResponse(content=_public_user(user, cfg))
 
-    @router.put("/api/users/{user_id}/profile")
+    @router.put(
+        "/api/users/{user_id}/profile",
+        summary="更新个人资料",
+        description="用路径中的 user_id 指定账号，提交允许修改的资料字段，返回更新后的公开资料。",
+    )
     async def api_update_own_profile(user_id: str, body: dict[str, Any], request: Request):  # noqa: ANN202
         actor = _request_user(request)
         if actor.get("id") != user_id:
@@ -340,7 +376,11 @@ def _register_users_routes(router: APIRouter, config, sessions, effective_config
         await _ensure_user_directories(cfg, user)
         return JSONResponse(content=_public_user(user, cfg))
 
-    @router.delete("/api/users/{user_id}")
+    @router.delete(
+        "/api/users/{user_id}",
+        summary="删除平台用户",
+        description="按 user_id 删除账号，成功时返回 deleted 和实际删除的用户 ID。",
+    )
     async def api_delete_user(user_id: str, request: Request):  # noqa: ANN202
         require_platform_admin(_request_user(request))
 
@@ -354,7 +394,11 @@ def _register_users_routes(router: APIRouter, config, sessions, effective_config
         )
         return JSONResponse(content={"deleted": True, "id": user.get("id")})
 
-    @router.get("/api/users/{user_id}/skills")
+    @router.get(
+        "/api/users/{user_id}/skills",
+        summary="列出用户空间的 Skill",
+        description="用 user_id 和 space 选择空间，从返回的 skills 中选择需要查看的名称。",
+    )
     async def api_list_user_space_skills(user_id: str, request: Request,
                                          space: str = Query(default="personal")):  # noqa: ANN202
         _require_self_or_admin(request, user_id)
@@ -363,7 +407,11 @@ def _register_users_routes(router: APIRouter, config, sessions, effective_config
         hub = _hub_from_user(config, user, space=space)
         return JSONResponse(content={"space": space, "skills": await asyncio.to_thread(hub.list_remote)})
 
-    @router.post("/api/users/{user_id}/share")
+    @router.post(
+        "/api/users/{user_id}/share",
+        summary="分享用户的 Skill",
+        description="指定源用户并提交分享目标和 Skill 选择，返回实际分享结果。",
+    )
     async def api_share_skills(user_id: str, request: Request,
                                body: dict[str, Any] | None = None):  # noqa: ANN202
         _require_self_or_admin(request, user_id)
@@ -391,7 +439,11 @@ def _register_users_routes(router: APIRouter, config, sessions, effective_config
         result["direction"] = direction
         return JSONResponse(content=result)
 
-    @router.get("/api/users/{user_id}/skills/{name}")
+    @router.get(
+        "/api/users/{user_id}/skills/{name}",
+        summary="读取用户空间的 Skill",
+        description="用 user_id、space 和名称定位 Skill 并返回详情。",
+    )
     async def api_get_user_space_skill(user_id: str, name: str, request: Request,
                                        space: str = Query(default="personal")):  # noqa: ANN202
         _require_self_or_admin(request, user_id)
@@ -405,7 +457,11 @@ def _register_users_routes(router: APIRouter, config, sessions, effective_config
             raise HTTPException(status_code=404, detail=f"skill not found: {name}")
         return JSONResponse(content=detail)
 
-    @router.post("/api/users/{user_id}/skills")
+    @router.post(
+        "/api/users/{user_id}/skills",
+        summary="保存用户空间的 Skill",
+        description="向指定用户空间写入 Skill，返回名称、空间和提交记录。",
+    )
     async def api_save_user_space_skill(user_id: str, body: dict[str, Any], request: Request):  # noqa: ANN202
         _require_self_or_admin(request, user_id)
         space = str(body.get("space") or "personal")
@@ -432,7 +488,11 @@ def _register_users_routes(router: APIRouter, config, sessions, effective_config
         )
         return JSONResponse(content={"name": name, "space": space, "commit": commit})
 
-    @router.delete("/api/users/{user_id}/skills/{name}")
+    @router.delete(
+        "/api/users/{user_id}/skills/{name}",
+        summary="移除用户空间的 Skill",
+        description="指定用户、空间和 Skill 名称，返回该空间内的删除结果。",
+    )
     async def api_delete_user_space_skill(user_id: str, name: str, request: Request,
                                           space: str = Query(default="personal")):  # noqa: ANN202
         _require_self_or_admin(request, user_id)
@@ -453,12 +513,20 @@ def _register_users_routes(router: APIRouter, config, sessions, effective_config
 
 
 def _register_openviking_account_routes(router: APIRouter, config, effective_config) -> None:
-    @router.get("/api/openviking-accounts")
+    @router.get(
+        "/api/openviking-accounts",
+        summary="列出 OpenViking 账户",
+        description="查看可供导入用户的账户，再用 account 查询该账户的用户列表。",
+    )
     async def api_list_openviking_accounts(request: Request):  # noqa: ANN202
         require_platform_admin(_request_user(request))
         return JSONResponse(content=await asyncio.to_thread(list_openviking_accounts, effective_config()))
 
-    @router.get("/api/openviking-accounts/{account}/users")
+    @router.get(
+        "/api/openviking-accounts/{account}/users",
+        summary="列出 OpenViking 账户用户",
+        description="按 account 查询外部用户，用于导入前核对身份。",
+    )
     async def api_list_openviking_account_users(account: str, request: Request):  # noqa: ANN202
         require_platform_admin(_request_user(request))
         cfg = effective_config()
@@ -469,7 +537,11 @@ def _register_openviking_account_routes(router: APIRouter, config, effective_con
             row["imported"] = {"provider": "openviking", "account": account, "user_id": row["user_id"]} in identities
         return JSONResponse(content=payload)
 
-    @router.post("/api/openviking-accounts/{account}/import-users")
+    @router.post(
+        "/api/openviking-accounts/{account}/import-users",
+        summary="从 OpenViking 导入用户",
+        description="指定账户并提交导入选项，返回本次导入报告。",
+    )
     async def api_import_openviking_account_users(account: str, body: dict[str, Any],
                                                   request: Request):  # noqa: ANN202
         _require_admin_request(request)
@@ -490,7 +562,11 @@ def _register_openviking_account_routes(router: APIRouter, config, effective_con
 
 
 def _register_publish_request_routes(router: APIRouter, config) -> None:
-    @router.get("/api/skill-publish-requests")
+    @router.get(
+        "/api/skill-publish-requests",
+        summary="查看用户 Skill 发布申请",
+        description="返回申请列表和 pending_count，供审阅者定位待处理申请。",
+    )
     async def api_list_publish_requests(request: Request):  # noqa: ANN202
         requests = await asyncio.to_thread(_load_publish_requests, config)
         if not _is_admin_request(request):
@@ -499,7 +575,11 @@ def _register_publish_request_routes(router: APIRouter, config) -> None:
         pending = sum(1 for item in requests if str(item.get("status")) == "pending")
         return JSONResponse(content={"requests": requests, "pending_count": pending})
 
-    @router.post("/api/users/{user_id}/publish-requests")
+    @router.post(
+        "/api/users/{user_id}/publish-requests",
+        summary="提交用户 Skill 发布申请",
+        description="为指定用户的 Skill 创建申请；提交后需要单独审批。",
+    )
     async def api_submit_publish_request(user_id: str, body: dict[str, Any], request: Request):  # noqa: ANN202
         _require_self_or_admin(request, user_id)
         requested = sorted({
@@ -530,7 +610,11 @@ def _register_publish_request_routes(router: APIRouter, config) -> None:
         await asyncio.to_thread(_save_publish_request, config, record)
         return JSONResponse(content=record)
 
-    @router.post("/api/skill-publish-requests/{request_id}/approve")
+    @router.post(
+        "/api/skill-publish-requests/{request_id}/approve",
+        summary="通过 Skill 发布申请",
+        description="用申请列表中的 request_id 指定申请，返回审批后的记录。",
+    )
     async def api_approve_publish_request(request_id: str, request: Request,
                                           body: dict[str, Any] | None = None):  # noqa: ANN202
         _require_admin_request(request)
@@ -562,7 +646,11 @@ def _register_publish_request_routes(router: APIRouter, config) -> None:
         await asyncio.to_thread(_save_publish_request, config, record)
         return JSONResponse(content=record)
 
-    @router.post("/api/skill-publish-requests/{request_id}/reject")
+    @router.post(
+        "/api/skill-publish-requests/{request_id}/reject",
+        summary="驳回 Skill 发布申请",
+        description="按 request_id 驳回申请并返回处理记录。",
+    )
     async def api_reject_publish_request(request_id: str, request: Request,
                                          body: dict[str, Any] | None = None):  # noqa: ANN202
         _require_admin_request(request)
@@ -605,7 +693,11 @@ def _register_identity_member_routes(router: APIRouter, config, registry_provide
             raise HTTPException(401, "login required")
         return current
 
-    @router.get("/api/identity/tenants")
+    @router.get(
+        "/api/identity/tenants",
+        summary="列出当前账号可进入的租户",
+        description="从 tenants 选择 tenant_id，调用租户业务接口时用 X-Tenant-Id 请求头传入。",
+    )
     async def my_tenants(request: Request):  # noqa: ANN202
         from ...admin.authorization import available_tenants_for
 
@@ -613,12 +705,20 @@ def _register_identity_member_routes(router: APIRouter, config, registry_provide
             available_tenants_for, registry_provider(), IdentityStore(config), _user(request),
         )}
 
-    @router.get("/api/identity/audit")
+    @router.get(
+        "/api/identity/audit",
+        summary="查看身份与权限审计记录",
+        description="用 limit 限制返回条数，从 events 核对近期身份管理操作。",
+    )
     async def identity_audit(request: Request, limit: int = 100):  # noqa: ANN202
         require_platform_admin(_user(request))
         return {"events": await asyncio.to_thread(IdentityStore(config).audit_events, limit)}
 
-    @router.get("/api/tenants/{tenant_id}/members")
+    @router.get(
+        "/api/tenants/{tenant_id}/members",
+        summary="列出租户成员",
+        description="按 tenant_id 查询成员，返回成员身份及显示名称。",
+    )
     async def members(tenant_id: str, request: Request):  # noqa: ANN202
         authorize_target(request, tenant_id)
         store = IdentityStore(config)
@@ -630,7 +730,11 @@ def _register_identity_member_routes(router: APIRouter, config, registry_provide
             for m in memberships
         ]}
 
-    @router.put("/api/tenants/{tenant_id}/members/{user_id}")
+    @router.put(
+        "/api/tenants/{tenant_id}/members/{user_id}",
+        summary="更新租户成员关系",
+        description="指定 tenant_id、user_id 以及目标成员角色或状态，返回更新结果。",
+    )
     async def set_member(tenant_id: str, user_id: str, body: dict, request: Request):  # noqa: ANN202
         authorize_target(request, tenant_id)
         if set(body) - {"role", "status"}:
@@ -640,7 +744,11 @@ def _register_identity_member_routes(router: APIRouter, config, registry_provide
             body.get("role", "member"), body.get("status", "active"), _user(request)["id"],
         )
 
-    @router.put("/api/identity/users/{user_id}/access")
+    @router.put(
+        "/api/identity/users/{user_id}/access",
+        summary="调整用户的平台访问权限",
+        description="按 user_id 更新访问控制字段；返回变更后的用户资料。",
+    )
     async def update_access(user_id: str, request: Request, body: dict):  # noqa: ANN202
         actor = _user(request)
         require_platform_admin(actor)

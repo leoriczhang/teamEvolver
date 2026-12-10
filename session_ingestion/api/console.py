@@ -23,7 +23,11 @@ def create_router(services):
     router = APIRouter(tags=["sessions"])
     tx = services.tx
 
-    @router.get("/api/session-intake/push-status")
+    @router.get(
+        "/api/session-intake/push-status",
+        summary="核对外部会话的上报状态",
+        description="用外部会话标识 external_id 和用户标识 user_id 查询对应的接入记录。",
+    )
     async def push_status(request: Request, external_id: str, user_id: str):
         require_tenant_admin(getattr(request.state, "console_user", None))
         tenant_id = current_tenant_id()
@@ -115,7 +119,11 @@ def create_router(services):
         return {"sessions": values, "total": total, "limit": limit, "offset": offset,
                 "has_more": offset + len(rows) < total}
 
-    @router.get("/api/sessions/page")
+    @router.get(
+        "/api/sessions/page",
+        summary="分页查找会话",
+        description="按连接、Skill、分析结论、时间或关键词筛选；从列表取 session_id 继续查看正文或分析阶段。",
+    )
     async def page(request: Request, limit: int = 20, offset: int = 0, search: str = "", decision: str = "",
                    skill: str = "", start: str = "", end: str = "", sort_by: str = "", order: str = "",
                    connection_id: str | None = None, readable_only: bool = False):
@@ -123,7 +131,11 @@ def create_router(services):
                              oldest_first=sort_by == "time" and order == "asc",
                              connection_id=connection_id, readable_only=readable_only)
 
-    @router.get("/api/sessions/analysis")
+    @router.get(
+        "/api/sessions/analysis",
+        summary="汇总会话分析结论",
+        description="返回归档分析的总数和按决策分类的数量，用于查看分布。",
+    )
     async def analysis(request: Request):
         _require_tenant_admin(request)
         async with tx.tenant_tx(current_tenant_id()) as conn:
@@ -133,7 +145,11 @@ def create_router(services):
                           "decisions": {r["decision"]: r["count"] for r in rows}, "modes": {"model": sum(
                               r["count"] for r in rows)}}}
 
-    @router.get("/api/sessions/export")
+    @router.get(
+        "/api/sessions/export",
+        summary="导出筛选后的会话",
+        description="用 ids 指定记录，或按 search 和 decision 筛选；format 选择 JSON 或 CSV。",
+    )
     async def export(request: Request, format: str = "json", ids: str = "", search: str = "", decision: str = ""):
         import csv
         import io
@@ -159,7 +175,11 @@ def create_router(services):
         return Response(content, media_type="application/json" if format == "json" else "text/csv",
                         headers={"X-Export-Count": str(len(rows))})
 
-    @router.get("/api/sessions/{session_id}/content")
+    @router.get(
+        "/api/sessions/{session_id}/content",
+        summary="读取会话正文和 Skill 版本",
+        description="用 TE 归档 ID 查询会话内容，并核对运行时实际使用的 Skill 版本。",
+    )
     async def content(session_id: str, request: Request):
         _require_tenant_admin(request)
         async with tx.tenant_tx(current_tenant_id()) as conn:
@@ -189,7 +209,11 @@ def create_router(services):
             "business_time": row["business_time"], "ingested_at": row["ingested_at"],
         }
 
-    @router.get("/api/sessions/{session_id}/stages")
+    @router.get(
+        "/api/sessions/{session_id}/stages",
+        summary="查看会话各分析阶段",
+        description="按执行顺序返回归档会话的阶段记录；用其中的阶段名继续查询单阶段详情。",
+    )
     async def stages(session_id: str, request: Request):
         _require_tenant_admin(request)
         async with tx.tenant_tx(current_tenant_id()) as conn:
@@ -204,7 +228,11 @@ def create_router(services):
         return {"stages": sorted((dict(r) for r in results), key=lambda r: (
             ranks.get(r["stage"], len(ranks)), r["stage"]))}
 
-    @router.get("/api/sessions/{session_id}/stages/{stage}")
+    @router.get(
+        "/api/sessions/{session_id}/stages/{stage}",
+        summary="读取单个分析阶段的结果",
+        description="传入归档 session_id 和阶段标识 stage，返回匹配的阶段记录。",
+    )
     async def stage_detail(session_id: str, stage: str, request: Request):
         _require_tenant_admin(request)
         async with tx.tenant_tx(current_tenant_id()) as conn:

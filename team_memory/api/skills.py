@@ -29,7 +29,11 @@ def create_router(services):
         uri = agg.get(key, "viking://agent/skills/team-memory-" + ("okf" if stage == "aggregation" else stage))
         return uri, uri.rsplit("/", 1)[-1]
 
-    @router.post("/api/aggregation/users")
+    @router.post(
+        "/api/aggregation/users",
+        summary="列出记忆聚合可选用户",
+        description="查询对应 OpenViking 账户中的用户，供选择聚合来源。",
+    )
     async def users(request: Request):
         c = client(request)
         try:
@@ -43,7 +47,11 @@ def create_router(services):
         finally:
             await c.aclose()
 
-    @router.get("/api/aggregation/okf-skill")
+    @router.get(
+        "/api/aggregation/okf-skill",
+        summary="读取聚合阶段的 OKF Skill",
+        description="用 stage 指定阶段，返回 skill_uri、正文及 revision。",
+    )
     async def get(request: Request, stage: str = "aggregation"):
         c = client(request)
         try:
@@ -57,7 +65,11 @@ def create_router(services):
         finally:
             await c.aclose()
 
-    @router.put("/api/aggregation/okf-skill", status_code=202)
+    @router.put(
+        "/api/aggregation/okf-skill", status_code=202,
+        summary="更新聚合阶段的 OKF Skill",
+        description="按 stage 提交正文变更，返回 job_id、目标 URI 和状态查询地址。",
+    )
     async def save(request: Request, stage: str = "aggregation"):
         require_tenant_admin(getattr(request.state, "console_user", None))
         raw = await request.json()

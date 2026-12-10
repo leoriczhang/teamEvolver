@@ -9,6 +9,7 @@ export type MAConfig = {
   replay_isolation?: Record<string, boolean>; runtime_binding: Record<string, unknown>;
   ma_credential_configured: boolean; tenant_credential_configured: boolean; enabled?: boolean;
   prompt_evolution_enabled?: boolean;
+  replay_model_id?: string;
 };
 export type MAConnection = {
   connection_id: string; revision: number; enabled: boolean; status: string; config: MAConfig;
@@ -65,6 +66,8 @@ export const maConnections = (after = "", signal?: AbortSignal) =>
   api<{ connections: MAConnection[]; next_after?: string }>(
     after ? `${root}?after=${encodeURIComponent(after)}` : root, { signal });
 export const maConnection = (id: string) => api<MAConnection>(path(id));
+export const maReplayModels = (id: string, signal: AbortSignal) =>
+  api<{ models: string[] }>(`${path(id)}/replay-models`, { signal });
 export async function maResources(id: string) {
   const resources: MAResource[] = [];
   for (const kind of ["agent", "skill"]) {

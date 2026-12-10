@@ -99,7 +99,11 @@ def create_router(services=None, **kwargs) -> APIRouter:
     def scopes_for(p, cfg):
         return _scope_map(cfg, p.user_id, is_admin=False, personal_user=p.user_id)
 
-    @router.get("/describe")
+    @router.get(
+        "/describe",
+        summary="查看 Agent 上下文协议",
+        description="按调用者的 Agent 身份和 user_id 返回协议版本、访问范围与能力。",
+    )
     async def describe(request: Request, user_id: str = ""):
         p, cfg, scopes = identity(request, {"user_id": user_id})
         return {"protocol_version": "2.0", "subject": {"tenant_id": p.tenant_id, "user_id": p.user_id},
@@ -109,7 +113,11 @@ def create_router(services=None, **kwargs) -> APIRouter:
                            for name in SCOPES},
                 "budgets": {"max_items": 50, "max_chars": 100_000, "max_skill_bytes": 500_000}}
 
-    @router.post("/sessions/start")
+    @router.post(
+        "/sessions/start",
+        summary="创建上下文会话",
+        description="返回 context_session_id，后续追加事件和提交结果使用同一标识。created 区分新建与复用。",
+    )
     async def start(request: Request):
         value = await body(request)
         p, cfg, scopes = identity(request, value)
@@ -124,7 +132,11 @@ def create_router(services=None, **kwargs) -> APIRouter:
                 await repo.mark_created(conn, p, row["session_id"])
         return {"context_session_id": row["session_id"], "created": created}
 
-    @router.post("/sessions/append")
+    @router.post(
+        "/sessions/append",
+        summary="追加上下文事件",
+        description="向已开始的上下文会话写入事件，响应中的 sequence 和 duplicate 用于确认顺序与重复提交。",
+    )
     async def append(request: Request):
         value = await body(request)
         p, cfg, scopes = identity(request, value)
@@ -150,7 +162,11 @@ def create_router(services=None, **kwargs) -> APIRouter:
             raise HTTPException(409, str(exc)) from exc
         return {"appended": True, "duplicate": duplicate, "sequence": sequence}
 
-    @router.post("/sessions/commit")
+    @router.post(
+        "/sessions/commit",
+        summary="提交上下文会话结果",
+        description="固定本次上下文会话的结果，响应标明是否已提交或重复提交。",
+    )
     async def commit(request: Request):
         value = await body(request)
         p, cfg, scopes = identity(request, value)
@@ -180,7 +196,11 @@ def create_router(services=None, **kwargs) -> APIRouter:
             raise HTTPException(409, str(exc)) from exc
         return {"committed": True, "duplicate": False, "result_hash": stable_hash(result)}
 
-    @router.post("/resolve")
+    @router.post(
+        "/resolve",
+        summary="查找可用上下文",
+        description="按请求条件解析上下文，返回快照及可读取的条目；读取正文时使用条目的 context_ref。",
+    )
     async def resolve(request: Request):
         value = await body(request)
         p, cfg, scopes = identity(request, value)
@@ -281,7 +301,11 @@ def create_router(services=None, **kwargs) -> APIRouter:
                 "budget": {"max_items": limit, "max_chars": budget, "used_items": len(items), "used_chars": used,
                            "truncated": len(items) >= limit or used >= budget}}
 
-    @router.post("/read")
+    @router.post(
+        "/read",
+        summary="读取已解析的上下文",
+        description="提交 resolve 返回的引用并指定读取层级，响应包含对应范围和内容。",
+    )
     async def read(request: Request):
         value = await body(request)
         p, cfg, scopes = identity(request, value)
@@ -318,7 +342,11 @@ def create_router(services=None, **kwargs) -> APIRouter:
             await repo.record_read(conn, p, rid, level, content)
         return {"context_ref": rid, "scope": ref["scope"], "kind": ref["kind"], "level": level, **payload}
 
-    @router.get("/skills")
+    @router.get(
+        "/skills",
+        summary="列出 Agent 可用的 Skill",
+        description="按用户、作用范围和可选上下文会话查询，返回 skills、snapshot_id 和 etag。",
+    )
     async def skills(request: Request, user_id: str = "", scope: str = "all", context_session_id: str = ""):
         p, cfg, scopes = identity(request, {"user_id": user_id})
         names = {"personal": ["personal_skills"], "team": ["team_skills"],
@@ -356,7 +384,11 @@ def create_router(services=None, **kwargs) -> APIRouter:
             await repo.save_snapshot(conn, p, context_session_id, snap, items)
         return {"skills": items, "snapshot_id": snap, "etag": stable_hash(items)}
 
-    @router.post("/remember")
+    @router.post(
+        "/remember",
+        summary="保存 Agent 记忆",
+        description="按协议提交记忆内容，返回 context_ref 和写入回执供后续引用。",
+    )
     async def remember(request: Request):
         value = await body(request)
         p, cfg, scopes = identity(request, value)
@@ -379,7 +411,11 @@ def create_router(services=None, **kwargs) -> APIRouter:
                                                scope="personal_memory", uri=uri, kind="memory")
         return {"remembered": True, "context_ref": rid, "receipt": receipt}
 
-    @router.post("/forget")
+    @router.post(
+        "/forget",
+        summary="撤销已保存的记忆",
+        description="指定要遗忘的上下文引用，成功时返回 forgotten。",
+    )
     async def forget(request: Request):
         value = await body(request)
         p, cfg, scopes = identity(request, value)

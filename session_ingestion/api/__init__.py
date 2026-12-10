@@ -74,7 +74,11 @@ def _dedupe_key(source: str, external_id: str, pull: dict[str, Any] | None) -> s
 
 
 def _register_push(router: APIRouter, accept, services) -> None:
-    @router.post("/ingest_session")
+    @router.post(
+        "/ingest_session",
+        summary="上报 Agent 会话",
+        description="按接入协议提交 Session。受理回执用于跟踪后台归档和分析，收到回执不代表分析已完成。",
+    )
     async def ingest_session(request: Request):  # noqa: ANN202
         body = await read_limited_json_body(request)
         from ..push.protocol import AgentProtocolError, normalize_session_envelope
@@ -123,7 +127,11 @@ def _register_push(router: APIRouter, accept, services) -> None:
 
 
 def _register_pull(router: APIRouter, accept, tx) -> None:
-    @router.post("/api/datasource/pull")
+    @router.post(
+        "/api/datasource/pull",
+        summary="从已绑定的数据源拉取会话",
+        description="按请求指定的范围提交拉取任务；使用回执查询进度，再到会话列表核对归档。",
+    )
     async def pull(request: Request):  # noqa: ANN202
         _require_tenant_admin(request)
         body = await read_limited_json_body(request)
@@ -156,7 +164,11 @@ def _register_pull(router: APIRouter, accept, tx) -> None:
 
 
 def _register_reads(router: APIRouter, tx, queries: SessionQueries) -> None:
-    @router.get("/api/sessions")
+    @router.get(
+        "/api/sessions",
+        summary="列出已归档会话",
+        description="返回当前租户的 sessions 和本次返回的数量；需要筛选或分页时使用 /api/sessions/page。",
+    )
     async def list_sessions(request: Request):  # noqa: ANN202
         _require_tenant_admin(request)
         tenant_id = current_tenant_id()
@@ -169,7 +181,11 @@ def _register_reads(router: APIRouter, tx, queries: SessionQueries) -> None:
             rows = await queries.list_sessions(conn, limit=limit, before=before)
         return {"sessions": rows, "count": len(rows)}
 
-    @router.get("/api/sessions/{session_id}")
+    @router.get(
+        "/api/sessions/{session_id}",
+        summary="查询归档记录",
+        description="用 TE 归档列表中的 session_id 定位记录。查看正文和分析过程可分别使用 content 和 stages 接口。",
+    )
     async def get_session(session_id: str, request: Request):  # noqa: ANN202
         _require_tenant_admin(request)
         tenant_id = current_tenant_id()

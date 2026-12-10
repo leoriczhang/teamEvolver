@@ -39,7 +39,7 @@ def require_tenant_admin(user):
 
 
 def control_path(path):
-    return (path in {"/", "/console", "/favicon.ico"}
+    return (path in {"/", "/console", "/favicon.ico", "/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json"}
             or path.startswith(("/assets/", "/docs-assets/"))
             or path.startswith(("/api/auth/", "/api/identity/", "/api/openviking-accounts",
                              "/api/langfuse-tracing-config", "/api/logging/"))
@@ -113,6 +113,5 @@ def authorize_target(request, tenant_id, *, manage=True):
         require_tenant_admin(user)
     elif "team.read" not in user.get("capabilities", []):
         raise HTTPException(403, "TENANT_MEMBERSHIP_REQUIRED")
-
 
 

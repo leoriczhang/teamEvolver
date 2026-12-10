@@ -20,7 +20,7 @@ DEFAULTS = {
     "poll_interval_seconds": 60, "sync_interval_seconds": 30, "vault_ids": [],
     "replay_enabled": True, "replay_environment_id": "", "replay_vault_ids": [], "runtime_binding": {},
     "replay_readonly_mcp": {},
-    "replay_model_secret_refs": {},
+    "replay_model_secret_refs": {}, "replay_model_id": "",
     "prompt_evolution_enabled": False,
     "default_user_id": "",
     "environment_id": "",
@@ -64,6 +64,9 @@ def validate_config(raw):
         raise ValueError("environment_id must be a string of at most 200 characters")
     result["environment_id"] = result["environment_id"].strip()
     result["ma_base_url"] = validate_url(result["ma_base_url"])
+    model = result["replay_model_id"]
+    if not isinstance(model, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{0,200}", model):
+        raise ValueError("Invalid replay_model_id")
     refs = result["replay_model_secret_refs"]
     if (not isinstance(refs, dict) or len(refs) > 50 or any(
         not isinstance(ep, str) or not re.fullmatch(r"ep-[a-z0-9-]{1,100}", ep)

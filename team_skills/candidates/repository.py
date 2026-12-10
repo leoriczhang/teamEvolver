@@ -121,7 +121,15 @@ class CandidateRepository:
         "THEN jsonb_path_query_array(detail, '$.bundle_diff.files[*] ? (@.status != \"unchanged\" "
         "&& @.status != \"deleted\").path') "
         "ELSE jsonb_path_query_array(detail, '$.file_changes[*].path') END "
-        "AS changed_paths,",
+        "AS changed_paths, "
+        "detail#>>'{bundle_diff,after_tree_sha256}' AS diff_tree, "
+        "ARRAY(SELECT f->>'path' FROM jsonb_array_elements(nullif(detail#>'{bundle_diff,files}','null')) f "
+        "WHERE f->>'status' <> 'unchanged') AS validation_paths, "
+        "ARRAY(SELECT DISTINCT runtime->>'connection_id' "
+        "FROM jsonb_array_elements(nullif(detail->'replay_cases','null')) rc "
+        "CROSS JOIN LATERAL (SELECT coalesce(nullif(nullif(rc#>'{provenance,source_runtime}','null'),'{}'), "
+        "rc#>'{provenance,session_snapshot,runtime}') AS runtime) rt "
+        "WHERE runtime->>'type'='managed-agents' AND runtime->>'connection_id' IS NOT NULL) AS case_connection_ids,",
     )
 
     @staticmethod

@@ -14,6 +14,7 @@ import { runSkillCommand } from "@/features/skills/api/skillJobs";
 import { candidateBaseline } from "@/features/skills/provenance";
 import CandidateFeedbackControls from "@/features/skills/dashboard/CandidateFeedback";
 import CandidateModal from "@/features/skills/dashboard/CandidateModal";
+import ReplayBlockerNotice from "@/features/skills/dashboard/ReplayBlockerNotice";
 import { candidateExperiencePaths } from "@/features/skills/experiencePaths";
 import PublicationRecord from "./PublicationRecord";
 import { toastErr,toastOk } from "@/lib/toast";
@@ -473,10 +474,11 @@ export default function CandidateReviewView({ active, canManage = false, initial
                             </Button>
                           ) : (
                             <>
-                              <Button variant="outline" size="sm" disabled={busy} onClick={() => evaluate(c.job_id, true)}>
+                              <Button variant="outline" size="sm" disabled={busy || Boolean(c.replay_blockers?.length)} onClick={() => evaluate(c.job_id, true)}>
                                 {busy ? "评估中…" : "重新评估"}
                               </Button>
                               <Button size="sm" onClick={() => openCandidate(c.job_id)}>查看回放并发布</Button>
+                              {!busy && <ReplayBlockerNotice blockers={c.replay_blockers} />}
                               <Button disabled={busy} variant="ghost" className="text-destructive" size="sm" onClick={() => rejectCandidate(c.job_id)}>驳回</Button>
                             </>
                           )}

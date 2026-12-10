@@ -143,7 +143,11 @@ def _public_tenant_overrides(overrides) -> tuple[dict, dict[str, bool]]:
 
 
 def _register_tenant_routes(router: APIRouter, config, registry_provider, services) -> None:
-    @router.get("/api/tenants")
+    @router.get(
+        "/api/tenants",
+        summary="查看租户列表",
+        description="返回租户信息及机器凭据配置状态；调用业务接口使用对应的 tenant_id。",
+    )
     async def list_tenants(request: Request):  # noqa: ANN202
         user = getattr(request.state, "console_user", None)
         if user is None:
@@ -169,7 +173,13 @@ def _register_tenant_routes(router: APIRouter, config, registry_provider, servic
             "tenants": tenants,
         }
 
-    @router.post("/api/tenants")
+    @router.post(
+        "/api/tenants",
+        summary="创建租户并获取接入凭据",
+        description=(
+            "提交 display_name，可指定 account_id；从响应取 tenant.tenant_id 和 Agent 接入所需的 agent_token。"
+        ),
+    )
     async def create_tenant(request: Request, response: Response):  # noqa: ANN202
         require_platform_admin(getattr(request.state, "console_user", None))
         registry = registry_provider()
@@ -237,7 +247,11 @@ def _register_tenant_routes(router: APIRouter, config, registry_provider, servic
             },
         }
 
-    @router.post("/api/tenants/{tenant_id}/rotate-token")
+    @router.post(
+        "/api/tenants/{tenant_id}/rotate-token",
+        summary="轮换租户 Agent 凭据",
+        description="为指定租户生成替代凭据；接入方需要改用返回的 agent_token。",
+    )
     async def rotate_tenant_token(tenant_id: str, request: Request):  # noqa: ANN202
         authorize_target(request, tenant_id)
         registry = registry_provider()
@@ -251,7 +265,11 @@ def _register_tenant_routes(router: APIRouter, config, registry_provider, servic
             raise HTTPException(status_code=404, detail=f"unknown tenant: {tenant_id}")
         return JSONResponse({"agent_token": token}, headers={"Cache-Control": "no-store"})
 
-    @router.get("/api/tenants/{tenant_id}/token")
+    @router.get(
+        "/api/tenants/{tenant_id}/token",
+        summary="读取租户 Agent 接入凭据",
+        description="指定 tenant_id；available 表示是否有可取回的凭据。",
+    )
     async def get_tenant_token(tenant_id: str, request: Request):  # noqa: ANN202
         authorize_target(request, tenant_id)
         registry = registry_provider()
@@ -268,7 +286,11 @@ def _register_tenant_routes(router: APIRouter, config, registry_provider, servic
             headers={"Cache-Control": "no-store"},
         )
 
-    @router.put("/api/tenants/{tenant_id}/token")
+    @router.put(
+        "/api/tenants/{tenant_id}/token",
+        summary="导入已有的租户 Agent 凭据",
+        description="提交现有凭据以核对并保存可取回的值；轮换凭据请使用 rotate-token。",
+    )
     async def import_tenant_token(tenant_id: str, request: Request):  # noqa: ANN202
         authorize_target(request, tenant_id)
         body = await _read_limited_json_body(request)
@@ -285,7 +307,11 @@ def _register_tenant_routes(router: APIRouter, config, registry_provider, servic
             headers={"Cache-Control": "no-store"},
         )
 
-    @router.post("/api/tenants/{tenant_id}/status")
+    @router.post(
+        "/api/tenants/{tenant_id}/status",
+        summary="启用或停用租户",
+        description="提交目标状态，响应中包含实际生效的 tenant_id 和 status。",
+    )
     async def set_tenant_status(tenant_id: str, request: Request):  # noqa: ANN202
         require_platform_admin(getattr(request.state, "console_user", None))
         registry = registry_provider()
@@ -301,7 +327,11 @@ def _register_tenant_routes(router: APIRouter, config, registry_provider, servic
             raise HTTPException(status_code=404, detail=f"unknown tenant: {tenant_id}")
         return {"tenant_id": tenant_id, "status": status}
 
-    @router.get("/api/tenants/{tenant_id}/runtime-config")
+    @router.get(
+        "/api/tenants/{tenant_id}/runtime-config",
+        summary="查看租户执行容量",
+        description="返回该租户运行配置和 revision，用于查看并发限制或准备更新。",
+    )
     async def get_runtime_config(tenant_id: str, request: Request):
         authorize_target(request, tenant_id)
         registry = registry_provider()
@@ -313,7 +343,11 @@ def _register_tenant_routes(router: APIRouter, config, registry_provider, servic
             raise HTTPException(503, str(exc))
         return {"tenant_id": tenant_id, "revision": row.revision, "config": dataclasses.asdict(capacity)}
 
-    @router.put("/api/tenants/{tenant_id}/runtime-config")
+    @router.put(
+        "/api/tenants/{tenant_id}/runtime-config",
+        summary="调整租户执行容量",
+        description="按读到的配置版本提交容量修改，返回新的 revision 和运行配置。",
+    )
     async def put_runtime_config(tenant_id: str, request: Request):
         authorize_target(request, tenant_id)
         registry = registry_provider()
@@ -341,7 +375,11 @@ def _register_tenant_routes(router: APIRouter, config, registry_provider, servic
             raise HTTPException(409, str(exc))
         return {"tenant_id": tenant_id, "revision": new_revision, "config": dataclasses.asdict(capacity)}
 
-    @router.get("/api/tenants/{tenant_id}/config")
+    @router.get(
+        "/api/tenants/{tenant_id}/config",
+        summary="查看租户配置覆盖项",
+        description="返回租户显示名称、公开的覆盖参数和凭证是否已配置。",
+    )
     async def get_tenant_config(tenant_id: str, request: Request):  # noqa: ANN202
         authorize_target(request, tenant_id)
         registry = registry_provider()
@@ -362,7 +400,11 @@ def _register_tenant_routes(router: APIRouter, config, registry_provider, servic
             ) else TENANT_CONFIG_KEYS),
         }
 
-    @router.put("/api/tenants/{tenant_id}/config")
+    @router.put(
+        "/api/tenants/{tenant_id}/config",
+        summary="更新租户配置覆盖项",
+        description="指定租户并提交覆盖设置，返回更新后的公开配置及凭证配置状态。",
+    )
     async def put_tenant_config(tenant_id: str, request: Request):  # noqa: ANN202
         authorize_target(request, tenant_id)
         registry = registry_provider()

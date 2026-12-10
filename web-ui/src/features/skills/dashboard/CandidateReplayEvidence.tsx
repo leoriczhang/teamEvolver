@@ -54,6 +54,9 @@ export function BranchEvidence({ title, branch }: { title: string; branch?: Repl
         <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 break-all">
           <dt>Session</dt><dd>{branch.execution_snapshot.session_id}</dd>
           <dt>Agent</dt><dd>{branch.execution_snapshot.agent_id} · v{branch.execution_snapshot.agent_version}</dd>
+          {branch.execution_snapshot.model_id && <><dt>入口模型</dt><dd>{branch.execution_snapshot.model_id}</dd></>}
+          {branch.execution_snapshot.source_model_id && branch.execution_snapshot.source_model_id !== branch.execution_snapshot.model_id &&
+            <><dt>来源模型</dt><dd>{branch.execution_snapshot.source_model_id}</dd></>}
           <dt>Environment</dt><dd>{branch.execution_snapshot.environment_id}</dd>
           <dt>环境配置 SHA-256</dt><dd>{branch.execution_snapshot.environment_config_sha256}</dd>
           <dt>Runtime SHA-256</dt><dd>{branch.execution_snapshot.runtime_tree_sha256 || "无独立 Runtime"}</dd>

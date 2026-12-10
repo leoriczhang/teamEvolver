@@ -35,7 +35,11 @@ def create_router(config):
     owner.config = config
 
 
-    @app.get("/api/openviking/workspace/config")
+    @app.get(
+        "/api/openviking/workspace/config",
+        summary="查看 OpenViking 工作区配置",
+        description="可指定 user_id，返回工作区启用状态和部署信息。",
+    )
     async def workspace_config(request: Request, user_id: str = Query(default="")):
         user, is_admin = owner._workspace_actor(request, user_id)
         deployment = str(
@@ -93,7 +97,11 @@ def create_router(config):
             },
         })
 
-    @app.get("/api/openviking/workspace/list")
+    @app.get(
+        "/api/openviking/workspace/list",
+        summary="列出工作区目录内容",
+        description="指定 scope、uri 和需要的用户范围，返回该目录下的条目。",
+    )
     async def workspace_list(
         request: Request,
         scope: str = Query(...),
@@ -142,7 +150,11 @@ def create_router(config):
             "exists": True, "can_write": selected.can_write,
         })
 
-    @app.get("/api/openviking/workspace/tree")
+    @app.get(
+        "/api/openviking/workspace/tree",
+        summary="浏览工作区目录树",
+        description="从所选 scope 和 uri 开始读取树形目录，供逐层定位文件。",
+    )
     async def workspace_tree(
         request: Request,
         scope: str = Query(...),
@@ -210,7 +222,11 @@ def create_router(config):
             "can_write": selected.can_write,
         })
 
-    @app.get("/api/openviking/workspace/content")
+    @app.get(
+        "/api/openviking/workspace/content",
+        summary="读取工作区文件",
+        description="用 scope 和 uri 定位文件，返回对应路径和正文。",
+    )
     async def workspace_content(
         request: Request,
         scope: str = Query(...),
@@ -244,7 +260,11 @@ def create_router(config):
             "content": _content_text(result), "can_write": selected.can_write,
         })
 
-    @app.get("/api/openviking/workspace/level")
+    @app.get(
+        "/api/openviking/workspace/level",
+        summary="按层级读取工作区内容",
+        description="用 level 指定读取层级，并提供 scope 和目标 uri。",
+    )
     async def workspace_level(
         request: Request,
         scope: str = Query(...),
@@ -296,7 +316,11 @@ def create_router(config):
             "content": str(content),
         })
 
-    @app.post("/api/openviking/workspace/content")
+    @app.post(
+        "/api/openviking/workspace/content",
+        summary="写入工作区文件",
+        description="在所选空间保存文件内容，返回 saved 和实际写入的 URI。",
+    )
     async def workspace_write(request: Request, body: dict[str, Any]):
         user, selected = owner._workspace_scope(
             request, str(body.get("user_id") or ""), str(body.get("scope") or "")
@@ -332,7 +356,11 @@ def create_router(config):
             "saved": True, "scope": selected.name, "uri": target, "result": result,
         })
 
-    @app.post("/api/openviking/workspace/batch-content")
+    @app.post(
+        "/api/openviking/workspace/batch-content",
+        summary="批量写入工作区内容",
+        description="提交多项文件改动，返回 changed_count 和逐项处理结果。",
+    )
     async def workspace_batch_write(request: Request, body: dict[str, Any]):
         changes = body.get("changes")
         if not isinstance(changes, list) or not changes:
@@ -545,7 +573,11 @@ def create_router(config):
             "results": results,
         })
 
-    @app.post("/api/openviking/workspace/mkdir")
+    @app.post(
+        "/api/openviking/workspace/mkdir",
+        summary="创建工作区目录",
+        description="在选定空间创建目标目录，返回 created 和目录 URI。",
+    )
     async def workspace_mkdir(request: Request, body: dict[str, Any]):
         user, selected = owner._workspace_scope(
             request, str(body.get("user_id") or ""), str(body.get("scope") or "")
@@ -573,7 +605,11 @@ def create_router(config):
             "created": True, "scope": selected.name, "uri": target, "result": result,
         })
 
-    @app.post("/api/openviking/workspace/cli")
+    @app.post(
+        "/api/openviking/workspace/cli",
+        summary="执行工作区命令",
+        description="提交工作区支持的命令及参数，返回该命令的执行结果。",
+    )
     async def workspace_cli(request: Request, body: dict[str, Any]):
         user, selected = owner._workspace_scope(
             request,
@@ -597,7 +633,11 @@ def create_router(config):
         )
         return JSONResponse(content=result)
 
-    @app.get("/api/openviking/workspace/aggregate")
+    @app.get(
+        "/api/openviking/workspace/aggregate",
+        summary="汇总工作区资源",
+        description="按用户和 kind 查询可见资源，返回分组视图。",
+    )
     async def workspace_aggregate(
         request: Request,
         user_id: str = Query(default=""),
@@ -701,7 +741,11 @@ def create_router(config):
             }
         )
 
-    @app.delete("/api/openviking/workspace")
+    @app.delete(
+        "/api/openviking/workspace",
+        summary="删除工作区条目",
+        description="用 scope 和 uri 指定删除目标，返回实际删除的 URI。",
+    )
     async def workspace_delete(
         request: Request,
         scope: str = Query(...),

@@ -122,28 +122,47 @@ def create_router(services, **kwargs):
     repo = CandidateRepository(tx)
     config_repo = services.extras["config_repo"]
 
-    @router.get("/api/skill-candidates")
+    async def disabled_replay(conn):
+        lookup = services.extras.get("ma_disabled_replay_connections")
+        return await lookup(conn) if lookup else {}
+
+    @router.get(
+        "/api/skill-candidates",
+        summary="筛选待审或历史候选",
+        description="用 scope、limit 和 offset 查询候选，compact 可缩减列表内容；取 candidate_id 读取完整详情。",
+    )
     async def listing(scope: str = "open", limit: int = 20, offset: int = 0, compact: bool = False):
         try:
             async with tx.tenant_tx(current_tenant_id()) as conn:
                 rows, total = await repo.list(conn, scope=scope, limit=limit, offset=offset, compact=compact)
-                page = [await candidate_payload(conn, tx, row, compact=compact) for row in rows]
+                disabled = await disabled_replay(conn) if rows and scope in {"all", "open"} else {}
+                page = [await candidate_payload(conn, tx, row, compact=compact, disabled_replay=disabled)
+                        for row in rows]
         except SkillLibraryError as exc:
             raise error(exc) from exc
         return {"candidates": page, "total": total, "limit": min(200, max(1, limit)),
                 "offset": max(0, offset), "has_more": max(0, offset) + len(page) < total}
 
-    @router.get("/api/skill-candidates/{candidate_id}/detail")
+    @router.get(
+        "/api/skill-candidates/{candidate_id}/detail",
+        summary="审阅候选差异与证据",
+        description="按 candidate_id 核对文件改动、来源与 candidate_revision；include_replay 控制是否包含回放信息。",
+    )
     async def detail(candidate_id: str, include_replay: bool = True):
         try:
             async with tx.tenant_tx(current_tenant_id()) as conn:
                 return await candidate_payload(
                     conn, tx, await repo.require(conn, candidate_id), include_replay=include_replay,
+                    disabled_replay=await disabled_replay(conn),
                 )
         except SkillLibraryError as exc:
             raise error(exc) from exc
 
-    @router.patch("/api/skill-candidates/{candidate_id}/feedback")
+    @router.patch(
+        "/api/skill-candidates/{candidate_id}/feedback",
+        summary="记录候选审阅反馈",
+        description="对指定候选提交反馈标记并返回最新反馈记录；标记反馈本身不会发布。",
+    )
     async def mark(candidate_id: str, request: Request):
         reviewer = actor(request)
         body = await read_json(request)
@@ -156,7 +175,11 @@ def create_router(services, **kwargs):
         except SkillLibraryError as exc:
             raise error(exc) from exc
 
-    @router.put("/api/skill-candidates/{candidate_id}/content")
+    @router.put(
+        "/api/skill-candidates/{candidate_id}/content",
+        summary="修改候选 Skill 内容",
+        description="可带 candidate_revision 校验审阅的版本。更新成功后返回候选详情；不能在此重命名 Skill。",
+    )
     async def edit(candidate_id: str, request: Request):
         reviewer = actor(request)
         body = await read_json(request)
@@ -181,7 +204,7 @@ def create_router(services, **kwargs):
                     conn, tenant_id=current_tenant_id(), candidate_id=candidate_id, bundle=bundle,
                     limits=config.bundle_limits, actor=reviewer, expected_revision=body.get("candidate_revision"),
                 )
-                return await candidate_payload(conn, tx, changed)
+                return await candidate_payload(conn, tx, changed, disabled_replay=await disabled_replay(conn))
         except (SkillLibraryError, TenantConfigMissing) as exc:
             raise error(exc) from exc
         except (ValueError, TypeError) as exc:
@@ -204,14 +227,28 @@ def create_router(services, **kwargs):
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from None
 
-    @router.post("/api/skill-candidates/{candidate_id}/evaluate")
+    @router.post(
+        "/api/skill-candidates/{candidate_id}/evaluate",
+        summary="评估候选，不发布",
+        description=(
+            "可提交 `{\"validation_method\":\"auto\"}`，或明确选择 candidate_execution、full_ab。按任务回执等待，"
+            "再查看候选详情中的评估证据。"
+        ),
+    )
     async def evaluate(candidate_id: str, request: Request):
         body = await read_json(request)
         if set(body) - {"validation_method"}:
             raise HTTPException(400, "evaluate accepts optional validation_method")
         return await submit(candidate_id, request, "evaluate", validation_method=body.get("validation_method", "auto"))
 
-    @router.post("/api/skill-candidates/{candidate_id}/validate")
+    @router.post(
+        "/api/skill-candidates/{candidate_id}/validate",
+        summary="按评估结论或人工确认发布候选",
+        description=(
+            "提交 mode（auto 或 confirm）及已审阅的 candidate_revision；人工确认可附 confirmation_reason。"
+            "受理后跟踪任务，并回读最终版本。"
+        ),
+    )
     async def validate(candidate_id: str, request: Request):
         body = await read_json(request)
         mode = body.get("mode", "auto")
@@ -225,7 +262,11 @@ def create_router(services, **kwargs):
         return await submit(candidate_id, request, mode, body.get("candidate_revision"),
                             body.get("validation_method", "auto"), reason.strip())
 
-    @router.post("/api/skill-candidates/{candidate_id}/reject")
+    @router.post(
+        "/api/skill-candidates/{candidate_id}/reject",
+        summary="驳回候选",
+        description="用 candidate_id 指定无需采纳的改动；成功时返回 rejected 和审阅反馈。",
+    )
     async def reject(candidate_id: str, request: Request):
         reviewer = actor(request)
         try:
@@ -241,7 +282,11 @@ def create_router(services, **kwargs):
         except SkillLibraryError as exc:
             raise error(exc) from exc
 
-    @router.get("/api/skill-evolution/preview")
+    @router.get(
+        "/api/skill-evolution/preview",
+        summary="预览下一轮进化的证据范围",
+        description="查看 eligible、batch、remaining 和 active_job_id。预览不会启动进化。",
+    )
     async def preview(request: Request):
         actor(request)
         try:
@@ -258,7 +303,14 @@ def create_router(services, **kwargs):
         except TenantConfigMissing as exc:
             raise error(exc) from exc
 
-    @router.post("/api/skill-evolution/trigger")
+    @router.post(
+        "/api/skill-evolution/trigger",
+        summary="开始一轮 Skill 进化",
+        description=(
+            "传空对象按当前策略运行。重处理历史归档须显式传 session_ids 和 reprocess=true，可加 target_skill；"
+            "按 job_id 查看本轮结果。"
+        ),
+    )
     async def trigger(request: Request):
         reviewer = actor(request)
         body = await read_json(request)
@@ -293,7 +345,13 @@ def create_router(services, **kwargs):
         except (SkillLibraryError, TenantConfigMissing) as exc:
             raise error(exc) from exc
 
-    @router.post("/api/skill-evolution/experience", status_code=202)
+    @router.post(
+        "/api/skill-evolution/experience", status_code=202,
+        summary="从历史会话提炼成功经验",
+        description=(
+            "提交同一连接的 1–10 个 TE 归档 session_ids 和 target_skill。按任务回执查看提炼结果，再决定是否采纳。"
+        ),
+    )
     async def experience(request: Request):
         reviewer = actor(request)
         body = await read_json(request)
@@ -360,7 +418,11 @@ def create_router(services, **kwargs):
         except (SkillLibraryError, TenantConfigMissing) as exc:
             raise error(exc) from exc
 
-    @router.get("/api/skill-evolution/experience")
+    @router.get(
+        "/api/skill-evolution/experience",
+        summary="查看近期成功经验任务",
+        description="返回 jobs；从任务记录查状态、错误以及后续需要审阅的草稿。",
+    )
     async def experiences(request: Request):
         actor(request)
         async with tx.tenant_tx(current_tenant_id()) as conn:
@@ -372,7 +434,11 @@ def create_router(services, **kwargs):
                                error_code=task.get("error_code") if task else None)
         return {"jobs": jobs}
 
-    @router.get("/api/skill-evolution/experience/drafts")
+    @router.get(
+        "/api/skill-evolution/experience/drafts",
+        summary="查看可审阅的经验草稿",
+        description="按 limit 读取草稿、来源及纳入候选或已发布内容的情况。",
+    )
     async def experience_drafts(limit: int = 200):
         """Independent review queue, including notes from unfinished evolution cycles."""
         library, candidates = SkillLibraryRepository(tx), CandidateRepository(tx)
@@ -520,7 +586,11 @@ def create_router(services, **kwargs):
                                      item["status"] != "ready_for_review", item["skill_name"], item["title"]))
         return {"drafts": items, "total": len(items)}
 
-    @router.post("/api/skill-evolution/experience/drafts/publish")
+    @router.post(
+        "/api/skill-evolution/experience/drafts/publish",
+        summary="将选中的经验草稿合入候选",
+        description="提交 skill_name 和 1–1000 个 draft_ids，核对返回的候选或未变化状态。合入候选不等于线上发布。",
+    )
     async def publish_experience_drafts(request: Request):
         """Recover older drafts into the Skill's publication candidate."""
         reviewer = actor(request)
@@ -655,13 +725,21 @@ def create_router(services, **kwargs):
         except SkillLibraryError as exc:
             raise error(exc) from exc
 
-    @router.get("/history")
+    @router.get(
+        "/history",
+        summary="查找 Skill 进化历史",
+        description="返回历轮 cycles；可用 session_id 限定来源会话，用 limit 控制记录数。",
+    )
     async def history(session_id: str = "", limit: int = 20):
         async with tx.tenant_tx(current_tenant_id()) as conn:
             rows = await EvolutionRepository(tx).history(conn, session_id=session_id, limit=limit)
         return {"reachable": True, "cycles": rows}
 
-    @router.get("/api/skill-evolution/jobs/{job_id}/result")
+    @router.get(
+        "/api/skill-evolution/jobs/{job_id}/result",
+        summary="读取进化任务的业务结果",
+        description="用任务回执中的 job_id 读取 result。若为进化轮次，从 evolutions 查看候选 ID 或跳过原因。",
+    )
     async def result(job_id: str, request: Request):
         if job_id.startswith(("experience:", "daily-report:")):
             actor(request)

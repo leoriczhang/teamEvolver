@@ -20,7 +20,11 @@ def create_router(services):
     repo = ReplayAdapterRepository(services.tx)
     tx = services.tx
 
-    @router.get("/api/replay-adapter")
+    @router.get(
+        "/api/replay-adapter",
+        summary="查看 Replay Adapter 的绑定状态",
+        description="读取当前租户配置的适配器及可用信息，供回放前核对。",
+    )
     async def describe(request: Request):
         actor(request)
         async with tx.tenant_tx(current_tenant_id()) as conn:
@@ -33,7 +37,11 @@ def create_router(services):
                           **validate_content(bound["source"], bound["adapter_id"]))
         return result
 
-    @router.put("/api/replay-adapter")
+    @router.put(
+        "/api/replay-adapter",
+        summary="选择回放适配器",
+        description="提交 file 绑定适配器，返回实际文件名及对应源码版本。",
+    )
     async def bind(request: Request):
         actor(request)
         raw = await body(request)
@@ -47,7 +55,11 @@ def create_router(services):
         except ERRORS as exc:
             raise error(exc) from exc
 
-    @router.get("/api/replay-adapter/code")
+    @router.get(
+        "/api/replay-adapter/code",
+        summary="读取回放适配器源码",
+        description="需要服务 Root Key。按 file 查找，省略时读取当前绑定；返回 code 和 revision。",
+    )
     async def code(request: Request, file: str = ""):
         root(request)
         try:
@@ -59,7 +71,11 @@ def create_router(services):
         except ERRORS as exc:
             raise error(exc) from exc
 
-    @router.put("/api/replay-adapter/code")
+    @router.put(
+        "/api/replay-adapter/code",
+        summary="保存回放适配器源码",
+        description="需要服务 Root Key。提交 file、code 和 expected_revision；新文件的版本号传 null。",
+    )
     async def save(request: Request):
         root(request)
         raw = await body(request)
@@ -75,7 +91,11 @@ def create_router(services):
         except ERRORS as exc:
             raise error(exc) from exc
 
-    @router.post("/api/replay-adapter/code/test", status_code=202)
+    @router.post(
+        "/api/replay-adapter/code/test", status_code=202,
+        summary="测试回放适配器草稿",
+        description="需要服务 Root Key。提交 file、code、context 和 query，按回执查询后台测试结果。",
+    )
     async def test(request: Request):
         root(request)
         raw = await body(request)

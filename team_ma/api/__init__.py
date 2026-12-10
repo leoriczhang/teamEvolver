@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 from uuid import uuid4
 
+import httpx
 from fastapi import APIRouter, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, Response
@@ -21,6 +22,7 @@ from ..commands import enqueue
 from ..prompt_context import agent_prompt, client_for
 from ..prompt_evolution import ACTIVE
 from ..prompt_workspace import REVIEW_KIND, freeze_review, review_changes, valid_system
+from ..replay_models import replay_models
 from ..repository import MARepository
 from ..schemas import BYOK_SECRET_PURPOSE, MAConflict, digest, public_config, unpack, validate_config
 
@@ -88,14 +90,22 @@ def create_router(services=None, **kwargs):
                     raise HTTPException(400, "Credential reference does not belong to this tenant")
         return config
 
-    @router.get("/api/ma/connections")
+    @router.get(
+        "/api/ma/connections",
+        summary="列出 MA 连接",
+        description="返回当前租户的 connections。下一页把 next_after 作为 after 传入；后续操作使用 connection_id。",
+    )
     async def list_connections(after: str = "", limit: int = 50):
         async with services.tx.tenant_tx(current_tenant_id()) as conn:
             rows = await repo.connections(conn, after=after, limit=limit)
         return {"connections": [_public(r) for r in rows],
                 "next_after": rows[-1]["connection_id"] if len(rows) == min(limit, 100) else None}
 
-    @router.get("/api/ma/skill-jobs/{job_id}")
+    @router.get(
+        "/api/ma/skill-jobs/{job_id}",
+        summary="核对 MA Skill 写入结果",
+        description="用发布或修改操作返回的 job_id 查询 status、result 和错误信息，确认云端写入是否成功。",
+    )
     async def skill_job(job_id: str):
         async with services.tx.tenant_tx(current_tenant_id()) as conn:
             operation = await repo.operation(conn, job_id)
@@ -107,12 +117,35 @@ def create_router(services=None, **kwargs):
         return {"status": task["status"], "result": operation["result"],
                 "error": failure.get("error") if failure.get("job_id") == job_id else task.get("error_code", "")}
 
-    @router.get("/api/ma/connections/{connection_id}")
+    @router.get(
+        "/api/ma/connections/{connection_id}",
+        summary="查看 MA 连接和采集进度",
+        description="按 connection_id 查询配置、revision 和 sessions 游标；修改前先读取当前版本。",
+    )
     async def get_connection(connection_id: str):
         async with services.tx.tenant_tx(current_tenant_id()) as conn:
             row = await require(conn, connection_id)
             cursors = await repo.cursors(conn, connection_id, limit=20)
         return {**_public(row), "sessions": cursors}
+
+    async def model_options(ident):
+        tenant = current_tenant_id()
+        async with services.tx.tenant_tx(tenant) as conn:
+            connection = await require(conn, ident)
+        try:
+            return await replay_models(services, tenant, connection)
+        except (MAError, httpx.HTTPError, ValueError):
+            raise HTTPException(502, "无法读取模型清单，请核对 MA Key 的目录权限和平台网络。") from None
+
+    @router.get(
+        "/api/ma/connections/{connection_id}/replay-models",
+        summary="列出可选的回放入口模型",
+        description="从 models 中选择模型 ID，再通过更新连接接口保存 replay_model_id。",
+    )
+    async def get_models(connection_id: str, request: Request, response: Response):
+        _admin(request)
+        response.headers["Cache-Control"] = "no-store"
+        return {"models": await model_options(connection_id)}
 
     async def save(request, ident=None):
         _admin(request)
@@ -120,6 +153,11 @@ def create_router(services=None, **kwargs):
         expected = body.pop("expected_revision", 0)
         if type(expected) is not int or expected < 0:
             raise HTTPException(400, "expected_revision must be a nonnegative integer")
+        if body.get("replay_model_id"):
+            if not ident or set(body) != {"replay_model_id"}:
+                raise HTTPException(400, "请先保存 MA 连接，再单独选择回放模型。")
+            if body["replay_model_id"] not in await model_options(ident):
+                raise HTTPException(400, "该模型不在当前连接的回放模型清单中。")
         actor = str((getattr(request.state, "console_user", None) or {}).get("id", ""))
         connection_id = ident or body.pop("connection_id", None) or "ma_" + uuid4().hex
         import re
@@ -151,7 +189,7 @@ def create_router(services=None, **kwargs):
                 row = await repo.save(conn, tenant_id=current_tenant_id(), connection_id=connection_id,
                                       config=config, expected_revision=expected, actor=actor)
                 operational = {"display_name", "poll_interval_seconds", "sync_interval_seconds", "enabled",
-                               "prompt_evolution_enabled", "replay_model_secret_refs"}
+                               "prompt_evolution_enabled", "replay_model_secret_refs", "replay_model_id"}
                 rediscover = bool(previous and row["enabled"] and config["replay_enabled"] and
                                   (not previous["enabled"] or
                                    {k: v for k, v in config.items() if k not in operational} !=
@@ -176,11 +214,22 @@ def create_router(services=None, **kwargs):
             raise HTTPException(400, str(exc)) from None
         return JSONResponse(status_code=202, content=jsonable_encoder({**job, "connection": _public(row)}))
 
-    @router.post("/api/ma/connections")
+    @router.post(
+        "/api/ma/connections",
+        summary="接入 MA 并开始发现资源",
+        description=(
+            "先完成租户分析模型测试，再提交 display_name、entry_agent_id、ma_api_key 和 tenant_token 等连接信息。"
+            "保留 connection_id 跟踪发现任务。"
+        ),
+    )
     async def create_connection(request: Request):
         return await save(request)
 
-    @router.put("/api/ma/connections/{connection_id}")
+    @router.put(
+        "/api/ma/connections/{connection_id}",
+        summary="更新 MA 连接",
+        description="提交刚读到的 expected_revision 和需要修改的设置。若返回 202，请等待重新发现完成再核对资源。",
+    )
     async def update_connection(connection_id: str, request: Request):
         return await save(request, connection_id)
 
@@ -217,23 +266,46 @@ def create_router(services=None, **kwargs):
                 raise HTTPException(409, str(exc)) from None
         return JSONResponse(status_code=202, content=result)
 
-    @router.post("/api/ma/connections/{connection_id}/discover")
+    @router.post(
+        "/api/ma/connections/{connection_id}/discover",
+        summary="重新发现 MA 成员和 Skill",
+        description="按 connection_id 提交发现任务，完成后通过 resources 接口检查云端版本及成员绑定。",
+    )
     async def discover(connection_id: str, request: Request):
         return await operation(request, connection_id, "ma.discover")
 
-    @router.post("/api/ma/connections/{connection_id}/collect")
+    @router.post(
+        "/api/ma/connections/{connection_id}/collect",
+        summary="补采 MA 历史会话",
+        description=(
+            "session_ids 使用 MA 原生会话 ID，也可按带时区的 from_timestamp 和 to_timestamp 选范围。"
+            "完成后到 TE 会话列表核对归档。"
+        ),
+    )
     async def collect(connection_id: str, request: Request):
         return await operation(request, connection_id, "ma.collect")
 
-    @router.post("/api/ma/connections/{connection_id}/reconcile")
+    @router.post(
+        "/api/ma/connections/{connection_id}/reconcile",
+        summary="核对 MA 云端资源状态",
+        description="提交对账任务，比较该连接与云端的资源状态；通过任务回执查看执行结果。",
+    )
     async def reconcile(connection_id: str, request: Request):
         return await operation(request, connection_id, "ma.reconcile")
 
-    @router.post("/api/ma/connections/{connection_id}/prompt-evolution")
+    @router.post(
+        "/api/ma/connections/{connection_id}/prompt-evolution",
+        summary="生成 System Prompt 修改建议",
+        description="mode=evolve 根据会话寻找职责缺口；normalize 整理现有正文。此操作生成建议，不会发布。",
+    )
     async def evolve_prompt(connection_id: str, request: Request):
         return await operation(request, connection_id, "ma.prompt")
 
-    @router.get("/api/ma/connections/{connection_id}/prompt-evolution")
+    @router.get(
+        "/api/ma/connections/{connection_id}/prompt-evolution",
+        summary="查看 System Prompt 建议记录",
+        description="列出指定连接的生成记录和结果；审阅同一基线上的合并改动请打开 workspace。",
+    )
     async def prompt_candidates(connection_id: str, request: Request):
         _admin(request)
         async with services.tx.tenant_tx(current_tenant_id()) as conn:
@@ -269,7 +341,11 @@ def create_router(services=None, **kwargs):
             raise HTTPException(409, "当前入口 Agent 没有可读取的 System Prompt。")
         return connection, base
 
-    @router.get("/api/ma/connections/{connection_id}/prompt-evolution/workspace")
+    @router.get(
+        "/api/ma/connections/{connection_id}/prompt-evolution/workspace",
+        summary="审阅待发布的 System Prompt",
+        description="返回实时 baseline、按段落分组的修改建议及 publications，供选择改动并预览最终正文。",
+    )
     async def prompt_workspace(connection_id: str, request: Request, response: Response):
         _admin(request)
         response.headers["Cache-Control"] = "no-store"
@@ -286,7 +362,14 @@ def create_router(services=None, **kwargs):
         return {"baseline": base, "groups": review_changes(base, proposals), "generation": generation,
                 "publications": publications, "normalization_template": SYSTEM_PROMPT_TEMPLATE}
 
-    @router.post("/api/ma/connections/{connection_id}/prompt-evolution/publish")
+    @router.post(
+        "/api/ma/connections/{connection_id}/prompt-evolution/publish",
+        summary="发布已审阅的 System Prompt",
+        description=(
+            "提交 base_version、base_sha256、selected_changes、manual_system 和 reviewed_system。按回执等待完成，"
+            "再从工作区核对发布记录。"
+        ),
+    )
     async def publish_prompt_workspace(connection_id: str, request: Request):
         _admin(request)
         body = await _body(request)
@@ -342,7 +425,11 @@ def create_router(services=None, **kwargs):
                                     kind="ma.prompt_publish", body=pending, operation_id=publish_id)
         return JSONResponse(status_code=202, content=receipt)
 
-    @router.post("/api/ma/connections/{connection_id}/prompt-evolution/{candidate_id}/publish")
+    @router.post(
+        "/api/ma/connections/{connection_id}/prompt-evolution/{candidate_id}/publish",
+        summary="发布单个 Prompt 候选",
+        description="传入已审阅的 candidate_sha256；候选内容已变化时返回 409。受理后查询后台任务结果。",
+    )
     async def publish_prompt(connection_id: str, candidate_id: str, request: Request):
         _admin(request)
         body = await _body(request)
@@ -371,7 +458,14 @@ def create_router(services=None, **kwargs):
                                    kind="ma.prompt_publish", body=payload, operation_id=operation_id)
         return JSONResponse(status_code=202, content=result)
 
-    @router.get("/api/ma/connections/{connection_id}/resources")
+    @router.get(
+        "/api/ma/connections/{connection_id}/resources",
+        summary="查看 MA 成员和 Skill 绑定版本",
+        description=(
+            "kind=agent 查成员，kind=skill 查 Skill。比较 record.latest_version 与 bound_versions，"
+            "区分云端最新版和实际绑定版。"
+        ),
+    )
     async def resources(connection_id: str, after: str = "", limit: int = 100, kind: str = "skill"):
         if kind not in {"agent", "skill"}:
             raise HTTPException(400, "Expected agent or skill")
@@ -384,7 +478,11 @@ def create_router(services=None, **kwargs):
                               for row in rows],
                 "next_after": rows[-1]["logical_name"] if len(rows) == min(max(limit, 1), 100) else None}
 
-    @router.put("/api/ma/connections/{connection_id}/resources/{skill_name}/bindings")
+    @router.put(
+        "/api/ma/connections/{connection_id}/resources/{skill_name}/bindings",
+        summary="更新 Skill 的成员挂载",
+        description="expected_revision 来自资源记录；agent_ids 是完整目标名单。返回 202 时等待任务完成，再回读绑定。",
+    )
     async def bindings(connection_id: str, skill_name: str, request: Request):
         _admin(request)
         body = await _body(request)
@@ -409,7 +507,11 @@ def create_router(services=None, **kwargs):
                 raise HTTPException(400, str(exc)) from None
         return JSONResponse(status_code=202 if result.get("accepted") else 200, content=jsonable_encoder(result))
 
-    @router.get("/api/ma/connections/{connection_id}/releases")
+    @router.get(
+        "/api/ma/connections/{connection_id}/releases",
+        summary="查看 MA 发布历史",
+        description="按 connection_id 查询发布记录，可用 limit 限制数量；核对发布版本、资源与漂移信息。",
+    )
     async def releases(connection_id: str, limit: int = 50):
         async with services.tx.tenant_tx(current_tenant_id()) as conn:
             await require(conn, connection_id)
@@ -418,7 +520,11 @@ def create_router(services=None, **kwargs):
         return {"releases": [{**{k: v for k, v in r.items() if k != "record"},
                               "record": _release_public(r["record"])} for r in rows]}
 
-    @router.get("/sync/ma/{connection_id}")
+    @router.get(
+        "/sync/ma/{connection_id}",
+        summary="拉取已生效的 MA 发布清单",
+        description="返回最近一次完整生效的发布；支持 If-None-Match，未变返回 304，尚无可用发布返回 503。",
+    )
     async def sync_release(connection_id: str, request: Request, user_id: str = ""):
         principal = resolve_agent_principal(request, services.extras.get("config"), user_id)
         async with services.tx.tenant_tx(principal.tenant_id) as conn:

@@ -33,7 +33,11 @@ def create_router(services):
         if document["source"].get("kind") == CANDIDATE_SOURCE:
             raise ValueError("Automatically generated Candidate Source Datasets are immutable")
 
-    @router.get("/api/datasets")
+    @router.get(
+        "/api/datasets",
+        summary="查找测试数据集",
+        description="purpose=candidate_source 查候选来源，historical_regression 查历史回归；支持关键词及分页。",
+    )
     async def listing(search: str = "", limit: int = 100, offset: int = 0,
                       purpose: Literal["", "historical_regression", "candidate_source"] = ""):
         async with tx.tenant_tx(current_tenant_id()) as conn:
@@ -41,7 +45,11 @@ def create_router(services):
             total = await repo.count(conn, search=search, purpose=purpose)
         return {"datasets": rows, "total": total, "limit": limit, "offset": offset}
 
-    @router.post("/api/datasets", status_code=201)
+    @router.post(
+        "/api/datasets", status_code=201,
+        summary="创建测试数据集",
+        description="可提交 name 和 TE 归档 session_ids 建立历史回归数据集。保留返回的数据集标识，核对用例后再运行。",
+    )
     async def save(request: Request):
         actor(request)
         raw = await body(request)
@@ -71,7 +79,11 @@ def create_router(services):
         except ERRORS as exc:
             raise error(exc) from exc
 
-    @router.get("/api/datasets/{dataset_id}")
+    @router.get(
+        "/api/datasets/{dataset_id}",
+        summary="查看数据集和用例",
+        description="用 dataset_id 读取数据集，支持搜索及分页；从列表取 case_id 查询单条用例。",
+    )
     async def detail(dataset_id: str, search: str = "", limit: int = 100, offset: int = 0):
         try:
             async with tx.tenant_tx(current_tenant_id()) as conn:
@@ -79,7 +91,11 @@ def create_router(services):
         except ERRORS as exc:
             raise error(exc) from exc
 
-    @router.patch("/api/datasets/{dataset_id}")
+    @router.patch(
+        "/api/datasets/{dataset_id}",
+        summary="更新测试数据集",
+        description="指定 dataset_id 提交修改，保存时校验数据集版本，避免覆盖其他修改。",
+    )
     async def update(dataset_id: str, request: Request):
         actor(request)
         raw = await body(request)
@@ -96,7 +112,11 @@ def create_router(services):
         except ERRORS as exc:
             raise error(exc) from exc
 
-    @router.get("/api/datasets/{dataset_id}/cases/{case_id}")
+    @router.get(
+        "/api/datasets/{dataset_id}/cases/{case_id}",
+        summary="读取一条测试用例",
+        description="用 dataset_id 和 case_id 返回数据集当前保存的用例；历史运行输入请查运行用例接口。",
+    )
     async def case_detail(dataset_id: str, case_id: str):
         try:
             async with tx.tenant_tx(current_tenant_id()) as conn:
@@ -104,7 +124,11 @@ def create_router(services):
         except ERRORS as exc:
             raise error(exc) from exc
 
-    @router.post("/api/datasets/{dataset_id}/cases")
+    @router.post(
+        "/api/datasets/{dataset_id}/cases",
+        summary="追加归档会话为用例",
+        description="提交 session_ids 指定 TE 归档，可带 expected_revision 防止并发覆盖。",
+    )
     async def add_cases(dataset_id: str, request: Request):
         actor(request)
         raw = await body(request)
@@ -124,11 +148,19 @@ def create_router(services):
         except ERRORS as exc:
             raise error(exc) from exc
 
-    @router.patch("/api/datasets/{dataset_id}/cases/{case_id}")
+    @router.patch(
+        "/api/datasets/{dataset_id}/cases/{case_id}",
+        summary="编辑数据集中的用例",
+        description="按 dataset_id 和 case_id 修改现有用例，返回更新结果。",
+    )
     async def edit_case(dataset_id: str, case_id: str, request: Request):
         return await change_case(dataset_id, case_id, request, delete=False)
 
-    @router.delete("/api/datasets/{dataset_id}/cases/{case_id}")
+    @router.delete(
+        "/api/datasets/{dataset_id}/cases/{case_id}",
+        summary="从数据集移除用例",
+        description="用 case_id 指定单条用例；删除整个数据集使用数据集删除接口。",
+    )
     async def remove_case(dataset_id: str, case_id: str, request: Request):
         return await change_case(dataset_id, case_id, request, delete=True)
 
@@ -155,7 +187,11 @@ def create_router(services):
         except ERRORS as exc:
             raise error(exc) from exc
 
-    @router.delete("/api/datasets/{dataset_id}")
+    @router.delete(
+        "/api/datasets/{dataset_id}",
+        summary="删除测试数据集",
+        description="按 dataset_id 删除，成功时返回 deleted 和数据集 ID。",
+    )
     async def remove(dataset_id: str, request: Request):
         actor(request)
         try:
@@ -166,7 +202,11 @@ def create_router(services):
         except ERRORS as exc:
             raise error(exc) from exc
 
-    @router.get("/api/datasets/{dataset_id}/export")
+    @router.get(
+        "/api/datasets/{dataset_id}/export",
+        summary="导出测试数据集",
+        description="下载 ZIP 包，供离线核对用例和相关材料。",
+    )
     async def export(dataset_id: str):
         try:
             async with tx.tenant_tx(current_tenant_id()) as conn:
@@ -179,7 +219,11 @@ def create_router(services):
         except ERRORS as exc:
             raise error(exc) from exc
 
-    @router.post("/api/datasets/{dataset_id}/runs", status_code=202)
+    @router.post(
+        "/api/datasets/{dataset_id}/runs", status_code=202,
+        summary="执行一次历史回归",
+        description="确认数据集有可用用例后可用空对象按默认参数启动；保留 run_id 查询实际执行和结果。",
+    )
     async def start_run(dataset_id: str, request: Request):
         actor(request)
         raw = await body(request)
@@ -204,7 +248,11 @@ def create_router(services):
         except ERRORS as exc:
             raise error(exc) from exc
 
-    @router.get("/api/datasets/{dataset_id}/runs")
+    @router.get(
+        "/api/datasets/{dataset_id}/runs",
+        summary="查看数据集的运行历史",
+        description="按 dataset_id 分页列出历次运行，选择 run_id 查看详情。",
+    )
     async def run_list(dataset_id: str, limit: int = 100, offset: int = 0):
         try:
             async with tx.tenant_tx(current_tenant_id()) as conn:
@@ -221,7 +269,11 @@ def create_router(services):
             raise HTTPException(404, "Dataset run not found")
         return record
 
-    @router.get("/api/datasets/{dataset_id}/runs/{run_id}")
+    @router.get(
+        "/api/datasets/{dataset_id}/runs/{run_id}",
+        summary="查看回归运行及用例进度",
+        description="同时传 dataset_id 和 run_id，返回本轮运行详情与分页用例信息。",
+    )
     async def run_detail(dataset_id: str, run_id: str, limit: int = 100, offset: int = 0):
         try:
             async with tx.tenant_tx(current_tenant_id()) as conn:
@@ -231,7 +283,11 @@ def create_router(services):
         except ERRORS as exc:
             raise error(exc) from exc
 
-    @router.get("/api/datasets/{dataset_id}/runs/{run_id}/cases/{case_id}")
+    @router.get(
+        "/api/datasets/{dataset_id}/runs/{run_id}/cases/{case_id}",
+        summary="读取运行时固定的用例输入",
+        description="按 run_id 和 case_id 返回当次实际使用的用例，与当前数据集版本可能不同。",
+    )
     async def run_case(dataset_id: str, run_id: str, case_id: str):
         try:
             async with tx.tenant_tx(current_tenant_id()) as conn:
@@ -242,7 +298,11 @@ def create_router(services):
         except ERRORS as exc:
             raise error(exc) from exc
 
-    @router.get("/api/datasets/{dataset_id}/runs/{run_id}/results/{case_id}")
+    @router.get(
+        "/api/datasets/{dataset_id}/runs/{run_id}/results/{case_id}",
+        summary="读取单条回归用例的结果",
+        description="用 dataset_id、run_id、case_id 定位本次执行生成的结果。",
+    )
     async def run_result(dataset_id: str, run_id: str, case_id: str):
         try:
             async with tx.tenant_tx(current_tenant_id()) as conn:
@@ -254,7 +314,11 @@ def create_router(services):
         except ERRORS as exc:
             raise error(exc) from exc
 
-    @router.post("/api/datasets/{dataset_id}/runs/{run_id}/cancel")
+    @router.post(
+        "/api/datasets/{dataset_id}/runs/{run_id}/cancel",
+        summary="取消一次数据集回归运行",
+        description="用 dataset_id 和 run_id 指定运行，返回处理后的运行记录。",
+    )
     async def cancel(dataset_id: str, run_id: str, request: Request):
         actor(request)
         try:

@@ -7,9 +7,11 @@
 - 管理端使用控制台登录 Cookie，或由运维用 `Authorization: Bearer <服务 Root Key>`。租户操作带 `X-Tenant-Id: <tenant_id>`；需要显式选择 MA 连接的进化和工作台调用可带 `X-MA-Connection-Id: <connection_id>`。现有 MA Skill 候选以它所绑定的连接为准。
 - 写 JSON 时用 `Content-Type: application/json`。遇到 `409` 版本冲突时先读取最新内容和 revision，再决定是否重试。
 - 收到 `202` 后按返回的 `status_url` 查询，通常是 `GET /api/jobs/{job_id}`。`failed` 时看 `error_code`；`succeeded` 后再查对应结果接口。任务状态表示执行已结束，业务结论要看结果。
-- 要查看部署版本注册的 OpenAPI 路由，用服务 Root Key 请求 `GET /openapi.json`。它能查方法和路径；部分接口的 JSON 由应用直接校验，请求字段以对应操作说明为准。
+- 登录控制台后，在同一服务地址打开 `/docs`（Swagger UI）或 `/redoc` 即可浏览接口，无需选择租户。`GET /openapi.json` 提供当前部署版本的 OpenAPI 定义，也支持服务 Root Key。实际调用租户接口仍须传 `X-Tenant-Id` 并具备相应权限；部分接口直接校验 JSON，请求字段以对应操作说明为准。
 
 租户管理员可用 `GET /api/operations/task-logs` 查询当前租户的关键 Worker 日志。支持完整 `task_id`、`level`（`info` / `warning` / `error`）、最近 `days` 天（默认 1，最多 14）和每页 `limit`（默认 50，最多 100）。响应为 `{items, next_cursor}`，下一页用 `before_id` 传入 `next_cursor`。记录为结构化诊断信息，不含模型输入或输出正文。
+
+在 Swagger 中展开接口：**Parameters** 说明路径、查询参数及请求头的用途，**Request body → Schema** 说明 JSON 字段和必填项。例如，回放历史 Memory 变更时，路径里的 `change_id` 来自 `GET /api/memory/changes`；请求体传 `query` 和 `checklist`，服务自动读取变更前后的正文。
 
 ## 1. 登录、选择租户和测试模型
 
@@ -28,6 +30,7 @@
 | 新建连接 | `POST /api/ma/connections` | 填 `display_name`、`entry_agent_id`、`ma_api_key` 和同租户的 `tenant_token`。`provider` 用 `volcengine-managed-agents` 或 `byteplus-managed-agents`；可配 `ma_base_url`、`environment_id`、`replay_enabled`。取 `connection.connection_id`，等自动提交的发现任务完成。 |
 | 读取或更新连接 | `GET /api/ma/connections`；`GET /api/ma/connections/{connection_id}`；`PUT /api/ma/connections/{connection_id}` | 确认连接和回放资源状态。更新时以刚读到的连接 `revision` 作 `expected_revision`；返回 `202` 时等待重新发现。也可用 `POST /api/ma/connections/{connection_id}/discover`（无字段）重做发现。 |
 | 核对成员和 Skill | `GET /api/ma/connections/{connection_id}/resources` | 分别传 `kind=agent` 和 `kind=skill`；比较 `record.latest_version` 和 `record.bound_versions`。 |
+| 选择回放入口模型（可选） | `GET /api/ma/connections/{connection_id}/replay-models` | 管理员从 `models` 选 ID，单独 PUT 到连接，提交 `expected_revision` 和 `replay_model_id`；空字符串恢复来源模型。 |
 | 调整已有 Skill 的成员挂载（可选） | `PUT /api/ma/connections/{connection_id}/resources/{skill_name}/bindings` | 用 Skill 资源项的 `revision` 作 `expected_revision`，传完整目标 `agent_ids`。如返回后台任务，完成后回读各成员绑定版本。 |
 | 自动采集或补采 | `POST /api/ma/connections/{connection_id}/collect` | 自动采集无需手动调用。补采可传 `{"session_ids":["原生MA会话ID"]}`，或提交带时区的 `from_timestamp` / `to_timestamp`。等采集任务完成。 |
 | 核对正式归档 | `GET /api/sessions/page`；`GET /api/sessions/{session_id}/stages`；`GET /api/sessions/{session_id}/content` | 列表可按 `connection_id`、`search` 或时间查询，取 TE 归档 `session_id`。详情核对 `business_time`、`ingested_at`、实际 Skill 版本和分析结果。接入与归档成功不代表该会话已进入进化。 |

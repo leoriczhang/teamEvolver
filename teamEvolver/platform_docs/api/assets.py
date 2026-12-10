@@ -36,7 +36,11 @@ def create_router(bootstrap, services=None):
                                     "memory": "Memory Compile 结果"})]
 
 
-    @app.get("/api/platform-assets/tree")
+    @app.get(
+        "/api/platform-assets/tree",
+        summary="浏览平台只读资料目录",
+        description="返回当前租户可见的目录条目，从中选择 URI 读取内容。",
+    )
     async def platform_assets_tree(request: Request):
         from ...admin.authorization import require_tenant_admin
 
@@ -78,7 +82,11 @@ def create_router(bootstrap, services=None):
             }
         )
 
-    @app.get("/api/platform-assets/content")
+    @app.get(
+        "/api/platform-assets/content",
+        summary="读取平台资料文件",
+        description="传目录接口返回的 uri，获取对应文件内容。",
+    )
     async def platform_asset_content(
         request: Request,
         uri: str = Query(...),

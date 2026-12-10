@@ -82,12 +82,20 @@ def create_router(services=None, **kwargs) -> APIRouter:
         return {"ok": True, "job_id": rid, "status": "queued", "status_url": "/api/jobs/" + rid,
                 "account": payload["settings"]["account_id"]}
 
-    @router.get("/config")
+    @router.get(
+        "/config",
+        summary="查看知识挖掘配置",
+        description="读取账户、目标目录与当前 revision，供创建知识编译任务前核对。",
+    )
     async def config(request: Request, account: str = ""):
         value, revision = await settings(request, account)
         return {**value, "revision": revision, "accounts": [{"account_id": value["account_id"]}]}
 
-    @router.get("/capabilities")
+    @router.get(
+        "/capabilities",
+        summary="检查知识编译能力",
+        description="按账户查询 OpenViking 能力信息及最近编译时间。",
+    )
     async def capabilities(request: Request, account: str = ""):
         value, _ = await settings(request, account)
         client, compiler = await clients(services, value)
@@ -101,7 +109,11 @@ def create_router(services=None, **kwargs) -> APIRouter:
         finally:
             await client.aclose()
 
-    @router.post("/tasks", status_code=202)
+    @router.post(
+        "/tasks", status_code=202,
+        summary="提交知识编译任务",
+        description="按已配置的来源和目标受理 Compile 操作；从任务回执跟踪执行，完成后浏览 Wiki。",
+    )
     async def start(request: Request):
         raw = await body(request, 128 * 1024)
         value, revision = await settings(request, str(raw.get("account") or ""))
@@ -129,7 +141,11 @@ def create_router(services=None, **kwargs) -> APIRouter:
         return await accept(request, raw, {"settings": value, "operation": "compile", "compile": compile_body,
                                           "started_at": datetime.now(timezone.utc).isoformat()}, revision)
 
-    @router.post("/upload", status_code=202)
+    @router.post(
+        "/upload", status_code=202,
+        summary="上传知识挖掘资料",
+        description="提交源资料上传操作，等待后台结果后再从目录树核对文件。",
+    )
     async def upload(request: Request):
         raw = await body(request)
         value, revision = await settings(request, str(raw.get("account") or ""))
@@ -147,13 +163,21 @@ def create_router(services=None, **kwargs) -> APIRouter:
                              for path, content in files]}
         return await accept(request, raw, payload, revision)
 
-    @router.post("/graph", status_code=202)
+    @router.post(
+        "/graph", status_code=202,
+        summary="提交知识图谱查询",
+        description="后台读取当前配置对应的知识图谱，用返回的任务 ID 查询结果。",
+    )
     async def graph(request: Request):
         raw = await body(request, 128 * 1024)
         value, revision = await settings(request, str(raw.get("account") or ""))
         return await accept(request, raw, {"settings": value, "operation": "graph"}, revision)
 
-    @router.get("/jobs/{job_id}/result")
+    @router.get(
+        "/jobs/{job_id}/result",
+        summary="读取知识挖掘后台结果",
+        description="传入上传、图谱或编译操作返回的 job_id，读取对应的结果。",
+    )
     async def result(job_id: str, request: Request):
         await settings(request)
         state = MinerState(services.tx, current_tenant_id())
@@ -173,7 +197,11 @@ def create_router(services=None, **kwargs) -> APIRouter:
         client, compiler = await clients(services, value)
         return value, client, compiler, receipt
 
-    @router.get("/tasks")
+    @router.get(
+        "/tasks",
+        summary="列出可见的 Compile Task",
+        description="按 account 查询可见的编译任务，从中取任务标识查看进度。",
+    )
     async def tasks(request: Request, account: str = ""):
         value, _ = await settings(request, account)
         client, compiler = await clients(services, value)
@@ -191,7 +219,11 @@ def create_router(services=None, **kwargs) -> APIRouter:
         finally:
             await client.aclose()
 
-    @router.get("/tasks/{identifier}")
+    @router.get(
+        "/tasks/{identifier}",
+        summary="查看单个 Compile Task",
+        description="用 identifier 和账户定位编译任务，返回 OpenViking 任务的状态及结果。",
+    )
     async def task(request: Request, identifier: str, account: str = ""):
         try:
             task_id(identifier)
@@ -207,7 +239,11 @@ def create_router(services=None, **kwargs) -> APIRouter:
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
 
-    @router.post("/tasks/{identifier}/cancel")
+    @router.post(
+        "/tasks/{identifier}/cancel",
+        summary="请求取消知识编译任务",
+        description="传入 Compile Task 标识，返回取消操作后的任务状态。",
+    )
     async def cancel(request: Request, identifier: str):
         raw = await body(request, 128 * 1024)
         try:
@@ -225,7 +261,11 @@ def create_router(services=None, **kwargs) -> APIRouter:
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
 
-    @router.get("/tree")
+    @router.get(
+        "/tree",
+        summary="浏览知识来源或 Wiki 目录",
+        description="用 account 和 kind 指定范围，返回目录树及实际账户。",
+    )
     async def tree(request: Request, account: str = "", kind: str = "source"):
         value, _ = await settings(request, account)
         if kind not in {"source", "wiki"}:
@@ -250,12 +290,20 @@ def create_router(services=None, **kwargs) -> APIRouter:
         finally:
             await client.aclose()
 
-    @router.get("/wiki-roots")
+    @router.get(
+        "/wiki-roots",
+        summary="查找 Wiki 根目录",
+        description="返回当前配置允许浏览的 roots；使用其中的 URI 定位产物。",
+    )
     async def wiki_roots(request: Request, account: str = ""):
         value, _ = await settings(request, account)
         return {"roots": [{"uri": value["target_uri"], "name": value["target_uri"].rsplit("/", 1)[-1]}]}
 
-    @router.get("/content")
+    @router.get(
+        "/content",
+        summary="读取知识挖掘文件",
+        description="按账户、目录类型和文件 URI 读取内容，查看来源材料或生成的 Wiki。",
+    )
     async def content(request: Request, uri_value: str = "", account: str = "", kind: str = "source"):
         value, _ = await settings(request, account)
         raw_uri = request.query_params.get("uri") or uri_value
@@ -272,7 +320,11 @@ def create_router(services=None, **kwargs) -> APIRouter:
         finally:
             await client.aclose()
 
-    @router.post("/content", status_code=202)
+    @router.post(
+        "/content", status_code=202,
+        summary="保存知识挖掘文件",
+        description="提交目标 URI 和内容，保存操作在后台执行，按回执核对结果。",
+    )
     async def save_content(request: Request):
         raw = await body(request)
         value, revision = await settings(request, str(raw.get("account") or ""))
@@ -292,7 +344,11 @@ def create_router(services=None, **kwargs) -> APIRouter:
                               "content_b64": base64.b64encode(text.encode()).decode()}]}
         return await accept(request, raw, payload, revision)
 
-    @router.delete("/entry", status_code=202)
+    @router.delete(
+        "/entry", status_code=202,
+        summary="删除知识挖掘目录条目",
+        description="指定账户、目录类型和条目 URI，提交后台删除操作。",
+    )
     async def delete(request: Request, account: str = "", kind: str = "source", uri_value: str = ""):
         value, revision = await settings(request, account)
         if kind not in {"source", "wiki"}:

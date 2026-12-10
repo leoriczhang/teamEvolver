@@ -6,7 +6,9 @@ from team_replay.repository import ReplayRepository
 from team_skills.candidates.repository import CandidateRepository
 from team_skills.evolution.kernel.helpers import parse_skill_content
 from team_skills.evolution.publication_records import candidate_publication, content_origin
+from team_skills.evolution.source_datasets import validation_connections
 from team_skills.library.bundle import decode_bundle_payload, diff_skill_bundles, encode_bundle_payload
+from team_skills.library.publication_policy import experience_path
 from team_skills.library.repository import SkillLibraryRepository
 from team_skills.library.store import snapshot
 from teamEvolver.runtime.repository import WorkerTaskRepository
@@ -140,7 +142,8 @@ def evolution_feedback(evaluation: dict | None) -> dict:
     return result
 
 
-async def candidate_payload(conn, tx, item: dict, *, compact: bool = False, include_replay: bool = True) -> dict:
+async def candidate_payload(conn, tx, item: dict, *, compact: bool = False, include_replay: bool = True,
+                            disabled_replay=None) -> dict:
     repo = CandidateRepository(tx)
     events = await repo.events(conn, item["candidate_id"])
     detail = item["detail"]
@@ -266,6 +269,13 @@ async def candidate_payload(conn, tx, item: dict, *, compact: bool = False, incl
             bundle_diff=diff,
             skill_diff=next((f.get("diff", "") for f in diff["files"] if f["path"] == "SKILL.md"), ""),
         )
+    if disabled_replay is not None:
+        paths = (item.get("validation_paths") or payload.get("changed_paths") or []) if compact else [
+            f["path"] for f in diff["files"] if f["status"] != "unchanged"]
+        needs_execution = not (paths and all(map(experience_path, paths)))
+        ids = validation_connections(item) if disabled_replay and needs_execution else set()
+        payload["replay_blockers"] = [{"connection_id": k, "name": disabled_replay[k]}
+                                      for k in sorted(ids & disabled_replay.keys())]
     return payload
 
 

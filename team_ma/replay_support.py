@@ -19,7 +19,8 @@ from .schemas import BYOK_MA_ORIGIN, BYOK_MODEL_URL, BYOK_SECRET_PURPOSE
 
 
 async def send_replay_message(services, tenant_id, client, record, owner, session_id, content):
-    refs = record["config"].get("replay_model_secret_refs") or {}
+    # Selected native models use MA's own binding, never the source endpoint's BYOK.
+    refs = {} if record["config"].get("replay_model_id") else record["config"].get("replay_model_secret_refs") or {}
     graph = record["agent_graph"] if refs else {}
     model = (graph["agents"][graph["entry_agent_id"]].get("model") or {}) if graph else {}
     ref = refs.get(model.get("id"))

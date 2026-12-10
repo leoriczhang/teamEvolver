@@ -44,7 +44,10 @@ def create_app(
 
     from fastapi import FastAPI
 
-    app = FastAPI(title=title)
+    from .platform_docs.openapi import install_parameter_docs
+
+    app = FastAPI(title=title, swagger_ui_parameters={"defaultModelRendering": "model"})
+    install_parameter_docs(app)
 
     # 1. common middleware (request_id/trace_id, TenantContext set+reset, RBAC
     #    hook, exception mapping, access log). Platform middleware.
@@ -241,7 +244,9 @@ def _wire_ma_contracts(services):
     services.extras.setdefault("ma_import_bundle", import_bundle)
     services.extras.setdefault("ma_import_result", import_result)
     services.extras.setdefault("ma_accept_session", lambda **kwargs: accept_session(services, **kwargs))
-    from team_ma.queries import active_connections, automatic_fingerprints
+    from team_ma.queries import active_connections, automatic_fingerprints, disabled_replay_connections
+    services.extras.setdefault(
+        "ma_disabled_replay_connections", lambda conn: disabled_replay_connections(services, conn))
     services.extras.setdefault(
         "ma_active_connections", lambda tenant, **kw: active_connections(services, tenant, **kw))
     services.extras.setdefault(

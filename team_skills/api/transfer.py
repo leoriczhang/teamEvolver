@@ -21,12 +21,20 @@ def create_router(services=None, **kwargs):
         return router
     commands, service = TransferCommands(services), SkillTransferService(services.tx)
 
-    @router.get("/api/skills/transfer/channels")
+    @router.get(
+        "/api/skills/transfer/channels",
+        summary="查看 Skill 导入导出渠道",
+        description="返回各渠道标识及是否支持导入、导出，供创建传输任务前选择。",
+    )
     async def channels(request: Request):
         actor(request)
         return {"channels": [{"id": c, "import": True, "export": True} for c in ("zip", "marketplace", "git")]}
 
-    @router.get("/api/skills/transfer/skills")
+    @router.get(
+        "/api/skills/transfer/skills",
+        summary="列出可传输的 Skill",
+        description="返回当前范围内可供选择的 Skill，供准备导出请求。",
+    )
     async def skills(request: Request):
         actor(request)
         async with services.tx.tenant_tx(current_tenant_id()) as conn:
@@ -53,15 +61,27 @@ def create_router(services=None, **kwargs):
         except ValueError:
             raise HTTPException(400, "Skill 名称或渠道参数不合法") from None
 
-    @router.post("/api/skills/import", status_code=202)
+    @router.post(
+        "/api/skills/import", status_code=202,
+        summary="导入 Skill 包",
+        description="按渠道提交 JSON；ZIP 渠道使用 zip_b64 字段。后台完成后用 job_id 核对导入结果。",
+    )
     async def import_skills(request: Request):
         return await submit(request, "import")
 
-    @router.post("/api/skills/export", status_code=202)
+    @router.post(
+        "/api/skills/export", status_code=202,
+        summary="导出选中的 Skill",
+        description="提交导出渠道与 Skill 选择；待任务完成后查询结果，ZIP 制品使用 download 接口下载。",
+    )
     async def export_skills(request: Request):
         return await submit(request, "export")
 
-    @router.get("/api/skills/transfer/jobs/{job_id}/result")
+    @router.get(
+        "/api/skills/transfer/jobs/{job_id}/result",
+        summary="读取一次 Skill 传输结果",
+        description="用导入或导出回执中的 job_id 读取业务结果。",
+    )
     async def result(job_id: str, request: Request):
         actor(request)
         async with services.tx.tenant_tx(current_tenant_id()) as conn:
@@ -70,7 +90,11 @@ def create_router(services=None, **kwargs):
             raise HTTPException(404, "transfer not found")
         return {"job_id": job_id, "result": command["result"]}
 
-    @router.get("/api/skills/transfer/jobs/{job_id}/download")
+    @router.get(
+        "/api/skills/transfer/jobs/{job_id}/download",
+        summary="下载导出的 Skill 压缩包",
+        description="传入已生成 ZIP 的任务 ID。服务校验归档哈希后返回 skills.zip。",
+    )
     async def download(job_id: str, request: Request):
         actor(request)
         async with services.tx.tenant_tx(current_tenant_id()) as conn:

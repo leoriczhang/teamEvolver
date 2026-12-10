@@ -91,6 +91,8 @@ export interface ReplaySide {
   source?: string;
   status?: string;
   execution_snapshot?: {
+    model_id?: string | null;
+    source_model_id?: string | null;
     session_id: string;
     agent_id: string;
     agent_version: string;

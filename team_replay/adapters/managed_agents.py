@@ -486,6 +486,8 @@ class ManagedAgentsSession:
                 root_config = {key: copy.deepcopy(desired[key]) for key in (
                     "system", "model", "tools", "skills", "multiagent", "context_management",
                 ) if key in desired}
+                if config.get("replay_model_id"):
+                    root_config["model"] = {"id": config["replay_model_id"]}
                 continue
             if desired == _agent_config(historical_graph["agents"][ident]):
                 refs[ident] = {"type": "agent", "id": ident, "version": agent["version"]}
@@ -641,7 +643,12 @@ class ManagedAgentsSession:
             mismatches.append("agent_ref")
         mismatches.extend(
             f"agent.{key}" for key, value in root_config.items()
-            if not _same_agent_fields(actual_agent, {key: value}, member_configs)
+            if not (key == "model" and config.get("replay_model_id")
+                    and isinstance(actual_agent.get("model"), dict)
+                    and actual_agent["model"].get("id") == config["replay_model_id"]
+                    and not actual_agent["model"].get("base_url")
+                    and actual_agent["model"].get("provider") in (None, "", "ark"))
+            and not _same_agent_fields(actual_agent, {key: value}, member_configs)
         )
         if actual_env.get("id") != replay_environment["id"]:
             mismatches.append("environment_ref")
@@ -659,6 +666,8 @@ class ManagedAgentsSession:
                                     + ", ".join(mismatches))
         self.execution_snapshot = {
             "session_id": self.session_id, "agent_id": entry,
+            "model_id": (actual_agent.get("model") or {}).get("id"),
+            "source_model_id": (historical_graph["agents"][entry].get("model") or {}).get("id"),
             "agent_version": str(actual_agent["version"]), "environment_id": actual_env["id"],
             "vault_ids": list(actual.get("vault_ids") or []),
             "environment_config_sha256": hashlib.sha256(
