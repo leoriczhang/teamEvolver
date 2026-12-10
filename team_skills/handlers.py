@@ -10,7 +10,7 @@ from team_skills.evolution.model import model_for
 from team_skills.evolution.repository import EvolutionRepository
 from team_skills.prompt_studio.context import prompt_context
 from team_skills.prompt_studio.runner import run_stage_test
-from team_skills.reports.summary import run_daily_brief, run_daily_summary
+from team_skills.reports.snapshot import OPERATION, run_snapshot
 from team_skills.transfer.handler import transfer
 from teamEvolver.prompts.skills.evolution import (
     MODEL_PROBE,
@@ -79,14 +79,11 @@ async def evolve(task, services):
 
 async def daily_report(task, services):
     command = await load_command(task, services, command_kind="skill.evolve")
-    handler = {"daily_replay_summary": run_daily_summary, "daily_change_brief": run_daily_brief}.get(
-        command["payload"].get("operation"),
-    )
-    if handler is None:
-        return HandlerResult.fail("invalid_daily_report_command")
+    if command["payload"].get("operation") != OPERATION:
+        return HandlerResult.fail("daily_report_replaced_by_schedule")
     if command["result"] is not None:
         return HandlerResult.succeed(task.task_id)
-    return await handler(task, services, command["payload"])
+    return await run_snapshot(task, services, command["payload"])
 
 
 def register_handlers():

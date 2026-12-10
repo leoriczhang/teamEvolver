@@ -49,10 +49,17 @@ vi.mock("@/api/client", () => ({
     };
     if (path.startsWith("/api/skill-evolution/daily-report?")) {
       const params = new URL(path, "https://te.test").searchParams;
+      const day = params.get("day");
       return {
-        day: params.get("day"), tenant_id: state.tenantId,
-        valuable: { rows: 0, logical_sessions: 0 }, consumed_sessions: 0,
-        activity_count: 0, events: [],
+        day, tenant_id: state.tenantId,
+        report: day === "2025-08-04" ? null : {
+          start: "2026-12-04T23:00:00+08:00", end: "2026-12-05T23:00:00+08:00",
+          replay_start: "2026-12-03T23:00:00+08:00",
+          events: [{ candidate_id: "saved", seq: 1, revision: 1, skill_name: "video-compose", kind: "candidate",
+            created_at: "2026-12-05T12:00:00Z" }],
+          replays: [],
+          brief: { changes: [], experiences: [], unavailable: [], historical_incomplete: false },
+        },
       };
     }
     return {
@@ -235,17 +242,29 @@ it("opens a finished experience from the calendar with its saved process expande
   expect(screen.queryByRole("dialog", { name: "经验提炼与归并" })).not.toBeInTheDocument();
 });
 
-it("opens the tenant daily report from the workbench and shares the selected day", async () => {
+it("opens yesterday's saved report and only reads it on refresh or date changes", async () => {
   window.history.replaceState(null, "", "/?view=home");
+  vi.setSystemTime(new Date("2026-12-05T16:01:00Z")); // Beijing is already December 6.
   render(<App />);
   const main = await screen.findByRole("main");
   fireEvent.click(within(main).getByRole("button", { name: "进化日报" }));
-  expect(await screen.findByText("这个窗口没有记录到候选修订、验证或发布活动。")).toBeVisible();
+  expect(await screen.findByText("归并后候选 · 1")).toBeVisible();
+  expect(screen.getByLabelText("日报日期")).toHaveValue("2026-12-05");
   expect(new URLSearchParams(window.location.search).get("view")).toBe("daily-evolution-report");
+  expect(screen.getByRole("button", { name: "导出 HTML" })).toBeEnabled();
+  fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+  expect(await screen.findByText("归并后候选 · 1")).toBeVisible();
   fireEvent.change(screen.getByLabelText("日报日期"), { target: { value: "2025-08-04" } });
-  expect(await screen.findByRole("button", { name: "导出 HTML" })).toBeEnabled();
+  expect(await screen.findByText("这一天没有已保存的日报。")).toBeVisible();
+  expect(screen.getByRole("button", { name: "导出 HTML" })).toBeDisabled();
   expect(new URLSearchParams(window.location.search).get("report_day")).toBe("2025-08-04");
-  expect(api).toHaveBeenCalledWith(expect.stringContaining("day=2025-08-04&section=brief"), expect.any(Object));
+  const calls: Parameters<typeof api>[] = vi.mocked(api).mock.calls;
+  const requests = calls.filter(([path]) => path.startsWith("/api/skill-evolution/daily-report"));
+  expect(requests.map(([path, init]) => [path, init?.method ?? "GET"])).toEqual([
+    ["/api/skill-evolution/daily-report?day=2026-12-05", "GET"],
+    ["/api/skill-evolution/daily-report?day=2026-12-05", "GET"],
+    ["/api/skill-evolution/daily-report?day=2025-08-04", "GET"],
+  ]);
 });
 
 describe("login restoration", () => {

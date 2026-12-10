@@ -2,28 +2,20 @@
 
 import json
 from collections import Counter
-from datetime import datetime
 
 from openai import APIError
 
-from team_replay.history import report_replay
-from team_replay.repository import ReplayRepository
 from team_skills.evolution.agent.contract import extract_json_object
-from team_skills.evolution.model import model_for
-from team_skills.evolution.repository import EvolutionRepository
 from team_skills.library.publication_policy import canonical_experience_path, experience_path
-from team_skills.reports.queries import DailyReportQueries
 from teamEvolver.prompts.skills.daily_report import BRIEF_RETRY, EXPERIENCE_BRIEF, REPLAY_SUMMARY, RETRY, SKILL_BRIEF
-from teamEvolver.runtime import HandlerResult
 
-REPLAY_SCHEMA_VERSION = 1
-BRIEF_SCHEMA_VERSION = 1
 CATEGORIES = {
     (True, False): "regressed", (False, False): "unresolved",
     (True, True): "retained", (False, True): "improved",
 }
 ACTIONS = {"added", "modified", "deleted"}
-CHANGE_EVENTS = {"created", "revised", "published"}
+SKILL_CHANGES_PER_OUTPUT = 2
+EXPERIENCE_EXAMPLES_PER_OUTPUT = 1
 
 
 def _observations(runs):
@@ -110,26 +102,6 @@ async def summarize(llm, runs):
     return output
 
 
-async def run_daily_summary(task, services, payload):
-    start, end = (datetime.fromisoformat(payload[key]) for key in ("start", "end"))
-    repo = ReplayRepository(services.tx)
-    runs = []
-    for run_id in payload["run_ids"]:
-        async with services.tx.tenant_tx(task.tenant_id) as conn:
-            record = await repo.get(conn, "skill", run_id)
-        if record["finished_at"] and start <= record["finished_at"] < end and (run := report_replay(record)):
-            runs.append(run)
-    if len(runs) != len(payload["run_ids"]):
-        return HandlerResult.fail("daily_report_replay_evidence_changed")
-    model = await model_for(services, task.tenant_id, payload["model"])
-    groups = await summarize(model, runs)
-    result = {"run_ids": payload["run_ids"], "groups": groups}
-    async with services.tx.tenant_tx(task.tenant_id) as conn:
-        await services.tasks.require_current(conn, task)
-        await EvolutionRepository(services.tx).finish(conn, task.task_id, result)
-    return HandlerResult.succeed(task.task_id)
-
-
 def _event_key(item):
     return f"{item['candidate_id']}:{item['seq']}"
 
@@ -137,20 +109,11 @@ def _event_key(item):
 def brief_inputs(events):
     skill_files, notes = [], {}
     incomplete = False
-    revisions = set()
-    # Summarize a revision once even if it was also published in this window.
-    # Process creation/revision first so the publication cannot repeat a note.
-    for item in sorted(events, key=lambda item: (item["kind"] == "published", item["created_at"], item["seq"])):
-        if item["kind"] not in CHANGE_EVENTS:
-            continue
+    for item in events:
         changes = item["prompt_changes"]
         if changes is None:
             incomplete = True
             continue
-        revision = (item["candidate_id"], item["revision"])
-        if revision in revisions:
-            continue
-        revisions.add(revision)
         scope = {"event_key": _event_key(item), "skill": item["skill_name"], "revision": item["revision"]}
         evidence = changes.get("brief_evidence")
         if evidence is None:
@@ -167,7 +130,7 @@ def brief_inputs(events):
                     evidence["added_experiences"].append({"path": path, "excerpt": body})
         skill_files.extend({**scope, **file} for file in evidence["skill_files"])
         for note in evidence["added_experiences"]:
-            key = (scope["skill"], canonical_experience_path(note["path"]))
+            key = (scope["event_key"], canonical_experience_path(note["path"]))
             notes.setdefault(key, {**scope, **note})
     return skill_files, list(notes.values()), incomplete
 
@@ -196,12 +159,12 @@ def _validate(raw, kind, references):
             seen.add(ref)
             output.append((ref, _text(row["text"], 220, nullable=True)))
         else:
-            action, text = row["action"], _text(row["text"], 180)
+            action, text = row["action"], _text(row["text"], 120)
             if action not in ACTIONS or source["status"] not in {"modified", action}:
                 raise ValueError("daily brief action disagrees with file status")
             event = source["event_key"]
             counts[event] += 1
-            if counts[event] > 5 or (event, text) in seen:
+            if counts[event] > SKILL_CHANGES_PER_OUTPUT or (event, text) in seen:
                 raise ValueError("too many or repeated Skill changes in one revision")
             seen.add((event, text))
             output.append({"event_key": event, "skill": source["skill"], "path": source["path"],
@@ -253,52 +216,29 @@ async def summarize_brief(llm, files, notes, read_bodies):
             changes.extend(await _ask(llm, SKILL_BRIEF, "changes", batch))
     except (APIError, TimeoutError, RuntimeError, ValueError):
         unavailable.append("changes")
-    for offset in range(0, len(notes), 8):
-        batch = notes[offset:offset + 8]
-        texts = {}
+    examples, texts, counts = {}, {}, Counter()
+    for ref, note in enumerate(notes, 1):
+        key = note["event_key"]
+        if counts[key] < EXPERIENCE_EXAMPLES_PER_OUTPUT and (note.get("sha256") or note.get("excerpt")):
+            counts[key] += 1
+            examples[ref] = note
+    for offset in range(0, len(examples), 8):
+        batch = dict(list(examples.items())[offset:offset + 8])
         if "experiences" not in unavailable:
-            hashes = sorted({note["sha256"] for note in batch if note.get("sha256")})
+            hashes = sorted({note["sha256"] for note in batch.values() if note.get("sha256")})
             bodies = await read_bodies(hashes) if hashes else {}
             referenced = {
-                ref: {**note, "body": body} for ref, note in enumerate(batch, 1)
+                ref: {**note, "body": body} for ref, note in batch.items()
                 if (body := (bodies.get(note.get("sha256")) or note.get("excerpt") or "").strip())
             }
             try:
                 if referenced:
-                    texts = dict(await _ask(llm, EXPERIENCE_BRIEF, "experiences", referenced,
+                    texts.update(await _ask(llm, EXPERIENCE_BRIEF, "experiences", referenced,
                                             omit=("sha256", "excerpt", "event_key")))
             except (APIError, TimeoutError, RuntimeError, ValueError):
                 unavailable.append("experiences")
-        experiences.extend(
-            {**{key: note[key] for key in ("path", "skill", "event_key")}, "text": texts.get(ref)}
-            for ref, note in enumerate(batch, 1)
-        )
+    experiences.extend(
+        {**{key: note[key] for key in ("path", "skill", "event_key")}, "text": texts.get(ref)}
+        for ref, note in enumerate(notes, 1)
+    )
     return {"changes": changes, "experiences": experiences, "unavailable": unavailable}
-
-
-async def run_daily_brief(task, services, payload):
-    start, end = (datetime.fromisoformat(payload[key]) for key in ("start", "end"))
-    queries = DailyReportQueries(services.tx)
-    tenant = task.tenant_id
-    keys = payload["event_keys"]
-    events = []
-    for offset in range(0, len(keys), 50):
-        async with services.tx.tenant_tx(tenant) as conn:
-            page = await queries.read(conn, tenant_id=tenant, start=start, end=end, section="brief",
-                                      limit=50, offset=offset, summary_keys=keys)
-        events.extend(page["events"])
-    if sorted(_event_key(item) for item in events) != keys:
-        return HandlerResult.fail("daily_report_revision_evidence_changed")
-    files, notes, incomplete = brief_inputs(events)
-
-    async def read_bodies(hashes):
-        async with services.tx.tenant_tx(tenant) as conn:
-            return await queries.experience_bodies(conn, tenant, hashes)
-
-    model = await model_for(services, tenant, payload["model"]) if files or notes else None
-    result = await summarize_brief(model, files, notes, read_bodies)
-    result.update(event_keys=keys, historical_incomplete=incomplete)
-    async with services.tx.tenant_tx(tenant) as conn:
-        await services.tasks.require_current(conn, task)
-        await EvolutionRepository(services.tx).finish(conn, task.task_id, result)
-    return HandlerResult.succeed(task.task_id)

@@ -62,6 +62,12 @@ class EvolutionRepository:
         self.tx = tx
         self.schema = tx.pool.schema
 
+    async def has_command(self, conn, tenant_id: str, command_id: str) -> bool:
+        return await conn.fetchval(
+            f"SELECT EXISTS(SELECT 1 FROM {self.schema}.skill_commands WHERE tenant_id=$1 AND command_id=$2)",
+            tenant_id, command_id,
+        )
+
     async def command(self, conn, command_id: str) -> dict | None:
         row = await conn.fetchrow(
             f"SELECT * FROM {self.schema}.skill_commands WHERE command_id=$1", command_id,

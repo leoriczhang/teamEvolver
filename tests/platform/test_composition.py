@@ -26,6 +26,7 @@ def test_worker_runs_every_dispatcher_and_resolves_secrets(monkeypatch):
     import session_ingestion.schedule as schedule
     import team_memory.schedule as memory_schedule
     import team_skills.evolution.schedule as evolution_schedule
+    import team_skills.reports.snapshot as report_schedule
 
     calls = []
 
@@ -40,6 +41,7 @@ def test_worker_runs_every_dispatcher_and_resolves_secrets(monkeypatch):
         return dispatch
 
     monkeypatch.setattr(schedule, "enqueue_due", failing)
+    monkeypatch.setattr(report_schedule, "daily_report_tick", record("daily-report"))
     monkeypatch.setattr(evolution_schedule, "evolution_tick", record("evolution"))
     monkeypatch.setattr(memory_schedule, "memory_tick", record("memory"))
     monkeypatch.setenv("TEAMEVOLVER_SECRET_MASTER_KEY", "test-master-key")
@@ -47,6 +49,7 @@ def test_worker_runs_every_dispatcher_and_resolves_secrets(monkeypatch):
     worker = build_role_services(role="worker", tx=tx, config=TeamEvolverConfig())
     asyncio.run(worker.extras["scheduled_tasks"]("tenant-a"))
     assert calls == [
+        ("daily-report", "tenant-a"),
         ("datasource", "tenant-a"),
         ("evolution", "tenant-a"),
         ("memory", "tenant-a"),

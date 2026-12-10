@@ -443,11 +443,13 @@ def _scheduled_tasks(services):
     from team_replay.datasets.schedule import dataset_synthesis_tick
     from team_skills.evolution.schedule import evolution_tick, experience_tick
     from team_skills.evolution.source_datasets import candidate_source_tick
+    from team_skills.reports.snapshot import daily_report_tick
 
     from .operations.workbench_usage import index_archives
 
     logger = logging.getLogger(__name__)
     passes = (
+        ("skill_daily_report", lambda tenant: daily_report_tick(services, tenant_id=tenant)),
         ("datasource_schedule", lambda tenant: enqueue_due(services, tenant)),
         ("skill_evolution", lambda tenant: evolution_tick(services, tenant_id=tenant)),
         ("skill_experience", lambda tenant: experience_tick(services, tenant_id=tenant)),

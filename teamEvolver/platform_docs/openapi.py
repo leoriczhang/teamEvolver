@@ -107,15 +107,6 @@ def _annotate(schema):
                 ):
                     body["required"] = True
                 body.setdefault("description", "展开 Schema 查看各字段的用途；标有 * 的字段必填。")
-            elif path.endswith(("/daily-report/summary", "/daily-report/brief-summary")) and method == "post":
-                body = op["requestBody"]
-                note = (
-                    "日报中所选回放的 run_id 数组。"
-                    if path.endswith("/summary")
-                    else "日报中的变更事件键数组，格式为候选 ID:事件序号。"
-                )
-                body["description"] = note
-                body["content"]["application/json"]["schema"]["items"]["description"] = note.replace("数组", "")
 
 
 def install_parameter_docs(app):

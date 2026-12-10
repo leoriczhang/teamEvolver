@@ -34,6 +34,8 @@ The default range is the last seven calendar days in Beijing time. Sessions are 
 
 Skill calls and experience body reads are counted on the date of the successful event, currently for verifiable MA tool events. Missing usage evidence appears as a dash. Topic changes are counted from the point when change recording is enabled. Known Replay and explicitly marked tests are excluded.
 
+The Worker generates the Daily Evolution Report each day at 23:00 Beijing time. The brief covers releases and changed Candidates still open at the cutoff over the preceding 24 hours, with one entry per Candidate for its final revision. Replay comparisons cover the preceding two days. The page opens yesterday's report by default. Changing the date or refreshing only reads saved reports.
+
 ## Mine source materials
 
 Prepare documents in **Skill Mining → Knowledge Sources**. **Skill Mining** produces Skill files you can review in the job result. Add materials and notes for any outstanding evidence items and review again. **Knowledge Base Mining** compiles selected materials into a Wiki. Submit or publish the resulting files through the appropriate workflow; a finished mining job does not replace an existing Skill by itself.

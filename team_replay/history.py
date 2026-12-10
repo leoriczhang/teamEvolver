@@ -28,15 +28,13 @@ async def skill_history(conn, services, *, limit, offset, candidate_id=""):
     return {"runs": runs, "has_more": len(rows) > limit}
 
 
-async def daily_replays(conn, services, *, start, end, limit, offset):
+async def daily_replay_evidence(conn, services, *, start, end, limit, offset):
     repo = ReplayRepository(services.tx)
     rows = await repo.daily_skill_runs(conn, limit=limit + 1, offset=offset, start=start, end=end)
     runs = []
     for row in rows[:limit]:
         record = await repo.get(conn, "skill", row["run_id"])
         if run := report_replay(record):
-            for case in run["cases"]:
-                case.pop("checks")
             runs.append(run)
     return {"replays": runs, "has_more": len(rows) > limit}
 
