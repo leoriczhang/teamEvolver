@@ -5,15 +5,16 @@ import copy
 
 from team_skills.library.bundle import bundle_tree_sha256
 from teamEvolver.managed_agents import MAClient
+from teamEvolver.managed_agents.membership import member_refs
 
 from .discovery import agent_graph, read_skill_zip
 from .repository import MARepository
 from .schemas import digest
 
 
-def _members(agent):
-    return sorted((ref["id"], ref.get("type") or "") for ref in
-                  (agent.get("multiagent") or {}).get("agents") or [] if ref.get("type") != "self")
+def _members(agent, entry):
+    return sorted((ref["id"], ref.get("type") or "") for ref in member_refs(agent, entry=entry)
+                  if ref.get("type") != "self")
 
 
 def _binding_hash(graph):
@@ -93,7 +94,8 @@ def apply_live_skills(record, current, versions):
     if (
         current["entry_agent_id"] != historical["entry_agent_id"]
         or current["agents"].keys() != historical["agents"].keys()
-        or any(_members(current["agents"][key]) != _members(agent) for key, agent in historical["agents"].items())
+        or any(_members(current["agents"][key], key == current["entry_agent_id"])
+               != _members(agent, key == historical["entry_agent_id"]) for key, agent in historical["agents"].items())
     ):
         raise ValueError("Online MA Agent topology differs from the original execution; select a matching Case")
     graph = copy.deepcopy(historical)

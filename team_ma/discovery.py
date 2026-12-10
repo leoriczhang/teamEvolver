@@ -10,6 +10,7 @@ import zipfile
 from team_skills.library.bundle import bundle_tree_sha256
 from team_skills.transfer.packages import discover, make_zip, read_zip
 from teamEvolver.managed_agents import MAError
+from teamEvolver.managed_agents.membership import member_refs
 
 from .environment_observation import business_sessions
 from .replay_resources import effective_replay_config, prepare_replay_resources
@@ -19,13 +20,14 @@ from .schemas import digest
 LEGACY_SKILL_ID_COLLISION = "Same-name cloud Skill IDs are ambiguous in this connection"
 
 
-async def agent_graph(client, entry_agent_id, version=None, *, overrides=None):
-    graph, visiting = {}, set()
+async def agent_graph(client, entry_agent_id, version=None, *, overrides=None, live_readback=False):
+    graph, visiting, latest = {}, set(), {}
 
     async def visit(ident, pinned=None, override=None):
         if ident in visiting:
             raise ValueError("Cyclic MA membership is unsupported")
-        if ident in graph:
+        if ident in graph and (pinned is not None or ident in latest):
+            pinned = latest[ident] if pinned is None else pinned
             if pinned is not None and str(graph[ident]["version"]) != str(pinned):
                 raise ValueError("Same Agent is referenced with ambiguous versions")
             return
@@ -37,16 +39,22 @@ async def agent_graph(client, entry_agent_id, version=None, *, overrides=None):
             raise ValueError("MA Agent snapshot missing ID or version")
         if pinned is not None and str(value["version"]) != str(pinned):
             raise ValueError("MA readback did not return the pinned Agent version")
-        members = (value.get("multiagent") or {}).get("agents") or []
+        if pinned is None:
+            latest[ident] = value["version"]
+        if ident in graph:
+            if str(graph[ident]["version"]) != str(value["version"]):
+                raise ValueError("Same Agent is referenced with ambiguous versions")
+            return
+        members = member_refs(value, entry=ident == entry_agent_id)
         if len(members) > 20 or len(value.get("skills") or []) > 50:
             raise ValueError("MA member or Skill limit exceeded")
         visiting.add(ident)
         for member in members:
             if member.get("type") == "self":
                 continue
-            if not member.get("id") or member.get("version") is None:
+            if not member.get("id") or (member.get("version") is None and version is not None and not live_readback):
                 raise ValueError("MA member must pin an ID and version")
-            await visit(member["id"], member["version"])
+            await visit(member["id"], member.get("version"))
         visiting.remove(ident)
         graph[ident] = value
 
@@ -100,7 +108,7 @@ def graph_postorder(graph):
         if ident in visited:
             return
         visiting.add(ident)
-        for child in (graph["agents"][ident].get("multiagent") or {}).get("agents") or []:
+        for child in member_refs(graph["agents"][ident], entry=ident == graph["entry_agent_id"]):
             if child.get("type") != "self":
                 visit(child["id"])
         visiting.remove(ident)

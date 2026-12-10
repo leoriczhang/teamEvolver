@@ -17,6 +17,7 @@ import httpx
 
 from teamEvolver.managed_agents import MAError
 from teamEvolver.managed_agents.events import child_threads, complete, metrics, stable_end, tag_values, text, turns
+from teamEvolver.managed_agents.membership import member_refs, split_member_config
 
 from ..artifacts import archived_delivery_hashes, skill_treatment_files, skill_treatment_members
 from ..hooks import AgentObservation, ReplayUnsupported
@@ -144,10 +145,10 @@ def _same_agent_fields(actual, desired, members):
             if references(observed) != references(wanted):
                 return False
         elif key == "multiagent" and isinstance(wanted, dict) and isinstance(observed, dict):
-            if {k: v for k, v in wanted.items() if k != "agents"} != {
-                    k: v for k, v in observed.items() if k != "agents"}:
+            expected_config, expected_refs = split_member_config(wanted)
+            actual_config, actual_refs = split_member_config(observed)
+            if expected_config != actual_config:
                 return False
-            expected_refs, actual_refs = wanted.get("agents") or [], observed.get("agents") or []
             if len(expected_refs) != len(actual_refs):
                 return False
             for expected, expanded in zip(expected_refs, actual_refs):
@@ -450,7 +451,7 @@ class ManagedAgentsSession:
             if ident in visited:
                 return
             visited.add(ident)
-            for child in (graph["agents"][ident].get("multiagent") or {}).get("agents") or []:
+            for child in member_refs(graph["agents"][ident], entry=ident == entry):
                 if child.get("type") != "self":
                     visit(child["id"])
             ordered.append(ident)
@@ -475,10 +476,9 @@ class ManagedAgentsSession:
                 elif name == target_name:
                     skills = [s for s in skills if s.get("skill_id") != remote]
             desired["skills"] = skills
-            if desired.get("multiagent"):
-                for child in desired["multiagent"].get("agents") or []:
-                    if child.get("type") != "self":
-                        child.update(refs[child["id"]])
+            for child in member_refs(desired, entry=ident == entry):
+                if child.get("type") != "self":
+                    child.update(refs[child["id"]])
             if ident == entry:
                 # A source Session can override its native Agent's model or
                 # tools without changing that Agent reference/version. Freeze

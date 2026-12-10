@@ -32,6 +32,9 @@ function walkMarkdown(dir, results = []) {
   for (const entry of fs.readdirSync(dir)) {
     if (entry === 'node_modules' || entry === '.vitepress') continue
     const abs = path.join(dir, entry)
+    // ARK_DOCS is maintained in its own repository. Check links into it
+    // from our pages, but don't apply teamEvolver's rules to its contents.
+    if (abs === path.join(docsRoot, 'ARK_DOCS')) continue
     const stat = fs.statSync(abs)
     if (stat.isDirectory()) {
       walkMarkdown(abs, results)

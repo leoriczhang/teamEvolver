@@ -5,7 +5,7 @@ import zipfile
 import httpx
 import pytest
 
-from team_ma.discovery import agent_graph, read_skill_zip
+from team_ma.discovery import agent_graph, cloud_references, graph_postorder, read_skill_zip
 from teamEvolver.managed_agents import MAClient, MAError
 from teamEvolver.managed_agents.events import complete, metrics, parse_sse, stable_end, tag_values, turns
 
@@ -137,6 +137,35 @@ def test_generic_graph_preserves_self_and_pins_historical_members():
     assert set(graph["agents"]) == {"root", "writer"}
     assert requests[1].url.params["version"] == "2"
     assert graph["agents"]["root"]["multiagent"]["agents"][0]["type"] == "self"
+
+
+def test_new_collaboration_discovers_only_reachable_skill_owners():
+    def team(*children, enabled=True):
+        return {"type": "multiagent_20261001", "subagents": {
+            "type": "enabled" if enabled else "disabled", "inline_agents": {"type": "enabled"},
+            "predefined_agents": [{"type": "self"}, *children]}}
+
+    agents = {
+        "root": team({"type": "agent", "id": "nested", "version": 2}, {"type": "agent", "id": "solo"}),
+        "nested": team({"type": "agent", "id": "writer", "version": 2}),
+        "writer": {"type": "coordinator", "agents": [{"type": "agent", "id": "unreachable", "version": 1}]},
+        "solo": team({"type": "agent", "id": "disabled", "version": 1}, enabled=False),
+    }
+    requests = []
+
+    class Client:
+        async def request(self, method, path, *, params):
+            ident = path.split("/")[-1]
+            requests.append((ident, params))
+            return {"id": ident, "version": 2, "multiagent": agents[ident], "skills": [
+                {"type": "custom", "skill_id": "notes", "version": 5}] if ident == "writer" else []}
+
+    graph = asyncio.run(agent_graph(Client(), "root"))
+    assert requests == [("root", {}), ("nested", {"version": 2}), ("writer", {"version": 2}), ("solo", {})]
+    assert graph_postorder(graph) == ["writer", "nested", "solo", "root"]
+    assert cloud_references(graph) == {"notes": {"agents": ["writer"], "bound_versions": {"writer": "5"}}}
+    with pytest.raises(ValueError, match="pin an ID and version"):
+        asyncio.run(agent_graph(Client(), "root", 2))
 
 
 @pytest.mark.parametrize("path", ["../SKILL.md", "/absolute/SKILL.md", "a/../../SKILL.md"])

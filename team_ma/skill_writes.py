@@ -5,6 +5,7 @@ import re
 
 from team_skills.library.bundle import bundle_tree_sha256, decode_bundle_payload
 from team_skills.library.repository import require_validated_update
+from teamEvolver.managed_agents.membership import member_refs
 
 from .discovery import agent_graph, graph_postorder, skill_archive
 from .effects import Effects
@@ -195,7 +196,8 @@ async def write_skill(task, services, client, connection, operation):
         bound = refs[0].get("version") if refs else str(version)
         if refs and member not in floating_targets:
             affected.add(member)
-        children = (current.get("multiagent") or {}).get("agents") or []
+        entry = member == graph["entry_agent_id"]
+        children = member_refs(current, entry=entry)
         if any(c.get("id") in affected for c in children):
             affected.add(member)
         expected = {} if member in floating_targets else {
@@ -206,7 +208,7 @@ async def write_skill(task, services, client, connection, operation):
         }
         value = (await update_agent(
             client, effects, member, desired, desired if action != "delete" else {}, versions,
-            {name} if action == "delete" else set(), task.task_id, expected,
+            {name} if action == "delete" else set(), task.task_id, expected, entry=entry,
         ) if member in affected else current)
         versions[member] = {"id": member, "version": str(value["version"]), "name": value.get("name")}
     readback = await agent_graph(client, connection["config"]["entry_agent_id"])
