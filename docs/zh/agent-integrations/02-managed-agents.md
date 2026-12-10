@@ -8,6 +8,8 @@ TE 通过入口 Agent 发现成员和自定义 Skill，并采集已结束的会�
 
 ## 建立连接
 
+「成员与 Skill」覆盖两种 MA 协作模式：`coordinator` 读取 `agents`，`multiagent_20261001` 读取已启用的 `subagents.predefined_agents`，并继续查找其中新版成员挂载的 Skill。作为成员的 `coordinator` 按叶节点处理。Self 和 Inline Agent 继承创建者的 Skill，没有独立挂载，不会重复列出。
+
 1. 切到目标租户，打开「设置 → 会话接入 → MA 自动采集」。首次接入时，在本页保存分析模型并等实际调用测试成功。
 2. 点「新建连接」，选择 MA 平台，填写连接名称、入口 Agent ID 和 MA Key。API 地址随平台填入，租户 Key 自动复用；读取失败时可填原 Key，或在同页「Runtime 主动上报」查看。
 3. 点「保存并发现资源」，等连接显示「运行正常」。在「成员与 Skill」核对成员、云端最新版本和绑定版本，再到「会话采集」确认有记录。可直接在本页开启当前租户的自动 Skill 进化；自动验证和发布策略不随之变更。

@@ -14,13 +14,17 @@ from tests.support.managed_agents import FakeEffects, FakeMA, save_artifact
     "", "root_skill", "child_skill", "child_model", "child_system", "child_id", "vault", "vault_order",
     "shared_output", "environment",
 ])
-def test_native_readback_normalization_preserves_execution_guards(drift):
+@pytest.mark.parametrize("new_mode", [False, True])
+def test_native_readback_normalization_preserves_execution_guards(drift, new_mode):
     child = {"id": "writer", "version": 3, "name": "Writer", "system": "Write notes",
              "model": {"id": "fixed-model"}, "tools": [],
              "skills": [{"type": "custom", "skill_id": "notes", "version": "2", "display_name": "Notes"}]}
     root = {"id": "root", "version": 2, "tools": [], "skills": [],
             "multiagent": {"agents": [{"type": "agent", "id": "writer", "version": 3}]}}
     graph = {"entry_agent_id": "root", "agents": {"root": root, "writer": child}}
+    if new_mode:
+        root["multiagent"] = {"type": "multiagent_20261001", "subagents": {
+            "type": "enabled", "predefined_agents": root["multiagent"]["agents"]}}
 
     class NativeReadbackMA(FakeMA):
         def respond(self, request):
@@ -40,7 +44,8 @@ def test_native_readback_normalization_preserves_execution_guards(drift):
                     config["setup_script"] = "different"
                 agent = value["agent"]
                 agent.pop("skills", None)
-                expanded = agent["multiagent"]["agents"][0]
+                config = agent["multiagent"]
+                expanded = (config["subagents"]["predefined_agents"] if new_mode else config["agents"])[0]
                 expanded.update({key: copy.deepcopy(child[key]) for key in ("name", "system", "model", "skills")})
                 expanded["skills"][0].pop("display_name")
                 if drift == "root_skill":

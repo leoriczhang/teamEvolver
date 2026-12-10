@@ -6,6 +6,8 @@ For API-based setup, follow [Management API: Integration to Publication](../api/
 
 ## Create a connection
 
+**Members and Skills** reads `agents` for `coordinator` and enabled `subagents.predefined_agents` for `multiagent_20261001`. Discovery follows nested members of the newer mode; a coordinator referenced as a member is a leaf. Self and Inline Agents inherit their creator’s Skills and have no separate bindings to list.
+
 1. Select the target tenant and open **Settings → Session Intake → MA Collection**. For the first connection, save and successfully test the analysis model on this page.
 2. Click **New Connection**, choose the MA platform, and enter a connection name, entry Agent ID, and MA key. TE fills in the endpoint and reuses the saved tenant key. If it cannot load the key, enter the existing key or look it up in **Runtime Push** on the same page.
 3. Click **Save and Discover Resources** and wait for the connection to show **Ready**. Check the member and Skill bindings under **Members and Skills**, and verify collected records under **Session Collection**. You can enable automatic Skill evolution for the current tenant on this page; validation and publication settings remain separate.

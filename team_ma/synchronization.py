@@ -12,6 +12,7 @@ import httpx
 from team_skills.library.bundle import bundle_tree_sha256
 from team_skills.transfer.packages import package
 from teamEvolver.managed_agents import MAError
+from teamEvolver.managed_agents.membership import member_refs
 
 from .discovery import agent_graph, graph_postorder, read_skill_zip, skill_archive
 from .effects import Effects
@@ -108,7 +109,7 @@ async def ensure_release_environment(client, effects, release_id, connection_id,
 
 
 async def update_agent(client, effects, ident, expected, skill_versions, child_versions, removed, release_id,
-                       previous_bindings=None):
+                       previous_bindings=None, *, entry=True):
     for attempt in range(3):
         current = await client.request("GET", f"agents/{ident}")
         current_skills = copy.deepcopy(current.get("skills") or [])
@@ -145,10 +146,9 @@ async def update_agent(client, effects, ident, expected, skill_versions, child_v
         if len(skills) > 50:
             raise ValueError("Agent exceeds 50 Skill references")
         desired["skills"] = skills
-        if desired.get("multiagent"):
-            for member in desired["multiagent"].get("agents") or []:
-                if member.get("type") != "self" and member.get("id") in child_versions:
-                    member["version"] = child_versions[member["id"]]["version"]
+        for member in member_refs(desired, entry=entry):
+            if member.get("version") is not None and member.get("id") in child_versions:
+                member["version"] = child_versions[member["id"]]["version"]
         if desired == writable_agent(current):
             return current
 
@@ -328,17 +328,19 @@ async def reconcile_connection(task, services, client, connection, operation):
             affected.update(old.get("agents") or [])
             affected.update(new.get("agents") or [])
     for ident in graph_postorder(graph):
-        members = (graph["agents"][ident].get("multiagent") or {}).get("agents") or []
+        entry = ident == graph["entry_agent_id"]
+        members = member_refs(graph["agents"][ident], entry=entry)
         if any(child.get("id") in affected for child in members):
             affected.add(ident)
         value = (await update_agent(client, effects, ident, bindings, skill_versions, versions, removed, release_id,
-                                    previous_bindings) if ident in affected else graph["agents"][ident])
+                                    previous_bindings, entry=entry) if ident in affected else graph["agents"][ident])
         versions[ident] = {"id": ident, "version": value["version"], "name": value.get("name")}
         checkpoint["agents"] = versions
         async with services.tx.tenant_tx(task.tenant_id) as conn:
             await services.tasks.require_current(conn, task)
             await repo.checkpoint(conn, task.task_id, checkpoint)
-    readback = await agent_graph(client, config["entry_agent_id"], versions[config["entry_agent_id"]]["version"])
+    readback = await agent_graph(client, config["entry_agent_id"], versions[config["entry_agent_id"]]["version"],
+                                 live_readback=True)
     for name, version in skill_versions.items():
         for ident in version["agents"]:
             attached = readback["agents"][ident].get("skills") or []
