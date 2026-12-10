@@ -212,7 +212,11 @@ def _commit_response(commit, cache: dict[str, Any], *, files: list[str] | None =
 
 
 def _register_library_reads(router: APIRouter, ctx: _SkillsContext) -> None:
-    @router.get("/api/skills")
+    @router.get(
+        "/api/skills",
+        summary="浏览当前 Skill 库",
+        description="返回可见 Skill 和 delivery_mode；cloud 表示由 MA 云端管理，pull 表示由 Agent 拉取。",
+    )
     async def list_skills():  # noqa: ANN202
         tenant_id = current_tenant_id()
         async with ctx.tx.tenant_tx(tenant_id) as conn:
@@ -247,7 +251,11 @@ def _register_library_reads(router: APIRouter, ctx: _SkillsContext) -> None:
         return {"skill_backend": backend, "delivery_mode": "cloud" if backend == "managed-agents" else "pull",
                 "skills": skills}
 
-    @router.get("/api/skills/{name}")
+    @router.get(
+        "/api/skills/{name}",
+        summary="查看 Skill 当前内容",
+        description="用列表中的 name 定位 Skill，读取当前版本、后端和包内容信息。",
+    )
     async def get_skill(name: str):  # noqa: ANN202
         name = _skill_name(name)
         tenant_id = current_tenant_id()
@@ -274,7 +282,11 @@ def _register_library_reads(router: APIRouter, ctx: _SkillsContext) -> None:
             "updated_at": _iso(head["updated_at"]),
         }
 
-    @router.get("/api/skills/{name}/versions")
+    @router.get(
+        "/api/skills/{name}/versions",
+        summary="查看 Skill 版本历史",
+        description="按名称列出版本，取实际版本号读取历史内容或创建回滚候选。",
+    )
     async def list_versions(name: str):  # noqa: ANN202
         name = _skill_name(name)
         tenant_id = current_tenant_id()
@@ -285,7 +297,11 @@ def _register_library_reads(router: APIRouter, ctx: _SkillsContext) -> None:
             versions = await ctx.library.list_versions(conn, name)
         return _version_payload(name, head, versions)
 
-    @router.get("/api/skills/{name}/versions/{version}")
+    @router.get(
+        "/api/skills/{name}/versions/{version}",
+        summary="读取 Skill 的指定版本",
+        description="传 name 和版本号，区分请求的 version 与当前生效的 current_version。",
+    )
     async def get_version(name: str, version: int):  # noqa: ANN202
         name = _skill_name(name)
         tenant_id = current_tenant_id()
@@ -336,7 +352,11 @@ def _register_library_writes(router: APIRouter, ctx: _SkillsContext) -> None:
     from team_skills.evolution.manual_candidate import stage_edit
     from team_skills.evolution.reset import retire_manual_commit
 
-    @router.post("/api/skills")
+    @router.post(
+        "/api/skills",
+        summary="创建 Skill 或提交内容修改",
+        description="提交 name 及 skill_md，或提交描述和正文。修改已有 Skill 时核对基线并查看返回的候选信息。",
+    )
     async def save_skill(request: Request):  # noqa: ANN202
         """Create or overwrite a skill's SKILL.md from fields (or raw ``skill_md``).
 
@@ -374,7 +394,11 @@ def _register_library_writes(router: APIRouter, ctx: _SkillsContext) -> None:
         cache = ctx.refresh_cache(tenant_id, name, bundle)
         return {**_commit_response(commit, cache, files=sorted(bundle)), "created": True}
 
-    @router.post("/api/skills/{name}/files")
+    @router.post(
+        "/api/skills/{name}/files",
+        summary="向 Skill 添加配套文件",
+        description="提交非空 files 列表，每项指定包内路径及内容。SKILL.md 正文须使用编辑接口修改。",
+    )
     async def add_files(name: str, request: Request):  # noqa: ANN202
         """Add / replace bundle files: ``{files: [{path, content_b64},...]}``."""
         _require_tenant_admin(request)
@@ -406,7 +430,11 @@ def _register_library_writes(router: APIRouter, ctx: _SkillsContext) -> None:
             raise _http_error(exc) from exc
         return {**staged, "name": name, "files": sorted(bundle), "written": sorted(incoming)}
 
-    @router.delete("/api/skills/{name}/files/{rel_path:path}")
+    @router.delete(
+        "/api/skills/{name}/files/{rel_path:path}",
+        summary="移除 Skill 包内文件",
+        description="用 rel_path 指定文件，返回变更结果和剩余文件列表；不能用此接口删除 SKILL.md。",
+    )
     async def delete_file(name: str, rel_path: str, request: Request):  # noqa: ANN202
         _require_tenant_admin(request)
         name = _skill_name(name)
@@ -430,7 +458,11 @@ def _register_library_writes(router: APIRouter, ctx: _SkillsContext) -> None:
             raise _http_error(exc) from exc
         return {**staged, "name": name, "files": sorted(bundle), "removed": clean_path}
 
-    @router.post("/api/skills/{name}/rollback")
+    @router.post(
+        "/api/skills/{name}/rollback",
+        summary="从历史版本创建回滚候选",
+        description="target_version 取自版本历史。创建候选后还需评估、发布；不会立即切换线上内容。",
+    )
     async def rollback(name: str, target_version: int, request: Request):  # noqa: ANN202
         """Stage ``target_version``'s content for review against the current version."""
         _require_tenant_admin(request)
@@ -447,7 +479,11 @@ def _register_library_writes(router: APIRouter, ctx: _SkillsContext) -> None:
             raise _http_error(exc) from exc
         return {**staged, "name": name, "target_version": target_version}
 
-    @router.delete("/api/skills/{name}")
+    @router.delete(
+        "/api/skills/{name}",
+        summary="删除指定 Skill",
+        description="按 name 操作整个 Skill；若仅删除一个配套文件，请使用文件删除接口。",
+    )
     async def delete_skill(name: str, request: Request):  # noqa: ANN202
         _require_tenant_admin(request)
         name = _skill_name(name)
@@ -501,7 +537,11 @@ def _render_skill_md(name: str, body: dict[str, Any], current: bytes | None) -> 
 
 
 def _register_agent_pull(router: APIRouter, ctx: _SkillsContext) -> None:
-    @router.get("/sync/skills")
+    @router.get(
+        "/sync/skills",
+        summary="拉取团队 Skill 清单",
+        description="自有 Agent 按用户身份读取可分发的 Skill；用 If-None-Match 检查变化，未变化返回 304。",
+    )
     async def sync_skills(request: Request, user_id: str = ""):  # noqa: ANN202
         from teamEvolver.security.agent_principal import resolve_agent_principal
 

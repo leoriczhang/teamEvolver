@@ -144,6 +144,23 @@ def test_composed_api_contains_current_frontend_routes_once():
         "/api/replay/settings",
     }
     assert not required - set(paths)
+    missing_docs = [
+        f"{method.upper()} {path}"
+        for path, methods in paths.items()
+        for method, operation in methods.items()
+        if not operation.get("description", "").strip() or not operation.get("summary", "").strip()
+    ]
+    assert not missing_docs, f"Swagger needs a summary and description for: {missing_docs}"
+    for path, methods in paths.items():
+        for method, operation in methods.items():
+            for param in operation.get("parameters", []):
+                assert param.get("description"), (method, path, param["name"])
+    historical = paths["/api/memory/changes/{change_id}/true-replay"]["post"]
+    schema = historical["requestBody"]["content"]["application/json"]["schema"]
+    assert set(schema["required"]) == {"query", "checklist"}
+    assert set(schema["properties"]) == {"query", "checklist", "runtime"}
+    adhoc = paths["/api/openviking/memory/true-replay"]["post"]["requestBody"]["content"]["application/json"]["schema"]
+    assert {"memory_path", "before_content", "after_content"} <= adhoc["properties"].keys()
     from collections import Counter
 
     def pairs(routes):

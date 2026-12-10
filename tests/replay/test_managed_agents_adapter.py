@@ -280,7 +280,8 @@ def test_full_ma_isolated_branches_reuse_each_session_and_real_skill_bundle():
     assert all(b"Improved" not in data for data in server.skills.values())  # compressed Bundle, not system injection
 
 
-def test_single_agent_pair_pins_recorded_execution_and_only_changes_target_skill():
+@pytest.mark.parametrize("override", ["", "chosen-model"])
+def test_single_agent_pair_pins_recorded_execution_and_only_changes_target_skill(override):
     server = FakeMA()
     graph = {"entry_agent_id": "root", "agents": {
         "root": {"id": "root", "version": 7, "system": "Production instruction",
@@ -288,7 +289,8 @@ def test_single_agent_pair_pins_recorded_execution_and_only_changes_target_skill
                  "skills": [{"type": "custom", "skill_id": "original", "version": "1"},
                             {"type": "custom", "skill_id": "unchanged", "version": "4"}]},
     }}
-    record = {"connection_id": "one", "config": {"replay_vault_ids": ["source-vault"]}, "agent_graph": graph,
+    record = {"connection_id": "one", "config": {"replay_vault_ids": ["source-vault"], "replay_model_id": override},
+              "agent_graph": graph,
               "environment": {"id": "env", "config": {
                   "type": "cloud", "setup_script": "echo fixed-runtime",
                   "networking": {"type": "unrestricted"},
@@ -322,10 +324,14 @@ def test_single_agent_pair_pins_recorded_execution_and_only_changes_target_skill
     assert not server.agents and len(server.sessions) == 2
     for value in server.sessions.values():
         assert set(value["agent"]) == {"type", "id", "version", "skills", "system", "model", "tools"}
-        for key in ("system", "model", "tools"):
+        assert value["agent"]["model"] == {"id": override or "pinned-model"}
+        for key in ("system", "tools"):
             assert value["agent"][key] == graph["agents"]["root"][key]
         assert value["agent"]["skills"][0] == graph["agents"]["root"]["skills"][1]
     assert snapshots[0]["session_id"] != snapshots[1]["session_id"]
+    assert snapshots[0]["model_id"] == snapshots[1]["model_id"] == (override or "pinned-model")
+    assert snapshots[0]["source_model_id"] == snapshots[1]["source_model_id"] == "pinned-model"
+    assert graph["agents"]["root"]["model"]["id"] == "pinned-model"
     assert snapshots[0]["skills"] != snapshots[1]["skills"]
     assert snapshots[0]["environment_config_sha256"] == snapshots[1]["environment_config_sha256"]
     assert snapshots[0]["agent_execution_config_sha256"] == snapshots[1]["agent_execution_config_sha256"]

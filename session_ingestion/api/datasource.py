@@ -71,13 +71,21 @@ def create_router(services, accept):
         if not getattr(request.state, "service_root_authenticated", False):
             raise HTTPException(403, "service Root Key required for Python adapter source")
 
-    @router.get("/api/datasource")
+    @router.get(
+        "/api/datasource",
+        summary="查看当前数据源绑定",
+        description="返回租户的数据源配置和绑定状态，供拉取或测试前核对。",
+    )
     async def status(request: Request):
         _require_tenant_admin(request)
         async with tx.tenant_tx(current_tenant_id()) as conn:
             return await describe(conn, request)
 
-    @router.put("/api/datasource")
+    @router.put(
+        "/api/datasource",
+        summary="更新数据源绑定",
+        description="为当前租户选择数据源适配器，返回更新后的绑定信息。",
+    )
     async def bind(request: Request):
         _require_tenant_admin(request)
         raw = await read_limited_json_body(request)
@@ -100,7 +108,11 @@ def create_router(services, accept):
                 )
             return await describe(conn, request)
 
-    @router.get("/api/datasource/code")
+    @router.get(
+        "/api/datasource/code",
+        summary="读取数据源适配器代码",
+        description="需要服务 Root Key。传 file 选择适配器文件，返回代码和 revision。",
+    )
     async def code(request: Request, file: str):
         root(request)
         async with tx.tenant_tx(current_tenant_id()) as conn:
@@ -110,7 +122,11 @@ def create_router(services, accept):
             raise HTTPException(404, "adapter not found")
         return {"file": file, "code": row["source"], "revision": revision}
 
-    @router.put("/api/datasource/code")
+    @router.put(
+        "/api/datasource/code",
+        summary="保存数据源适配器代码",
+        description="需要服务 Root Key。提交 file、code 和 expected_revision；并发修改返回 409。",
+    )
     async def save(request: Request):
         root(request)
         raw = await read_limited_json_body(request)
@@ -176,22 +192,38 @@ def create_router(services, accept):
         )
         return _accepted_response(job)
 
-    @router.post("/api/datasource/code/test")
+    @router.post(
+        "/api/datasource/code/test",
+        summary="测试数据源草稿",
+        description="用 mode 指定测试操作，提交后台任务；完成后通过任务结果接口查看输出。",
+    )
     async def draft_test(request: Request):
         raw = await read_limited_json_body(request)
         if raw.get("mode") not in {"validate", "health", "preview", "session"}:
             raise HTTPException(400, "invalid adapter test mode")
         return await operation(request, raw["mode"], raw)
 
-    @router.post("/api/datasource/test", status_code=202)
+    @router.post(
+        "/api/datasource/test", status_code=202,
+        summary="测试已绑定数据源的连通性",
+        description="提交健康检查任务，用任务 ID 查询结果；收到回执不代表数据源可用。",
+    )
     async def health(request: Request):
         return await operation(request, "health", {})
 
-    @router.post("/api/datasource/sessions", status_code=202)
+    @router.post(
+        "/api/datasource/sessions", status_code=202,
+        summary="预览数据源会话",
+        description="提交预览任务，通过结果接口核对外部数据源能返回哪些会话。",
+    )
     async def preview(request: Request):
         return await operation(request, "preview")
 
-    @router.get("/api/datasource/jobs/{job_id}/result")
+    @router.get(
+        "/api/datasource/jobs/{job_id}/result",
+        summary="读取数据源操作的结果",
+        description="传入测试或预览返回的 job_id；尚无结果时 result 为空。",
+    )
     async def result(job_id: str, request: Request):
         _require_tenant_admin(request)
         async with tx.tenant_tx(current_tenant_id()) as conn:
@@ -202,13 +234,21 @@ def create_router(services, accept):
             return {"result": None}
         return {"result": services.extras["session_payloads"].get_session(task["result_ref"])}
 
-    @router.get("/api/datasource/schedule")
+    @router.get(
+        "/api/datasource/schedule",
+        summary="查看数据源定时拉取配置",
+        description="读取当前租户的拉取计划，供调整采集时间前核对。",
+    )
     async def schedule(request: Request):
         _require_tenant_admin(request)
         async with tx.tenant_tx(current_tenant_id()) as conn:
             return await describe(conn, request)
 
-    @router.put("/api/datasource/schedule")
+    @router.put(
+        "/api/datasource/schedule",
+        summary="保存数据源拉取计划",
+        description="更新定时采集设置并返回当前配置；立即执行使用单独的 run 入口。",
+    )
     async def save_schedule(request: Request):
         _require_tenant_admin(request)
         from ..schedule import validate_schedule
@@ -230,7 +270,11 @@ def create_router(services, accept):
         except (ValueError, ConfigRevisionConflict, TenantConfigMissing) as exc:
             raise HTTPException(400, str(exc)) from exc
 
-    @router.post("/api/datasource/schedule/run", status_code=202)
+    @router.post(
+        "/api/datasource/schedule/run", status_code=202,
+        summary="立即执行当前采集计划",
+        description="按已保存的计划提交一轮拉取，返回后台任务回执。",
+    )
     async def run_schedule(request: Request):
         _require_tenant_admin(request)
         from ..schedule import yesterday_filters

@@ -1,6 +1,7 @@
 """Queue a separate Dataset synthesis job for a frozen MA Candidate revision."""
 from __future__ import annotations
 
+import json
 from collections import defaultdict
 
 from session_ingestion.queries import SessionQueries
@@ -81,6 +82,28 @@ async def request_source_dataset(conn, services, tenant_id, item):
         operation="candidate_source",
     )
     return run_id
+
+
+def validation_connections(item):
+    """Match source Dataset precedence, otherwise use the explicit Replay Cases."""
+    source = source_connection(item)
+    written = item.get("changed_paths") or []
+    if isinstance(written, str):
+        written = json.loads(written)
+    compact_notes = (item.get("diff_tree") and item["diff_tree"] == item.get("tree_sha256") and any(
+        note.get("path") in written and note.get("sources")
+        for note in (item["detail"].get("experience_batch") or {}).get("sources") or []))
+    if source and (change_sources(item) or compact_notes):
+        return {source}
+    if "case_connection_ids" in item:
+        return set(item["case_connection_ids"] or [])
+    connections = set()
+    for case in item["detail"].get("replay_cases") or []:
+        provenance = case.get("provenance") or {}
+        runtime = provenance.get("source_runtime") or (provenance.get("session_snapshot") or {}).get("runtime") or {}
+        if runtime.get("type") == "managed-agents" and runtime.get("connection_id"):
+            connections.add(runtime["connection_id"])
+    return connections
 
 
 async def candidate_source_tick(services, *, tenant_id):

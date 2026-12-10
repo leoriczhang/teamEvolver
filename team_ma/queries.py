@@ -133,6 +133,17 @@ async def required_targets(services, tenant_id, skill_name, *, conn=None):
     return targets
 
 
+async def disabled_replay_connections(services, conn):
+    """Tenant-scoped display labels; don't read credentials or cloud resources."""
+    schema = MARepository(services.tx).schema
+    rows = await conn.fetch(
+        f"SELECT c.connection_id,r.config->>'display_name' AS name FROM {schema}.ma_connections c "
+        f"JOIN {schema}.ma_connection_revisions r USING(tenant_id,connection_id,revision) "
+        "WHERE r.config->>'replay_enabled'='false'"
+    )
+    return {r["connection_id"]: r["name"] or r["connection_id"] for r in rows}
+
+
 async def active_connections(services, tenant_id, *, conn=None):
     """Connections eligible for new validation; paused history remains archived."""
     async with _connection(services, tenant_id, conn) as db:

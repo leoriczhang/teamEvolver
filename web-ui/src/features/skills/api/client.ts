@@ -102,6 +102,7 @@ export interface CandidateFeedback {
 }
 
 export interface Candidate {
+  replay_blockers?: Array<{ connection_id: string; name: string }>;
   job_id: string;
   candidate_revision?: number;
   created_at?: string;

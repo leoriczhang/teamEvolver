@@ -52,7 +52,11 @@ def create_router(services):
     runs = ReplayRepository(tx)
     errors = (*ERRORS, SkillLibraryError)
 
-    @router.post("/api/replay-lab/datasets/synthesize", status_code=202)
+    @router.post(
+        "/api/replay-lab/datasets/synthesize", status_code=202,
+        summary="生成工作台测试数据集",
+        description="提交合成参数后返回 status_url 和 result_url；先等待任务结束，再读取生成结果。",
+    )
     async def synthesize(request: Request):
         actor(request)
         raw = await body(request)
@@ -78,7 +82,11 @@ def create_router(services):
         except errors as exc:
             raise error(exc) from exc
 
-    @router.get("/api/replay-lab/jobs/{job_id}/result")
+    @router.get(
+        "/api/replay-lab/jobs/{job_id}/result",
+        summary="读取数据集合成结果",
+        description="用合成回执的 job_id 获取 result，核对生成的数据和用例。",
+    )
     async def synthesis_result(job_id: str):
         try:
             async with tx.tenant_tx(current_tenant_id()) as conn:
@@ -87,13 +95,21 @@ def create_router(services):
         except errors as exc:
             raise error(exc) from exc
 
-    @router.get("/api/replay-lab/datasets")
+    @router.get(
+        "/api/replay-lab/datasets",
+        summary="列出实验工作台数据集",
+        description="可传 skill_id 缩小范围；返回数据集列表及数量。",
+    )
     async def dataset_list(skill_id: str = ""):
         async with tx.tenant_tx(current_tenant_id()) as conn:
             rows = await datasets.list(conn, skill_id=skill_id)
             return {"datasets": [await datasets.get(conn, row["dataset_id"]) for row in rows], "total": len(rows)}
 
-    @router.post("/api/replay-lab/datasets")
+    @router.post(
+        "/api/replay-lab/datasets",
+        summary="保存工作台数据集",
+        description="提交数据集文档和相关材料，返回持久化后的数据集记录。",
+    )
     async def save_dataset(request: Request):
         actor(request)
         raw = await body(request)
@@ -107,7 +123,11 @@ def create_router(services):
         except errors as exc:
             raise error(exc) from exc
 
-    @router.post("/api/replay-lab/datasets/{dataset_id}/clone")
+    @router.post(
+        "/api/replay-lab/datasets/{dataset_id}/clone",
+        summary="复制工作台数据集",
+        description="用 dataset_id 指定来源，生成独立的数据集供后续实验。",
+    )
     async def clone_dataset(dataset_id: str, request: Request):
         actor(request)
         raw = await body(request)
@@ -124,7 +144,11 @@ def create_router(services):
         except errors as exc:
             raise error(exc) from exc
 
-    @router.delete("/api/replay-lab/datasets/{dataset_id}")
+    @router.delete(
+        "/api/replay-lab/datasets/{dataset_id}",
+        summary="删除工作台数据集",
+        description="按 dataset_id 移除选中的数据集，成功时返回 deleted。",
+    )
     async def delete_dataset(dataset_id: str, request: Request):
         actor(request)
         try:
@@ -146,17 +170,29 @@ def create_router(services):
                 "skills": [{**row, "files": [f["path"] for f in row["files"]],
                             "file_count": len(row["files"])} for row in rows]}
 
-    @router.get("/api/replay-lab/workspace")
+    @router.get(
+        "/api/replay-lab/workspace",
+        summary="读取 Skill 实验工作区目录",
+        description="返回工作区根目录和 Skill 索引，用于浏览可试跑的内容。",
+    )
     async def workspace():
         async with tx.tenant_tx(current_tenant_id()) as conn:
             return await index(conn)
 
-    @router.get("/api/replay-lab/skills")
+    @router.get(
+        "/api/replay-lab/skills",
+        summary="列出工作台可用的 Skill",
+        description="读取实验工作区的 Skill 索引；按名称查询包详情。",
+    )
     async def skills():
         async with tx.tenant_tx(current_tenant_id()) as conn:
             return await index(conn)
 
-    @router.get("/api/replay-lab/skills/{name}")
+    @router.get(
+        "/api/replay-lab/skills/{name}",
+        summary="查看工作台 Skill 包详情",
+        description="用 name 读取当前 SKILL.md、文件清单、版本及文件数量。",
+    )
     async def skill(name: str):
         try:
             async with tx.tenant_tx(current_tenant_id()) as conn:
@@ -166,7 +202,11 @@ def create_router(services):
         except errors as exc:
             raise error(exc) from exc
 
-    @router.get("/api/replay-lab/workspace/{name}/file")
+    @router.get(
+        "/api/replay-lab/workspace/{name}/file",
+        summary="读取工作台 Skill 文件",
+        description="传包内 path 定位文件；响应包含内容和所属 Skill 版本。",
+    )
     async def read(name: str, path: str):
         try:
             path = safe_path(path)
@@ -178,7 +218,11 @@ def create_router(services):
         except errors as exc:
             raise error(exc) from exc
 
-    @router.put("/api/replay-lab/workspace/{name}/file")
+    @router.put(
+        "/api/replay-lab/workspace/{name}/file",
+        summary="提交工作台文件改动",
+        description="按 Skill 名称及包内路径提交内容，返回该文件与变更结果。",
+    )
     async def write(name: str, request: Request):
         reviewer = actor(request)
         raw = await body(request)
@@ -205,7 +249,11 @@ def create_router(services):
         except errors as exc:
             raise error(exc) from exc
 
-    @router.post("/api/replay-lab/skills/{name}/save")
+    @router.post(
+        "/api/replay-lab/skills/{name}/save",
+        summary="暂存工作台 Skill 修改",
+        description="提交编辑后的候选内容并校验基线，供后续审阅和发布。",
+    )
     async def save_skill(name: str, request: Request):
         actor(request)
         raw = await body(request)
@@ -234,7 +282,14 @@ def create_router(services):
         except errors as exc:
             raise error(exc) from exc
 
-    @router.post("/api/replay-lab/runs", status_code=202)
+    @router.post(
+        "/api/replay-lab/runs", status_code=202,
+        summary="试跑尚未发布的 Skill 修改",
+        description=(
+            "提交 skill_id、dataset_id、candidate_skill_md，目标 Skill 须在数据集中声明。按 run_id 查询对照结果；"
+            "试跑不会发布。"
+        ),
+    )
     async def replay(request: Request):
         actor(request)
         raw = await body(request)
@@ -285,7 +340,11 @@ def create_router(services):
         except errors as exc:
             raise error(exc) from exc
 
-    @router.get("/api/replay-lab/runs")
+    @router.get(
+        "/api/replay-lab/runs",
+        summary="查看工作台试跑历史",
+        description="可用 skill_id 和 limit 定位历次运行，从 runs 取 run_id。",
+    )
     async def history(skill_id: str = "", limit: int = 100):
         async with tx.tenant_tx(current_tenant_id()) as conn:
             records = await runs.summaries(conn, "skill", subject_id=skill_id, limit=limit)
@@ -295,7 +354,11 @@ def create_router(services):
                               error_code=task.get("error_code", "") if task else "")
             return {"runs": records}
 
-    @router.get("/api/replay-lab/runs/{run_id}")
+    @router.get(
+        "/api/replay-lab/runs/{run_id}",
+        summary="读取工作台试跑结果",
+        description="用 run_id 查询该次 Skill 实验的执行状态和比较结果。",
+    )
     async def result(run_id: str):
         try:
             async with tx.tenant_tx(current_tenant_id()) as conn:

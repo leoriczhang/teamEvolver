@@ -64,6 +64,19 @@ describe("CandidateModal feedback placement", () => {
 });
 
 describe("candidate detail completeness", () => {
+  it("disables only the execution action and keeps previous evidence accessible", async () => {
+    const blocked = { ...candidate, replay_blockers: [{ connection_id: "studio", name: "视频团队" }] };
+    const evaluate = vi.fn();
+    const view = show(blocked, null, { onEvaluate: evaluate });
+    fireEvent.click(screen.getByRole("button", { name: "开始验证" }));
+    expect(evaluate).not.toHaveBeenCalled();
+    expect((screen.getByRole("button", { name: "开始验证" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByRole("link", { name: "前往设置" }).getAttribute("href")).toContain("connection_id=studio");
+    view.unmount();
+    show(blocked, { ...incomplete, replay_details_omitted: true });
+    expect((screen.getByRole("button", { name: "重新执行 A/B 评估" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "加载完整回放证据" }) as HTMLButtonElement).disabled).toBe(false);
+  });
   it("shows the frozen generation version next to its baseline contents", () => {
     show({ ...candidate, base_version: 12, baseline: { kind: "version", version: 12 } }, incomplete);
     expect(screen.getByText("基于 Skill v12")).toBeTruthy();

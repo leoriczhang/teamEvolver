@@ -36,7 +36,11 @@ def create_router(services):
     router = APIRouter(tags=["skill-evolution"])
     queries = DailyReportQueries(services.tx)
 
-    @router.get("/api/skill-evolution/daily-report")
+    @router.get(
+        "/api/skill-evolution/daily-report",
+        summary="查看指定日期的进化日报",
+        description="day 使用北京时间日期，按 section 读取变更、产出、摘要或回放，可分页。",
+    )
     async def daily_report(
         request: Request, day: date | None = None,
         section: Literal["changes", "outcomes", "brief", "replays"] = "changes",
@@ -55,7 +59,11 @@ def create_router(services):
                 )
         return {"tenant_id": tenant_id, "day": report_day, "timezone": BEIJING.key, **data}
 
-    @router.post("/api/skill-evolution/daily-report/summary", status_code=202)
+    @router.post(
+        "/api/skill-evolution/daily-report/summary", status_code=202,
+        summary="生成日报中的回放摘要",
+        description="在查询参数传 day，请求体传选中的 run_ids 数组，返回后台摘要任务回执。",
+    )
     async def replay_summary(request: Request, day: date, run_ids: list[str] = Body(min_length=1, max_length=1000)):
         require_tenant_admin(getattr(request.state, "console_user", None))
         _, start, end = report_window(day)
@@ -79,7 +87,11 @@ def create_router(services):
             )
         return accepted(command)
 
-    @router.post("/api/skill-evolution/daily-report/brief-summary", status_code=202)
+    @router.post(
+        "/api/skill-evolution/daily-report/brief-summary", status_code=202,
+        summary="生成当日候选变更摘要",
+        description="在查询参数传 day，请求体传日报中的 event_keys 数组；等待后台任务生成摘要。",
+    )
     async def brief_summary(request: Request, day: date, event_keys: list[str] = Body(min_length=1, max_length=10000)):
         require_tenant_admin(getattr(request.state, "console_user", None))
         _, start, end = report_window(day)

@@ -58,14 +58,22 @@ def create_router(services):
             value["secret_ref"] = reference.ref
         return row, value
 
-    @router.get("/api/model-settings")
+    @router.get(
+        "/api/model-settings",
+        summary="查看租户分析模型",
+        description="返回模型配置及 revision。api_key_present 表示已配置凭证，不返回明文。",
+    )
     async def model(request: Request):
         authorize(request)
         async with tx.tenant_tx(current_tenant_id()) as conn:
             _, value = await read_model(conn)
         return value
 
-    @router.put("/api/model-settings")
+    @router.put(
+        "/api/model-settings",
+        summary="保存租户分析模型",
+        description="传刚读取的 revision、base_url 和 model；新增或替换凭证时传 api_key。保存后需单独测试实际调用。",
+    )
     async def model_save(request: Request):
         authorize(request)
         raw = await body(request)
@@ -76,7 +84,11 @@ def create_router(services):
             _, result = await read_model(conn)
         return result
 
-    @router.post("/api/model-settings/test", status_code=202)
+    @router.post(
+        "/api/model-settings/test", status_code=202,
+        summary="实际测试分析模型",
+        description="传空对象测试已保存配置。先按 status_url 等待，再从进化任务结果接口检查 result.ok。",
+    )
     async def model_test(request: Request):
         authorize(request)
         raw = await body(request)
@@ -110,12 +122,20 @@ def create_router(services):
             "api_key_present": bool(value.get("secret_ref") or cfg.sharing_viking_api_key),
         }
 
-    @router.get("/api/sharing-config")
+    @router.get(
+        "/api/sharing-config",
+        summary="查看共享存储配置",
+        description="读取共享存储的当前配置，用于核对部署和访问设置。",
+    )
     async def sharing(request: Request):
         authorize(request)
         return await sharing_value()
 
-    @router.put("/api/sharing-config")
+    @router.put(
+        "/api/sharing-config",
+        summary="保存共享存储配置",
+        description="提交共享存储的配置改动，返回生效的配置视图。",
+    )
     async def sharing_save(request: Request):
         authorize(request, True)
         raw = await body(request)
@@ -137,7 +157,11 @@ def create_router(services):
         await global_write("sharing", value)
         return await sharing_value()
 
-    @router.post("/api/sharing-config/bootstrap-dirs", status_code=202)
+    @router.post(
+        "/api/sharing-config/bootstrap-dirs", status_code=202,
+        summary="初始化共享目录",
+        description="提交目录初始化任务；按返回的 status_url 等待后台执行完成。",
+    )
     async def bootstrap(request: Request):
         authorize(request, True)
         raw = await body(request)
@@ -153,14 +177,22 @@ def create_router(services):
                                            "config": row.config, "account": raw.get("account", "")})
         return {"job_id": job, "status_url": f"/api/jobs/{job}"}
 
-    @router.get("/api/team-settings")
+    @router.get(
+        "/api/team-settings",
+        summary="查看团队显示名称",
+        description="返回当前显示名称及已配置的名称，供控制台展示。",
+    )
     async def team(request: Request):
         authorize(request, True)
         row = await global_read()
         name = row.config.get("display_name", "teamEvolver")
         return {"display_name": name, "configured_display_name": name}
 
-    @router.put("/api/team-settings")
+    @router.put(
+        "/api/team-settings",
+        summary="修改团队显示名称",
+        description="保存新的显示名称并返回更新后的团队设置。",
+    )
     async def team_save(request: Request):
         authorize(request, True)
         raw = await body(request)
@@ -169,7 +201,11 @@ def create_router(services):
         await global_write("display_name", raw["display_name"][:200])
         return await team(request)
 
-    @router.get("/api/langfuse-tracing-config")
+    @router.get(
+        "/api/langfuse-tracing-config",
+        summary="查看 Langfuse 追踪配置",
+        description="读取启用状态、服务地址和采样设置等信息。",
+    )
     async def tracing(request: Request):
         authorize(request, True)
         row = await global_read()
@@ -179,7 +215,11 @@ def create_router(services):
                 "public_key_present": bool(cfg.langfuse_tracing_public_key),
                 "secret_key_present": bool(cfg.langfuse_tracing_secret_key)}
 
-    @router.put("/api/langfuse-tracing-config")
+    @router.put(
+        "/api/langfuse-tracing-config",
+        summary="保存 Langfuse 追踪配置",
+        description="更新追踪设置，返回保存后的配置；连通性需另行测试。",
+    )
     async def tracing_save(request: Request):
         authorize(request, True)
         raw = await body(request)
@@ -197,7 +237,11 @@ def create_router(services):
         await global_write("tracing", raw)
         return await tracing(request)
 
-    @router.post("/api/langfuse-tracing-config/test", status_code=202)
+    @router.post(
+        "/api/langfuse-tracing-config/test", status_code=202,
+        summary="测试 Langfuse 连接",
+        description="提交一次后台测试，按返回的 status_url 查看执行状态。",
+    )
     async def tracing_test(request: Request):
         authorize(request, True)
         raw = await body(request)
@@ -218,7 +262,11 @@ def create_router(services):
                                            "config": row.config, "tracing": raw})
         return {"job_id": job, "status_url": f"/api/jobs/{job}"}
 
-    @router.get("/api/storage/status")
+    @router.get(
+        "/api/storage/status",
+        summary="查看存储后端状态",
+        description="返回实际使用的存储后端和 PostgreSQL 连接池状态。",
+    )
     async def storage(request: Request):
         authorize(request)
         return {**tx.pool.pool_status(), "backend": "postgres", "effective_backend": "postgres",

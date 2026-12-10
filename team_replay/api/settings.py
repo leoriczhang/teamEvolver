@@ -13,7 +13,11 @@ def create_router(services):
     router = APIRouter(tags=["replay-settings"])
     configs, tx = services.extras["config_repo"], services.tx
 
-    @router.get("/api/replay/settings")
+    @router.get(
+        "/api/replay/settings",
+        summary="读取租户回放限制",
+        description="查看 concurrency、timeout_seconds、max_interactions 及 revision。",
+    )
     async def read(request: Request):
         require_tenant_admin(getattr(request.state, "console_user", None))
         async with tx.tenant_tx(current_tenant_id()) as conn:
@@ -21,7 +25,11 @@ def create_router(services):
         return {"revision": row.revision, "config": run_options(
             {k: row.config[k] for k in ("concurrency", "timeout_seconds", "max_interactions")})}
 
-    @router.put("/api/replay/settings")
+    @router.put(
+        "/api/replay/settings",
+        summary="更新租户回放限制",
+        description="提交 expected_revision 和 config；版本号取自读取接口，成功后返回新配置。",
+    )
     async def save(request: Request):
         require_tenant_admin(getattr(request.state, "console_user", None))
         from session_ingestion.http import read_limited_json_body

@@ -34,15 +34,27 @@ def create_router(services):
                 return studio.pipeline_graph()
             return studio.get_prompt(stage_id) if stage_id else {"prompts": studio.list_prompts()}
 
-    @router.get("/api/skill-evolution/pipeline")
+    @router.get(
+        "/api/skill-evolution/pipeline",
+        summary="查看进化流水线阶段图",
+        description="返回各阶段及其关系，用于定位需要查看或调试的提示词阶段。",
+    )
     async def pipeline():
         return await show(graph=True)
 
-    @router.get("/api/skill-evolution/prompts")
+    @router.get(
+        "/api/skill-evolution/prompts",
+        summary="列出进化阶段提示词",
+        description="查看提示词目录，选择 stage_id 读取阶段详情。",
+    )
     async def prompts():
         return await show()
 
-    @router.get("/api/skill-evolution/prompts/{stage_id}")
+    @router.get(
+        "/api/skill-evolution/prompts/{stage_id}",
+        summary="读取指定阶段提示词",
+        description="用 stage_id 查询阶段当前的提示词及其配置。",
+    )
     async def detail(stage_id: str):
         try:
             return await show(stage_id)
@@ -105,15 +117,27 @@ def create_router(services):
         with prompt_context(value):
             return studio.get_prompt(stage_id)
 
-    @router.put("/api/skill-evolution/prompts/{stage_id}")
+    @router.put(
+        "/api/skill-evolution/prompts/{stage_id}",
+        summary="保存阶段提示词配置",
+        description="向指定阶段提交修改，可用 expected_revision 校验版本；返回更新后的阶段配置。",
+    )
     async def save(stage_id: str, request: Request):
         return await update(stage_id, request)
 
-    @router.post("/api/skill-evolution/prompts/{stage_id}/reset")
+    @router.post(
+        "/api/skill-evolution/prompts/{stage_id}/reset",
+        summary="恢复阶段默认提示词",
+        description="按 stage_id 重置该阶段的自定义设置，返回重置后的配置。",
+    )
     async def reset(stage_id: str, request: Request):
         return await update(stage_id, request, True)
 
-    @router.get("/api/skill-evolution/settings")
+    @router.get(
+        "/api/skill-evolution/settings",
+        summary="查看进化与验证策略",
+        description="返回 evolve、validation 和 revision；区分进化触发方式、自动评估开关与发布模式。",
+    )
     async def process():
         from ..config import DEFAULT_SKILLS_CONFIG
         row = await read()
@@ -131,7 +155,13 @@ def create_router(services):
             "revision": row.revision,
         }
 
-    @router.put("/api/skill-evolution/settings")
+    @router.put(
+        "/api/skill-evolution/settings",
+        summary="更新进化与验证策略",
+        description=(
+            "提交读到的 revision 及 evolve 或 validation 改动。MA 证据范围可按连接、原生 Skill、版本和时间限定。"
+        ),
+    )
     async def process_save(request: Request):
         actor(request)
         raw = await read_json(request)
@@ -199,13 +229,21 @@ def create_router(services):
             )
         return await process()
 
-    @router.get("/api/skill-evolution/session-samples")
+    @router.get(
+        "/api/skill-evolution/session-samples",
+        summary="选择提示词测试会话",
+        description="按 limit 获取可用会话的 session_id，供阶段提示词测试使用。",
+    )
     async def samples(limit: int = 50):
         async with tx.tenant_tx(current_tenant_id()) as conn:
             rows = await SessionQueries(tx).evolution_page(conn, limit=min(200, max(1, limit)))
         return {"sessions": [{"session_id": r["session_id"], "user_alias": r["user_id"]} for r in rows]}
 
-    @router.post("/api/skill-evolution/prompts/{stage_id}/test", status_code=202)
+    @router.post(
+        "/api/skill-evolution/prompts/{stage_id}/test", status_code=202,
+        summary="用指定会话测试阶段提示词",
+        description="提交 session_id，可带 prompt；后台任务完成后核对测试结果。",
+    )
     async def test(stage_id: str, request: Request):
         reviewer = actor(request)
         raw = await read_json(request)

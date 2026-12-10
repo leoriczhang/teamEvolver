@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from types import SimpleNamespace
 
 import pytest
 from fastapi import Request
@@ -113,9 +113,9 @@ class FakeRegistry:
 # --------------------------------------------------------------------------- #
 
 
-@dataclass
 class _FakeTx:
-    pool: object = None
+    def __init__(self):
+        self.pool = SimpleNamespace(schema="test")
 
 
 def _build_services(config, registry) -> RuntimeServices:
@@ -183,6 +183,23 @@ def _register(app, username: str) -> TestClient:
     resp = client.post("/api/auth/register", json={"username": username, "password": "test-password"})
     assert resp.status_code == 200, resp.text
     return client
+
+
+def test_api_docs_require_login_but_no_selected_tenant(app, root):
+    paths = ("/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json")
+    anonymous = TestClient(app)
+    for path in paths:
+        assert anonymous.get(path).status_code == 401
+
+    member = _register(app, "reader")
+    for path in paths:
+        response = member.get(path)
+        assert response.status_code == 200, response.text
+        if path == "/openapi.json":
+            assert "/api/operations/task-logs" in response.json()["paths"]
+    denied = member.get("/api/operations/task-logs")
+    assert denied.status_code == 403
+    assert denied.json()["detail"] == "TENANT_MEMBERSHIP_REQUIRED"
 
 
 # --------------------------------------------------------------------------- #

@@ -29,14 +29,22 @@ def install(router: APIRouter, tx):
             datetime.combine(end + timedelta(days=1), time.min, ZONE), connection,
         )
 
-    @router.get("/api/workbench/statistics")
+    @router.get(
+        "/api/workbench/statistics",
+        summary="查看团队工作台统计",
+        description="start 和 end 是含端点的北京时间日期；传 connection 可仅统计一个 MA 连接。",
+    )
     async def statistics(request: Request, start: date | None = None, end: date | None = None,
                          connection: str = Query("", max_length=200)):
         start, end = window(request, start, end)
         async with tx.tenant_tx(current_tenant_id()) as conn:
             return await overview(query(conn, start, end, connection), start, end)
 
-    @router.get("/api/workbench/statistics/details")
+    @router.get(
+        "/api/workbench/statistics/details",
+        summary="查看统计指标的明细",
+        description="用 view 和 metric 指定指标，day 可选单日；返回明细列表及是否还有下一页。",
+    )
     async def details(
         request: Request, view: Literal["sessions", "usage", "ranking", "outputs"], metric: str,
         start: date | None = None, end: date | None = None, day: date | None = None,

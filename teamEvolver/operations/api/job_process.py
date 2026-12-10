@@ -32,7 +32,11 @@ def install(router: APIRouter, tx, tasks, process, kinds):
             return {"status": job["status"], "attempt": job["attempt"], "error_code": job["error_code"],
                     **(await process.events(conn, job))}
 
-    @router.get("/api/jobs/history")
+    @router.get(
+        "/api/jobs/history",
+        summary="查找指定日期内的任务",
+        description="按 start、end 查询历史任务，使用 limit 和 offset 翻页。",
+    )
     async def history(start: date, end: date, limit: int = Query(100, ge=1, le=200), offset: int = Query(0, ge=0)):
         if end < start or (end - start).days >= 31 or end == date.max:
             raise HTTPException(400, "invalid job history range")
@@ -43,14 +47,22 @@ def install(router: APIRouter, tx, tasks, process, kinds):
                 datetime.combine(end + timedelta(days=1), time.min, _ZONE), offset, limit,
             )
 
-    @router.get("/api/jobs/{job_id}/activity/checkpoints")
+    @router.get(
+        "/api/jobs/{job_id}/activity/checkpoints",
+        summary="查询任务执行节点",
+        description="按 job_id 查看已记录的执行节点；用 before_at 和 before_id 向前翻页。",
+    )
     async def checkpoints(job_id: str, before_at: datetime | None = None, before_id: str = Query("", max_length=1024)):
         if bool(before_at) != bool(before_id) or (before_at and before_at.utcoffset() is None):
             raise HTTPException(400, "invalid checkpoint cursor")
         async with tx.tenant_tx(current_tenant_id()) as conn:
             return await process.events(conn, await load(conn, job_id), before_at, before_id)
 
-    @router.get("/api/jobs/{job_id}/activity/events")
+    @router.get(
+        "/api/jobs/{job_id}/activity/events",
+        summary="订阅任务进度事件",
+        description="用 job_id 建立 text/event-stream 连接，持续接收该任务的进度更新。",
+    )
     async def events(job_id: str, request: Request):
         tenant = current_tenant_id()
         initial = await snapshot(tenant, job_id)
@@ -79,7 +91,11 @@ def install(router: APIRouter, tx, tasks, process, kinds):
             "Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no",
         })
 
-    @router.get("/api/jobs/{job_id}/activity/sources")
+    @router.get(
+        "/api/jobs/{job_id}/activity/sources",
+        summary="查找任务使用的来源会话",
+        description="从任务 ID 反查来源资料，支持 limit 和 offset 分页。",
+    )
     async def sources(job_id: str, limit: int = Query(25, ge=1, le=50), offset: int = Query(0, ge=0)):
         async with tx.tenant_tx(current_tenant_id()) as conn:
             return await process.sources(conn, await load(conn, job_id), offset, limit)

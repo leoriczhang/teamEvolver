@@ -44,15 +44,27 @@ def create_router(services):
             raise HTTPException(400, str(exc)) from exc
         return {"job_id": result["run_id"], "run_id": result["run_id"], "status_url": "/api/jobs/" + result["run_id"]}
 
-    @router.post("/api/openviking/memory/true-replay", status_code=202)
+    @router.post(
+        "/api/openviking/memory/true-replay", status_code=202,
+        summary="对比两份 Memory 内容",
+        description="为指定 memory_path 提交 before_content、after_content 及回放输入，返回 run_id 和状态查询地址。",
+    )
     async def adhoc(request: Request):
         return await accept(request)
 
-    @router.post("/api/memory/changes/{change_id}/true-replay", status_code=202)
+    @router.post(
+        "/api/memory/changes/{change_id}/true-replay", status_code=202,
+        summary="回放一条已记录的 Memory 变更",
+        description="用变更记录的 change_id 定位前后快照，提交回放所需输入，返回后台任务回执。",
+    )
     async def historical(change_id: str, request: Request):
         return await accept(request, change_id)
 
-    @router.get("/api/memory/changes/{change_id}/true-replays")
+    @router.get(
+        "/api/memory/changes/{change_id}/true-replays",
+        summary="查看某次 Memory 变更的回放",
+        description="按 change_id 查询 replays，limit 控制记录数，范围为 1 至 500。",
+    )
     async def histories(change_id: str, request: Request, limit: int = 100):
         require_tenant_admin(getattr(request.state, "console_user", None))
         if not 1 <= limit <= 500:

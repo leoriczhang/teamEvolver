@@ -86,7 +86,11 @@ def create_router(services=None, *, describe_job=None, task_process=None, **kwar
             "next_check_at": job.get("available_at") if job["status"] in {"retry_wait", "waiting_external"} else None,
         }
 
-    @router.get("/api/jobs/active")
+    @router.get(
+        "/api/jobs/active",
+        summary="列出活跃后台任务",
+        description="按 category 筛选，用 limit、offset 翻页；has_more 表示还有更多任务。",
+    )
     async def active_jobs(category: str = "", limit: int = Query(12, ge=1, le=50), offset: int = Query(0, ge=0)):
         if category and category not in _ACTIVITY_KINDS:
             raise HTTPException(400, "unknown job category")
@@ -96,7 +100,11 @@ def create_router(services=None, *, describe_job=None, task_process=None, **kwar
             rows = await tasks.list_active(conn, tenant_id=tenant_id, kinds=kinds, limit=limit + 1, offset=offset)
         return {"jobs": [_activity(row) for row in rows[:limit]], "has_more": len(rows) > limit}
 
-    @router.get("/api/jobs/{job_id}/activity")
+    @router.get(
+        "/api/jobs/{job_id}/activity",
+        summary="查看任务当前进度",
+        description="按 job_id 查询活动摘要；有业务进度信息的任务还会返回相应明细。",
+    )
     async def job_activity(job_id: str):
         async with tx.tenant_tx(current_tenant_id()) as conn:
             job = await tasks.get(conn, task_id=job_id)
@@ -104,12 +112,20 @@ def create_router(services=None, *, describe_job=None, task_process=None, **kwar
                 raise HTTPException(404, "job not found")
             return {**_activity(job), **(await describe_job(conn, job) if describe_job else {})}
 
-    @router.get("/api/jobs/{job_id}")
+    @router.get(
+        "/api/jobs/{job_id}",
+        summary="轮询后台任务状态",
+        description="使用任务回执中的 job_id 或 status_url。失败时检查 error_code；成功后到相应业务结果接口取产物。",
+    )
     async def get_job(job_id: str):  # noqa: ANN202
         tenant_id = current_tenant_id()
         return _public(await _load(tenant_id, job_id))
 
-    @router.post("/api/jobs/{job_id}/cancel")
+    @router.post(
+        "/api/jobs/{job_id}/cancel",
+        summary="请求取消后台任务",
+        description="按 job_id 请求取消。请再次读取任务状态来确认是否已停止。",
+    )
     async def cancel_job(job_id: str):  # noqa: ANN202
         tenant_id = current_tenant_id()
         await _load(tenant_id, job_id)  # 404 before any write
@@ -123,7 +139,11 @@ def create_router(services=None, *, describe_job=None, task_process=None, **kwar
             return _public(await _load(tenant_id, job_id))
         return {"job_id": job_id, "status": status, "cancel_requested": True}
 
-    @router.post("/api/jobs/{job_id}/retry")
+    @router.post(
+        "/api/jobs/{job_id}/retry",
+        summary="重新排队后台任务",
+        description="对允许重试的任务按 job_id 请求重新入队，随后轮询任务状态。",
+    )
     async def retry_job(job_id: str):  # noqa: ANN202
         tenant_id = current_tenant_id()
         job = await _load(tenant_id, job_id)
@@ -141,7 +161,11 @@ def create_router(services=None, *, describe_job=None, task_process=None, **kwar
             raise HTTPException(status_code=409, detail="job is no longer failed")
         return {"job_id": job_id, "status": status}
 
-    @router.post("/api/jobs/session-analysis/resume")
+    @router.post(
+        "/api/jobs/session-analysis/resume",
+        summary="恢复待处理的会话分析",
+        description="用 limit 限制本次处理数量，响应的 resumed 表示实际恢复的数量。",
+    )
     async def resume_session_analysis(request: Request, limit: int = Query(24, ge=1, le=100)):
         require_tenant_admin(getattr(request.state, "console_user", None))
         async with tx.tenant_tx(current_tenant_id()) as conn:

@@ -18,6 +18,10 @@ Under **Evolution → System Prompt**, select an entry Agent. Edit its existing 
 
 New connections enable **Isolated MA True Replay** by default. Adjust it per connection under **Evolution Settings → Replay and Publication**. TE reads source runtime configuration and Vault references. Each case still needs the relevant materials and working tools. Cases that called a custom tool without an executor may be blocked. Check the Candidate's execution record for the outcome.
 
+The entry Agent defaults to the model recorded in each source Session. To override it, select the connection, refresh the model list, choose a version and save. The list intersects versions visible to the connection's MA key with the platform's published MA model versions. Visibility does not guarantee inference permission or quota. New isolated executions use the selected model with its defaults; child Agents, the judge and historical baselines are unchanged. Check the actual model ID in the execution snapshot. Select the source Session option to restore the default.
+
+When a connection required for Candidate validation has MA Replay turned off, the Candidate page disables starting or rerunning validation and names the connection. Follow the settings link to that connection, enable Replay, then return to the Candidate to run it. Past results remain readable. Changes confined to reference experience Markdown still allow lightweight checks.
+
 ## Confirm publication and bindings
 
 ModelArk is authoritative for MA Skill content and versions. Check **Session Intake → MA Collection → Publication History** for the result, then **Members and Skills** for the latest cloud version and the version bound to each target member. Existing Sessions retain their original configuration; new Sessions see the applied version.

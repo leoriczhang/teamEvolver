@@ -18,6 +18,7 @@ import { readableExperienceLinks } from "../experiencePaths";
 import PublicationRecord from "../PublicationRecord";
 import type { EvalResult,ReplaySide,WorkbenchChecklistReport } from "@/features/replay/api/client";
 import { recordedCandidateEvaluation, recordedStaticValidation, type Candidate, type CandidateFeedback } from "@/features/skills/api/client";
+import ReplayBlockerNotice from "./ReplayBlockerNotice";
 import { candidateBaseline } from "@/features/skills/provenance";
 import CandidateFeedbackControls from "@/features/skills/dashboard/CandidateFeedback";
 import CandidateExecutionSources from "./CandidateExecutionSources";
@@ -138,6 +139,9 @@ export default function CandidateModal({
   const activeEv = recordedCandidateEvaluation(activeCand === override && override ? override.evaluation : ev) ?? null;
   const publicationPending = publishing || activeCand?.publication_pending === true;
   const evaluationRunning = evaluating || activeCand?.review_status === "validating" && !publicationPending;
+  const blockers = cand && activeCand?.candidate_revision === cand.candidate_revision
+    ? cand.replay_blockers ?? activeCand?.replay_blockers : activeCand?.replay_blockers;
+  const replayBlocked = Boolean(blockers?.length);
 
   async function publish(mode: "auto" | "confirm") {
     if (!onPublish || publishing) return;
@@ -286,7 +290,7 @@ export default function CandidateModal({
       replayHtml = readOnly ? <Empty>暂无可展示的验证结果。</Empty> : (
         <div className="flex flex-wrap items-center gap-3 text-sm text-muted-foreground">
           <span>尚未验证。</span>
-          <Button size="sm" disabled={editing || saving} onClick={() => runEvaluate(false)}>开始验证</Button>
+          <Button size="sm" disabled={editing || saving || replayBlocked} onClick={() => runEvaluate(false)}>开始验证</Button>
         </div>
       );
     } else if (activeEv.status === "blocked") {
@@ -653,7 +657,7 @@ export default function CandidateModal({
             <Button
               variant="outline"
               size="sm"
-              disabled={evaluationRunning || publicationPending || editing}
+              disabled={evaluationRunning || publicationPending || editing || replayBlocked}
               onClick={() => {
                 setOverride(null);
                 onEvaluate(true, experienceOnly ? "auto" : "full_ab");
@@ -666,6 +670,7 @@ export default function CandidateModal({
             {readOnly ? "历史候选只读展示" : publicationPending ? "正在发布" : evaluationRunning ? "正在评估" : "已保存的评估结果"}
           </span>
         </div>}
+        {!readOnly && !publicationPending && !evaluationRunning && <ReplayBlockerNotice blockers={blockers} />}
         {presentation === "page" && jobId && <details className="candidate-history-disclosure"
           onToggle={event => setHistoryExpanded(event.currentTarget.open)}>
           <summary>历史回放批次</summary>

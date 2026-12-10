@@ -17,7 +17,11 @@ from team_skills.evolution.history import skill_payload
 from team_skills.evolution.publication_records import candidate_publication
 from team_skills.evolution.rebase import current_baseline, rebase_candidate
 from team_skills.evolution.repository import EvolutionRepository, digest, lock_key
-from team_skills.evolution.source_datasets import request_source_dataset, source_evaluation_inputs
+from team_skills.evolution.source_datasets import (
+    request_source_dataset,
+    source_evaluation_inputs,
+    validation_connections,
+)
 from team_skills.library.bundle import bundle_tree_sha256, decode_bundle_payload, encode_bundle_payload
 from team_skills.library.publication_policy import (
     REPLAY_REQUIRED,
@@ -139,6 +143,10 @@ async def submit_validation(conn, services, *, tenant_id: str, candidate_id: str
                         conn, item["skill_name"], item["base_version"], local=True,
                     ))
     lightweight = experience_only(baseline, bundle)
+    if mode == "evaluate" and not lightweight and (lookup := services.extras.get("ma_disabled_replay_connections")):
+        disabled = await lookup(conn)
+        if blocked := sorted(validation_connections(item) & disabled.keys()):
+            raise CandidateStateError("以下连接未开启 MA 回放：" + "、".join(disabled[k] for k in blocked))
     if mode == "auto" and actor == "evolution" and any(
         experience_path(path) and path in bundle for path in changed_paths(baseline, bundle)
     ):

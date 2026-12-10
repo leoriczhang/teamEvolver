@@ -29,7 +29,11 @@ def create_router(services):
     repo = ReplayRepository(services.tx)
     tx = services.tx
 
-    @router.get("/api/replay-artifacts/{content_hash}")
+    @router.get(
+        "/api/replay-artifacts/{content_hash}",
+        summary="下载回放证据文件",
+        description="从回放结果复制 content_hash，按 SHA-256 校验后返回二进制附件；内容不匹配返回 409。",
+    )
     async def artifact(content_hash: str):
         if not SHA256.fullmatch(content_hash):
             raise HTTPException(400, "Invalid artifact SHA-256")
@@ -45,7 +49,14 @@ def create_router(services):
             "ETag": f'"{content_hash}"', "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
         })
 
-    @router.post("/api/replays/{domain}", status_code=202)
+    @router.post(
+        "/api/replays/{domain}", status_code=202,
+        summary="提交 Skill 或 Memory 对照回放",
+        description=(
+            "domain 为 skill 或 memory。提交 subject_id、dataset、baseline、candidate、runtime，可带 options；"
+            "按回执等待后台执行。"
+        ),
+    )
     async def start(domain: str, request: Request):
         actor(request)
         raw = await body(request)
@@ -101,14 +112,22 @@ def create_router(services):
         except ERRORS as exc:
             raise error(exc) from exc
 
-    @router.get("/api/replays/skill")
+    @router.get(
+        "/api/replays/skill",
+        summary="查询候选的回放历史",
+        description="可传 candidate_id 筛选，通过 limit 和 offset 分页找到 run_id。",
+    )
     async def history(limit: int = 20, offset: int = 0, candidate_id: str = ""):
         async with tx.tenant_tx(current_tenant_id()) as conn:
             return await skill_history(
                 conn, services, limit=min(100, max(1, limit)), offset=max(0, offset), candidate_id=candidate_id,
             )
 
-    @router.get("/api/replays/{domain}/{run_id}")
+    @router.get(
+        "/api/replays/{domain}/{run_id}",
+        summary="查看一次回放的结果",
+        description="用 domain 和 run_id 查询；Skill 回放传 view=history 可查看候选历史证据。",
+    )
     async def detail(domain: str, run_id: str, view: str = ""):
         try:
             async with tx.tenant_tx(current_tenant_id()) as conn:
@@ -119,7 +138,11 @@ def create_router(services):
         except ERRORS as exc:
             raise error(exc) from exc
 
-    @router.get("/api/replays/{domain}/{run_id}/input")
+    @router.get(
+        "/api/replays/{domain}/{run_id}/input",
+        summary="核对回放的固定输入",
+        description="返回执行时保存的 spec、job 和 input_hash，用于确认本轮实际比较的内容。",
+    )
     async def fixed_input(domain: str, run_id: str):
         try:
             async with tx.tenant_tx(current_tenant_id()) as conn:

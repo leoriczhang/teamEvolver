@@ -82,11 +82,19 @@ def create_router(services=None, **kwargs) -> APIRouter:
         return {"job_id": rid, "task_id": rid, "status": "queued", "status_url": f"/api/jobs/{rid}",
                 "target_uri": record["target_uri"]}
 
-    @router.post("/api/aggregation/run", status_code=202)
+    @router.post(
+        "/api/aggregation/run", status_code=202,
+        summary="提交团队记忆聚合",
+        description="按当前租户设置创建后台聚合任务，响应的 task_id 可用于跟踪进度。",
+    )
     async def aggregation(request: Request):
         return await start(request)
 
-    @router.post("/api/memory/maintenance/run", status_code=202)
+    @router.post(
+        "/api/memory/maintenance/run", status_code=202,
+        summary="执行团队记忆维护",
+        description="提交一次后台维护任务，用回执查询状态，完成后查看 Memory 变更记录。",
+    )
     async def maintenance(request: Request):
         return await start(request, maintenance=True)
 
@@ -97,13 +105,21 @@ def create_router(services=None, **kwargs) -> APIRouter:
                 "created_at": row["created_at"], "finished_at": row["finished_at"],
                 "config_revision": row["input"]["config_revision"]}
 
-    @router.get("/api/aggregation/runs")
+    @router.get(
+        "/api/aggregation/runs",
+        summary="查看记忆聚合运行记录",
+        description="从 runs 选择 task_id，继续查询该次执行的状态和目标。",
+    )
     async def runs(request: Request):
         admin(request)
         async with services.tx.tenant_tx(current_tenant_id()) as conn:
             return {"runs": [await present(conn, row) for row in await repo.list(conn)]}
 
-    @router.get("/api/aggregation/status/{task_id}")
+    @router.get(
+        "/api/aggregation/status/{task_id}",
+        summary="读取一次记忆聚合的状态",
+        description="使用任务回执中的 task_id 定位运行记录，核对目标和进展。",
+    )
     async def status(task_id: str, request: Request):
         admin(request)
         try:
@@ -112,28 +128,44 @@ def create_router(services=None, **kwargs) -> APIRouter:
         except KeyError as exc:
             raise HTTPException(404, str(exc)) from exc
 
-    @router.get("/api/memory/maintenance/status")
+    @router.get(
+        "/api/memory/maintenance/status",
+        summary="查看最近一次记忆维护",
+        description="有运行记录时返回最近状态，没有记录时返回 idle。",
+    )
     async def maintenance_status(request: Request):
         admin(request)
         async with services.tx.tenant_tx(current_tenant_id()) as conn:
             rows = [r for r in await repo.list(conn) if r["input"]["pipeline"] == "maintenance"]
             return await present(conn, rows[0]) if rows else {"status": "idle"}
 
-    @router.get("/api/memory/maintenance/dry-run")
+    @router.get(
+        "/api/memory/maintenance/dry-run",
+        summary="预览记忆维护配置",
+        description="返回当前 config 和 config_revision；该读取操作不会启动维护。",
+    )
     async def dry_run(request: Request):
         admin(request)
         async with services.tx.tenant_tx(current_tenant_id()) as conn:
             module = await configs.read_tenant_module(conn, "memory")
         return {"config": module.config, "config_revision": module.revision}
 
-    @router.get("/api/aggregation/settings")
+    @router.get(
+        "/api/aggregation/settings",
+        summary="读取记忆聚合策略",
+        description="返回当前租户的 Memory 模块设置，供核对聚合和维护参数。",
+    )
     async def settings(request: Request):
         admin(request)
         async with services.tx.tenant_tx(current_tenant_id()) as conn:
             config = await load_memory_config(configs, conn)
         return settings_payload(config)
 
-    @router.post("/api/aggregation/settings")
+    @router.post(
+        "/api/aggregation/settings",
+        summary="保存记忆聚合策略",
+        description="提交设置改动，返回更新后的配置与版本，供后续任务使用。",
+    )
     async def save_settings(request: Request):
         admin(request)
         value = await body(request)
@@ -168,7 +200,11 @@ def create_router(services=None, **kwargs) -> APIRouter:
             raise HTTPException(409, str(exc)) from exc
         return settings_payload(MemoryModuleConfig(revision=revision, config=updated))
 
-    @router.get("/api/memory/changes")
+    @router.get(
+        "/api/memory/changes",
+        summary="查看团队记忆变更",
+        description="返回近期 changes；从记录取 change_id 发起或查询针对该变更的 True Replay。",
+    )
     async def changes(request: Request, limit: int = 100):
         admin(request)
         if not 1 <= limit <= 500:

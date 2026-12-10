@@ -13,12 +13,12 @@ SID = "sesn-owned"
 MODEL = {"id": EP, "provider": "ark_net", "protocol": "openai_responses", "base_url": BYOK_MODEL_URL}
 
 
-@pytest.mark.parametrize("case", ["matching", "different_ep", "wrong_target", "wrong_owner", "wrong_origin"])
+@pytest.mark.parametrize("case", ["matching", "different_ep", "wrong_target", "wrong_owner", "wrong_origin", "native"])
 def test_replay_model_header_is_limited_to_owned_matching_session(case):
     ref = "sref_local"
     token = "fake-model-credential"
     record = {
-        "config": {"replay_model_secret_refs": {EP: ref}},
+        "config": {"replay_model_secret_refs": {EP: ref}, "replay_model_id": "new-model" if case == "native" else ""},
         "agent_graph": {"entry_agent_id": "root", "agents": {"root": {
             "model": {**MODEL, "id": "ep-other" if case == "different_ep" else EP},
         }}},

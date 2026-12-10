@@ -6,6 +6,7 @@ import { followMAJob, maConnection, maConnections, saveConnection, type MAConnec
 import ReplayResources from "@/features/ma/ReplayResources";
 import type { ReplayAdapterInfo } from "@/features/replay/api/client";
 import EvolutionPolicy from "./EvolutionPolicy";
+import ReplayModelSelect from "./ReplayModelSelect";
 
 const adapterPath = "/api/replay-adapter";
 const selectClass = "h-9 w-full max-w-md rounded-md border border-border bg-background px-2 text-sm";
@@ -58,7 +59,7 @@ function ReplayAdapter() {
 
 function MAReplay() {
   const [connections, setConnections] = useState<MAConnection[]>([]);
-  const [selected, setSelected] = useState("");
+  const [selected, setSelected] = useState(() => new URLSearchParams(window.location.search).get("connection_id") || "");
   const [detail, setDetail] = useState<MAConnection>();
   const [next, setNext] = useState("");
   const [error, setError] = useState("");
@@ -95,14 +96,14 @@ function MAReplay() {
     return () => { current = false; };
   }, [selected]);
 
-  async function toggle() {
+  async function update(fields: Record<string, unknown>) {
     if (!detail || detail.connection_id !== selected || busy) return;
     const controller = new AbortController();
     action.current = controller;
     setBusy(true); setError(""); setProgress("");
     try {
       const result = await saveConnection({
-        expected_revision: detail.revision, replay_enabled: !detail.config.replay_enabled,
+        expected_revision: detail.revision, ...fields,
       }, selected);
       if (controller.signal.aborted) return;
       if ("job_id" in result) {
@@ -129,14 +130,19 @@ function MAReplay() {
         <select className={selectClass} aria-label="回放的 MA 连接" value={selected} disabled={busy} onChange={event => {
           setError(""); setSelected(event.target.value);
         }}>
+          {selected && !connections.some(item => item.connection_id === selected) &&
+            <option value={selected}>{current?.config.display_name || selected}</option>}
           {connections.map(item => <option key={item.connection_id} value={item.connection_id}>{item.config.display_name}</option>)}
         </select>
         {next && <Button variant="outline" disabled={loadingList || busy} onClick={() => void load(next)}>更多连接</Button>}
       </div> : !error && <p role="status" className="text-muted-foreground">{loadingList ? "正在读取 MA 连接…" : "当前租户没有 MA 连接。"}</p>}
       {current && <label className="flex items-center gap-2">
-        <input type="checkbox" disabled={busy} checked={current.config.replay_enabled} onChange={() => void toggle()} />启用隔离 MA True Replay
+        <input type="checkbox" disabled={busy} checked={current.config.replay_enabled}
+          onChange={() => void update({ replay_enabled: !current.config.replay_enabled })} />启用隔离 MA True Replay
       </label>}
       {current?.config.replay_enabled && <ReplayResources connection={current} />}
+      {current && <ReplayModelSelect key={current.connection_id} connection={current}
+        busy={busy} save={model => void update({ replay_model_id: model })} />}
       {progress && <p role="status">{progress}</p>}
       {error && <div role="alert" className="flex flex-wrap items-center gap-2 text-destructive">
         {error}<Button size="sm" variant="outline" disabled={busy || loadingList} onClick={() => {
