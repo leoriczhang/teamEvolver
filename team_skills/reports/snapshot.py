@@ -1,24 +1,20 @@
 """Schedule and freeze a tenant's daily report at the Beijing cutoff."""
 
 import json
-import logging
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
-
-from openai import APIError
 
 from team_replay.history import daily_replay_evidence
 from team_skills.commands import enqueue_command
 from team_skills.evolution.model import model_for
 from team_skills.evolution.repository import EvolutionRepository
 from team_skills.reports.queries import DailyReportQueries
-from team_skills.reports.summary import brief_inputs, summarize, summarize_brief
+from team_skills.reports.summary import brief_inputs, summarize_brief
 from teamEvolver.runtime import HandlerResult
 
 BEIJING = ZoneInfo("Asia/Shanghai")
 CUTOFF = time(23)
 OPERATION = "daily_report_snapshot"
-logger = logging.getLogger(__name__)
 
 
 def command_id(day):
@@ -78,26 +74,16 @@ async def run_snapshot(task, services, payload):
     report = {"start": payload["start"], "end": payload["end"], "replay_start": replay_start.isoformat(),
               "events": events, "replays": runs}
     model = None
-    if files or notes or runs:
+    if files or notes:
         model = await model_for(services, tenant, payload["model"])
     report["brief"] = {
         **await summarize_brief(model, files, notes, read_bodies),
         "historical_incomplete": incomplete,
     }
-    if runs:
-        try:
-            report["summary"] = {"groups": await summarize(model, runs)}
-        except (APIError, TimeoutError, RuntimeError, ValueError) as error:
-            logger.warning("daily_report.replay_summary_unavailable tenant=%s task=%s error=%s",
-                           tenant, task.task_id, type(error).__name__)
     for event in events:
         if event["prompt_changes"] is not None:
             event["prompt_changes"].pop("brief_evidence", None)
-    for run in runs:
-        for case in run["cases"]:
-            case.pop("checks")
-
-    # Persist the evidence and summaries together after all model work finishes.
+    # Persist the evidence and brief together after all model work finishes.
     report = json.loads(json.dumps(report, default=lambda value: value.isoformat()))
     async with services.tx.tenant_tx(tenant) as conn:
         await services.tasks.require_current(conn, task)

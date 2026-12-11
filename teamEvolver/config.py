@@ -7,10 +7,10 @@ VOLCENGINE_OPENVIKING_ENDPOINT = "https://api.vikingdb.cn-beijing.volces.com/ope
 # https://docs.openviking.ai server quickstart — Uvicorn binds :1933).
 LOCAL_OPENVIKING_ENDPOINT = "http://localhost:1933"
 TEAM_SKILL_ROOT_PREFIX = "team-skill-evolver"
-DEFAULT_LLM_API_BASE = "https://api.openai.com/v1"
-DEFAULT_LLM_MODEL_ID = "gpt-4o-mini"
+DEFAULT_LLM_API_BASE = "https://ark.cn-beijing.volces.com/api/v3"
+DEFAULT_LLM_MODEL_ID = "doubao-seed-evolving"
 DEFAULT_LLM_API_MODE = "chat"
-DEFAULT_LLM_MAX_TOKENS = 16384
+DEFAULT_LLM_MAX_TOKENS = 65_536
 DEFAULT_LLM_TEMPERATURE = 0.4
 
 def resolve_viking_endpoint(deployment: str, endpoint: str = "") -> str:

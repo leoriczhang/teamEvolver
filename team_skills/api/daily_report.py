@@ -29,7 +29,10 @@ def create_router(services):
         tenant_id = current_tenant_id()
         async with services.tx.tenant_tx(tenant_id) as conn:
             command = await repo.command(conn, command_id(day))
-        return {"tenant_id": tenant_id, "day": day, "timezone": BEIJING.key,
-                "report": command["result"] if command else None}
+        report = command["result"] if command else None
+        if report is not None:
+            # Old archives can contain the retired replay summary.
+            report = {key: value for key, value in report.items() if key != "summary"}
+        return {"tenant_id": tenant_id, "day": day, "timezone": BEIJING.key, "report": report}
 
     return router

@@ -6,6 +6,7 @@ import json
 from hashlib import sha256
 from typing import Any, Optional
 
+from teamEvolver.config import DEFAULT_LLM_MAX_TOKENS
 from teamEvolver.prompts.replay import templates as replay
 from teamEvolver.prompts.sessions import analysis as session_analysis
 from teamEvolver.prompts.skills import evolution as skill_evolution
@@ -161,7 +162,6 @@ _STAGE_CATALOG: dict[str, dict[str, Any]] = {
         # One merged call carries classification + summary + full judge JSON;
         # keep the budget high so reasoning models do not truncate the combined
         # tagged output.
-        "max_tokens": 32768,
         "variables": [
             "full session trajectory",
             "interactions, tool calls, artifacts",
@@ -183,7 +183,6 @@ _STAGE_CATALOG: dict[str, dict[str, Any]] = {
         "temperature": 0.1,
         # Each bounded batch returns one JSON object covering every supplied
         # trace; the payload carries per-trace signals, not full artifacts.
-        "max_tokens": 8192,
         "variables": [
             "per-trace prompt/response/score",
             "tool errors per trace",
@@ -202,7 +201,6 @@ _STAGE_CATALOG: dict[str, dict[str, Any]] = {
         "default": skill_evolution.EVOLVE_FROM_SESSIONS_TEMPLATE,
         "injects_shared_blocks": True,
         "temperature": 0.4,
-        "max_tokens": 16384,
         "variables": [
             "{skill_name}",
             "round-1 session index card (one line per session)",
@@ -225,7 +223,6 @@ _STAGE_CATALOG: dict[str, dict[str, Any]] = {
         "default": skill_evolution.CREATE_FROM_SESSIONS_TEMPLATE,
         "injects_shared_blocks": True,
         "temperature": 0.4,
-        "max_tokens": 16384,
         "variables": [
             "round-1 session index card (one line per session)",
             "cross-cycle evidence",
@@ -245,7 +242,6 @@ _STAGE_CATALOG: dict[str, dict[str, Any]] = {
         "default": skill_evolution.MERGE_SKILL_SYSTEM,
         "injects_shared_blocks": False,
         "temperature": 0.3,
-        "max_tokens": 8192,
         "variables": ["Version A (existing skill)", "Version B (incoming skill)"],
         "description": "同名技能两个进化版本冲突时，按合并原则自检后输出合并版本。",
     },
@@ -257,7 +253,6 @@ _STAGE_CATALOG: dict[str, dict[str, Any]] = {
         "default": replay.SYNTHESIZE_SYSTEM,
         "injects_shared_blocks": False,
         "temperature": 0.3,
-        "max_tokens": 16384,
         "variables": [
             "{case_count}",
             "{min_requirements}",
@@ -276,7 +271,6 @@ _STAGE_CATALOG: dict[str, dict[str, Any]] = {
         "default": replay.JUDGE_SYSTEM,
         "injects_shared_blocks": False,
         "temperature": 0.0,
-        "max_tokens": 8192,
         "variables": ["checklist", "interactions", "tool trajectory", "workspace artifacts"],
         "description": "逐条核验真回放结果是否满足 Checklist；只允许依据可观察证据判定。",
     },
@@ -310,6 +304,13 @@ def _load_stage_settings(config=None):
     return dict((config if config is not None else settings() or {}).get("stage_settings", {}))
 
 
+def _default_output_tokens(config=None):
+    from .context import settings
+
+    effective = config if config is not None else settings() or {}
+    return int((effective.get("model") or {}).get("max_tokens") or DEFAULT_LLM_MAX_TOKENS)
+
+
 def stage_call_options(stage_id: str, config: Any = None) -> dict[str, Any]:
     """Return live model and sampling kwargs for one stage.
 
@@ -325,7 +326,7 @@ def stage_call_options(stage_id: str, config: Any = None) -> dict[str, Any]:
         "temperature": float(
             override.get("temperature", entry["temperature"])
         ),
-        "max_tokens": int(override.get("max_tokens", entry["max_tokens"])),
+        "max_tokens": int(override.get("max_tokens", _default_output_tokens(config))),
     }
     model = str(override.get("model") or "").strip()
     if model:
@@ -459,7 +460,7 @@ def _runtime_display(stage_id, config):
         "temperature": runtime["temperature"], "max_tokens": runtime["max_tokens"],
         "model": runtime.get("model", ""), "base_url": runtime.get("base_url", ""),
         "api_key_present": bool(stage_settings.get(stage_id, {}).get("secret_ref")),
-        "default_temperature": float(entry["temperature"]), "default_max_tokens": int(entry["max_tokens"]),
+        "default_temperature": float(entry["temperature"]), "default_max_tokens": _default_output_tokens(config),
         "settings_overridden": stage_id in stage_settings,
     }
 

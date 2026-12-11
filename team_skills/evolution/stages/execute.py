@@ -67,7 +67,6 @@ def _effective_system(stage_id: str, fallback: str) -> str:
 def _stage_call_options(
     stage_id: str,
     *,
-    max_tokens: int,
     temperature: float,
 ) -> dict[str, Any]:
     try:
@@ -75,7 +74,7 @@ def _stage_call_options(
 
         return stage_call_options(stage_id)
     except Exception:  # noqa: BLE001 - retain stable stage defaults
-        return {"max_tokens": max_tokens, "temperature": temperature}
+        return {"temperature": temperature}
 
 
 async def execute_merge(
@@ -96,7 +95,7 @@ async def execute_merge(
         evolution_context=evolution_context,
         system_prompt=_effective_system("merge", _MERGE_SKILL_SYSTEM) + CANDIDATE_CONSOLIDATION_RULE,
         merge_versions=(existing_skill, incoming_skill),
-        call_options=_stage_call_options("merge", max_tokens=8192, temperature=0.3),
+        call_options=_stage_call_options("merge", temperature=0.3),
         trace_kwargs=_llm_trace_kwargs("merge_skill", skill_name=skill_name),
         debug_stem=(skill_name or "merge_skill").replace("/", "_"),
     )
@@ -213,11 +212,7 @@ async def evolve_skill_from_sessions(
         existing_skill_names=existing_skill_names,
         evolution_context=evolution_context,
         candidate_reader=candidate_reader,
-        call_options=_stage_call_options(
-            "evolve_skill",
-            max_tokens=16384,
-            temperature=0.4,
-        ),
+        call_options=_stage_call_options("evolve_skill", temperature=0.4),
         trace_kwargs=_llm_trace_kwargs(
             "evolve_skill", skill_name=skill_name, sessions=sessions
         ),
@@ -252,11 +247,7 @@ async def create_skill_from_sessions(
         evolution_context=evolution_context,
         library_reader=library_reader,
         candidate_reader=candidate_reader,
-        call_options=_stage_call_options(
-            "create_skill",
-            max_tokens=16384,
-            temperature=0.4,
-        ),
+        call_options=_stage_call_options("create_skill", temperature=0.4),
         trace_kwargs=_llm_trace_kwargs("create_skill", sessions=sessions),
         debug_stem="no_skill",
     )

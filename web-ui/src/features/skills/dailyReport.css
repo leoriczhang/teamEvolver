@@ -55,15 +55,6 @@
 .te-daily thead th { background: var(--wash); }
 .te-daily tbody th { font-weight: 550; }
 .te-daily tbody tr:last-child > * { border-bottom: 0; }
-.te-daily-summary { display: grid; gap: 10px; margin-top: 12px; }
-.te-daily-summary > article {
-  border: 1px solid var(--edge); border-inline-start: 4px solid var(--signal);
-  border-radius: 10px; padding: 12px 14px;
-}
-.te-daily-summary > article[data-category="regressed"] { border-inline-start-color: #9a4e39; }
-.te-daily-summary > article[data-category="unresolved"] { border-inline-start-color: var(--amber); }
-.te-daily-finding { border-top: 1px solid var(--edge); margin-top: 8px; padding-top: 8px; }
-.te-daily-proof { border-inline-start: 2px solid var(--edge); margin-top: 8px; padding-inline-start: 10px; }
 @media print {
   .te-daily { max-width: none; }
   .te-daily-cover { print-color-adjust: exact; }

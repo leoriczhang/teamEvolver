@@ -63,7 +63,11 @@ class EvidenceStageTimeout(TimeoutError):
 
 
 class PlanningDeferred(Exception):
-    """A planner ran out of time; retry its inputs without discarding drafts."""
+    """Retry the affected Skill group without discarding drafts or rerunning siblings."""
+
+
+class CandidateChangedDuringPlanning(PlanningDeferred):
+    """The live Candidate no longer matches the proposal's input."""
 
 
 def _check_formal_bundle(before, after, published):
@@ -145,7 +149,7 @@ async def _prepare_branch(task, services, *, name, planning, current, names, con
             )
             material["_pending_inputs"] = inputs
             material["_target_base_version"] = target["base_version"]
-            material["_target_candidate_revision"] = target["revision"]
+            material["_target_candidate"] = (target["candidate_id"], target["revision"])
             async with services.tx.tenant_tx(task.tenant_id) as conn:
                 library = SkillLibraryRepository(services.tx)
                 head = await library.get_skill(conn, target["skill_name"])
@@ -174,7 +178,7 @@ async def _prepare_branch(task, services, *, name, planning, current, names, con
             proposed = {**current, **proposed, "name": name}
             if result["action"] == DecisionAction.OPTIMIZE_DESC:
                 proposed["content"] = current["content"]
-        target_bundle, target_editable, target_version, target_revision = working_bundle, editable, None, 0
+        target_bundle, target_editable, target_version, target_candidate = working_bundle, editable, None, (None, 0)
         target_published = working_bundle if published is None else published
         target_reset_at = None
         if not current and proposed.get("name") in names:
@@ -190,7 +194,7 @@ async def _prepare_branch(task, services, *, name, planning, current, names, con
                 if target_live:
                     if target_live["status"] == "validating":
                         raise CandidateStateError("selected existing Skill Candidate is validating")
-                    target_revision = target_live["revision"]
+                    target_candidate = (target_live["candidate_id"], target_live["revision"])
                     if not await is_operator_methodology_seed(candidates, conn, target_live):
                         target_bundle = await candidates.read_bundle(conn, target_live["candidate_id"])
                         if experience_only(target_published, target_bundle):
@@ -216,7 +220,7 @@ async def _prepare_branch(task, services, *, name, planning, current, names, con
                      "agent_audit": result.get("agent_audit")}, None, {}, {})
         if target_version is not None:
             material["_target_base_version"] = target_version
-            material["_target_candidate_revision"] = target_revision
+            material["_target_candidate"] = target_candidate
             material["_target_reset_at"] = target_reset_at
             if target_head.get("backend") == "managed-agents":
                 material["_baseline_bundle"] = encode_bundle_payload(target_published)
@@ -433,7 +437,7 @@ class LLMSkillPlanner:
                              if contract else "")
             proposal = await plan_owned_failure(
                 self.llm, name, current, findings,
-                call_options=_stage_call_options("evolve_skill", max_tokens=4096, temperature=0.2),
+                call_options=_stage_call_options("evolve_skill", temperature=0.2),
                 trace_kwargs=_llm_trace_kwargs("owned_failure_repair", skill_name=name, sessions=sessions),
                 **({"source_prompt_context": source_prompt} if source_prompt else {}),
             )
@@ -809,9 +813,10 @@ async def _cycle(task, services, p, config, planner, case_synthesizer, payloads,
                     await cands.lock_merge_inputs(conn, tenant_id=task.tenant_id, inputs=merge_inputs)
                 # A human edit while the model worked invalidates this proposal.
                 latest = await cands.live_for_skill(conn, material["name"])
-                expected_candidate = material.get("_target_candidate_revision", live["revision"] if live else 0)
-                if (latest["revision"] if latest else 0) != expected_candidate:
-                    raise CandidateStateError("candidate changed while the planner was running")
+                expected_candidate = material.get("_target_candidate", (live["candidate_id"], live["revision"])
+                                                  if live else (None, 0))
+                if ((latest["candidate_id"], latest["revision"]) if latest else (None, 0)) != expected_candidate:
+                    raise CandidateChangedDuringPlanning("candidate changed while the planner was running")
                 if await is_operator_methodology_seed(cands, conn, latest):
                     if latest["status"] != "open":
                         raise CandidateStateError("operator methodology seed is still validating")

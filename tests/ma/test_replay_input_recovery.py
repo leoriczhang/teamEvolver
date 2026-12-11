@@ -94,3 +94,40 @@ def test_material_download_retries_temporary_failures_without_credentials(monkey
 
     assert asyncio.run(run()) == b"original"
     assert len(attempts) == 3
+
+
+def test_mounted_file_requests_fresh_download_links_without_leaking_ark_authorization(monkeypatch):
+    raw = b"original jpeg bytes"
+    calls = []
+
+    def respond(request):
+        calls.append(request.url.host)
+        if request.url.host == "ma.example":
+            assert request.headers["x-ark-presignedurl-expiresafter"] == "86400"
+            assert request.headers["authorization"] == "Bearer secret"
+            generation = calls.count("ma.example")
+            return httpx.Response(200, json={
+                "id": "file-original", "bytes": len(raw), "filename": "photo.jpg", "mime_type": "image/jpeg",
+                "download_url": f"https://media.example/file?generation={generation}",
+            })
+        assert "authorization" not in request.headers
+        return (httpx.Response(403) if request.url.params["generation"] == "1"
+                else httpx.Response(200, content=raw))
+
+    async def save(*args):
+        return {"object_ref": "archive", "sha256": hashlib.sha256(raw).hexdigest(), "size": len(raw)}
+
+    monkeypatch.setattr("team_ma.collection.save_object", save)
+
+    async def run():
+        async with MAClient("https://ma.example", "secret", transport=httpx.MockTransport(respond)) as client:
+            return await materials(client, [], SimpleNamespace(), "tenant", [
+                {"type": "file", "file_id": "file-original", "mount_path": "/mnt/session/uploads/photo.jpg"},
+            ])
+
+    items, missing = asyncio.run(run())
+    assert missing == [] and len(items) == 1
+    assert items[0]["original_file_id"] == "file-original"
+    assert base64.b64decode(items[0]["content_b64"]) == raw
+    assert "download_url" not in items[0]
+    assert calls == ["ma.example", "media.example", "ma.example", "media.example"]

@@ -55,6 +55,7 @@ def branch(monkeypatch):
         live_for_skill=AsyncMock(return_value=None),
         published_for_head=AsyncMock(return_value=None),
         record_experience_batch=AsyncMock(),
+        record_topic_changes=AsyncMock(),
         create=AsyncMock(return_value={"candidate_id": "candidate", "revision": 1, "status": "open", "detail": {}}),
     )
     monkeypatch.setattr(cycle, "EvolutionRepository", lambda tx: repo)
@@ -150,6 +151,23 @@ def proposal():
         "skill": {"name": "new-skill", "description": "Use for shared tasks", "content": "Reusable steps"},
         "evidence_classification": {"team_skill": [{"claim": "candidate-only claim"}]},
     }
+
+
+@pytest.mark.asyncio
+async def test_candidate_updated_during_planning_retries_only_its_group(branch, monkeypatch):
+    enqueue = AsyncMock()
+    monkeypatch.setattr(cycle, "enqueue_command", enqueue)
+    branch.candidates.live_for_skill.side_effect = [
+        None, {"candidate_id": "concurrent", "revision": 1, "status": "open", "detail": {}},
+    ]
+    await branch.run(AsyncMock(return_value=proposal()), AsyncMock(return_value=[]),
+                     payload={"config_revision": 1})
+    result = branch.repo.finish.await_args.args[-1]
+    assert result["status"] == "partial"
+    assert result["evolutions"][0]["action"] == "planning_deferred"
+    assert enqueue.await_args.kwargs["payload"]["retry_groups"] == {cycle.NO_SKILL_KEY: ["s1", "s2"]}
+    branch.candidates.create.assert_not_awaited()
+    assert branch.repo.consume.await_args.kwargs["sessions"] == []
 
 
 @pytest.mark.asyncio

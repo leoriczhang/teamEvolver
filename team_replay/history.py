@@ -57,7 +57,7 @@ def _assessed(side):
 
 
 def report_replay(row):
-    """Project only finalized, like-for-like requirement observations for the daily report."""
+    """Project metrics for finalized replay pairs with comparable checklist evidence."""
     result = row["result"] or {}
     replay = result.get("replay") or result
     if not row["finished_at"] or replay.get("status") != "evaluated":
@@ -108,8 +108,6 @@ def report_replay(row):
         cases.append({
             "case_id": case_id, "title": (case.get("metadata") or {}).get("name"),
             "baseline": sides[0], "candidate": sides[1],
-            "checks": [{"text": a[key]["text"], "before": a[key]["satisfied"], "after": b[key]["satisfied"],
-                        "before_evidence": a[key]["evidence"], "after_evidence": b[key]["evidence"]} for key in a],
         })
     baseline = (branches.get("baseline") or {}).get("revision") or (job.get("baseline_ref") or {}).get("revision")
     baseline_versions = metadata.get("skill_versions") or (

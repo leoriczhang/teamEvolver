@@ -26,11 +26,6 @@ type Replay = {
   members: { skill_name: string; candidate_id?: string; revision?: number | string }[];
   cases: { case_id: string; title?: string; baseline?: ReplaySide; candidate?: ReplaySide }[];
 };
-type Category = "regressed" | "unresolved" | "retained" | "improved";
-type Summary = {
-  groups: Record<Category, { title: string; finding: string; case_count: number;
-    evidence: { run_id: string; case_id: string; case: string; requirement: string; before: string; after: string }[] }[]>;
-};
 type BriefChange = { event_key: string; skill: string; path: string; action: string; text: string };
 type BriefExperience = { event_key: string; skill: string; path: string; text: string | null };
 type Brief = {
@@ -41,7 +36,6 @@ type Brief = {
 };
 type Report = {
   day: string; tenant_id: string; start: string; end: string; replay_start: string; events: Activity[]; replays: Replay[];
-  summary?: Summary;
   brief: Brief;
 };
 const MIN_DAY = "2000-01-01";
@@ -224,55 +218,6 @@ function ReplayResult({ run }: { run: Replay }) {
   </article>;
 }
 
-const summaryLabels: [Category, string, string][] = [
-  ["regressed", "改动后退步", "基线满足 → 候选未满足"],
-  ["unresolved", "仍未解决", "基线与候选均未满足"],
-  ["retained", "两侧持续满足", "基线与候选均满足"],
-  ["improved", "改动后补齐", "基线未满足 → 候选满足"],
-];
-
-function ReplaySummary({ report }: { report: Report }) {
-  const byRun = new Map(report.replays.map(run => [run.run_id, run]));
-  return <section id="daily-summary">
-    <h2><span>03</span> AI 回放结论</h2>
-    <p className="te-daily-note">按同一份验收清单对照基线与候选；基线可能是上一版 Skill，也可能是历史原会话。单例只说明该用例两侧的表现。</p>
-    {!report.replays.length ? <p className="te-daily-empty">这两天没有证据完整的已完成回放。</p>
-      : !report.summary ? <p className="te-daily-empty">本期没有保存 AI 总结，可直接查看下方的回放对照。</p>
-          : <div className="te-daily-summary">{summaryLabels.map(([category, label, legend]) => {
-            const groups = report.summary!.groups[category];
-            if (category === "improved" && !groups.length) return null;
-            return <article key={category} data-category={category}>
-              <h3>{label} <span className="te-daily-tag">{groups.length} 项</span></h3>
-              <p className="te-daily-note">{legend}</p>
-              {groups.length > 0 && <details><summary>展开结论</summary>
-                {groups.map((group, i) => <div key={i} className="te-daily-finding">
-                <strong>{group.title}</strong>
-                {category === "retained" && <span className="te-daily-note"> · {group.case_count > 1
-                  ? `${group.case_count} 个独立用例均满足` : "仅在单个用例验证"}</span>}
-                <p>{group.finding}</p>
-                <details><summary>查看验收证据 · {group.evidence.length} 条</summary>
-                  {group.evidence.map((proof, j) => {
-                    const run = byRun.get(proof.run_id);
-                    const item = run?.cases.find(value => value.case_id === proof.case_id);
-                    const versions = Object.entries(run?.baseline_versions || {})
-                      .map(([name, version]) => `${name} v${version}`).join("、");
-                    const before = item?.baseline?.source === "original_session" ? "原会话" : versions || "基线";
-                    const after = run?.members.map(m => `${m.skill_name}${m.revision != null ? ` r${m.revision}` : ""}`).join("、");
-                    return <div className="te-daily-proof" key={j}>
-                      <a href={`#case-${proof.run_id}:${proof.case_id}`}>{proof.case} · 回放对照 ↘</a>
-                      <p className="te-daily-note">验收要求：{proof.requirement}</p>
-                      <p><b>{before}：</b>{proof.before}</p>
-                      <p><b>{after || "候选"}：</b>{proof.after}</p>
-                    </div>;
-                  })}
-                </details>
-                </div>)}
-              </details>}
-            </article>;
-          })}</div>}
-  </section>;
-}
-
 export function ReportDocument({ report }: { report: Report }) {
   const published = report.events.filter(item => item.kind === "published");
   const candidates = report.events.filter(item => item.kind === "candidate");
@@ -283,13 +228,12 @@ export function ReportDocument({ report }: { report: Report }) {
       <p>{report.day} 日报 · {fmtDate(report.start)} 至 {fmtDate(report.end)}（北京时间）</p>
       <p className="te-daily-lead">{published.length} 个发布版本 · {candidates.length} 个归并后候选 · {report.replays.length} 个回放对照</p>
       <nav aria-label="日报目录"><a href="#daily-skills">01 Skill 改动简报</a><a href="#daily-experiences">02 经验摘要</a>
-        <a href="#daily-summary">03 AI 回放结论</a><a href="#daily-replays">04 回放对照</a></nav>
+        <a href="#daily-replays">03 回放对照</a></nav>
     </header>
     <SkillBrief report={report} />
     <ExperienceBrief report={report} />
-    <ReplaySummary report={report} />
     <section id="daily-replays">
-      <h2><span>04</span> 回放会话对照</h2>
+      <h2><span>03</span> 回放会话对照</h2>
       <p className="te-daily-note">按完成时间统计：{fmtDate(report.replay_start)} 至 {fmtDate(report.end)}。— 表示指标没有记录。</p>
       {!report.replays.length && <p className="te-daily-empty">这个窗口没有证据完整的已完成回放。</p>}
       {report.replays.length > 0 && <details><summary>展开 {report.replays.length} 个回放的左右对照</summary>

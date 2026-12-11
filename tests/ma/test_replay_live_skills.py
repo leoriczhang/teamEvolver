@@ -70,3 +70,19 @@ def test_online_replay_pins_current_peer_even_if_its_online_binding_is_fixed_to_
         assert not await replay_live_skills.check_live_skills(None, "tenant", evidence)
 
     asyncio.run(run())
+
+
+def test_replay_preserves_ark_skills_added_to_the_archived_session():
+    archived = {"type": "ark", "skill_id": "archived-platform-skill", "version": "1"}
+    custom = {"type": "custom", "skill_id": "studio", "version": "2"}
+    live = {**custom, "version": "4", "use_latest": True}
+    graph = {"entry_agent_id": "entry", "agents": {"entry": {"skills": [custom, archived]}}}
+    current = {"entry_agent_id": "entry", "agents": {"entry": {"skills": [live]}}}
+    record = {"agent_graph": graph, "environment": {"config": {}}, "target_agents": ["entry"]}
+
+    fixed = replay_live_skills.apply_live_skills(record, current, {"studio": 5})
+
+    assert fixed["execution_agent_graph"]["agents"]["entry"]["skills"] == [
+        {**custom, "version": "5"}, archived,
+    ]
+    assert fixed["agent_graph"]["agents"]["entry"]["skills"] == [custom, archived]

@@ -101,6 +101,11 @@ def apply_live_skills(record, current, versions):
     graph = copy.deepcopy(historical)
     for key, agent in graph["agents"].items():
         refs = copy.deepcopy(current["agents"][key].get("skills") or [])
+        # Ark can attach a built-in Skill to the Session only. Keep that
+        # archived control when the live Agent's Skill list omits it.
+        ark_ids = {ref.get("skill_id") for ref in refs if ref.get("type") == "ark"}
+        refs.extend(ref for ref in agent.get("skills") or []
+                    if ref.get("type") == "ark" and ref.get("skill_id") not in ark_ids)
         for ref in refs:
             if ref.get("type") == "custom":
                 ref["version"] = str(versions[ref["skill_id"]])

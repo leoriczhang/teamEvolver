@@ -100,7 +100,7 @@ def _trace_analyze_call_options() -> dict[str, Any]:
 
         return stage_call_options("analyze_trace_badcase")
     except Exception:  # noqa: BLE001 - retain stable defaults if settings corrupt
-        return {"max_tokens": 8192, "temperature": 0.1}
+        return {"temperature": 0.1}
 
 
 # ------------------------------------------------------------------ #

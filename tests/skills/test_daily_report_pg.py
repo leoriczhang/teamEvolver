@@ -140,11 +140,7 @@ def test_daily_report_preserves_revision_evidence_and_beijing_tenant_scope(pg_en
 
     class Model:
         async def chat(self, messages, **kwargs):
-            if kwargs["trace_name"] == "skill.evolution.daily_report":
-                [item] = json.loads(messages[1]["content"])
-                assert item["category"] == "improved"
-                return json.dumps({"groups": [{"title": "交付改善", "finding": "候选交付视频。",
-                                               "references": [item["reference"]]}]})
+            assert kwargs["trace_name"] == "skill.evolution.daily_brief.changes"
             return '{"changes":[]}'
 
     async def model_for(*args):
@@ -182,11 +178,15 @@ def test_daily_report_preserves_revision_evidence_and_beijing_tenant_scope(pg_en
         [replay] = report["replays"]
         assert replay["run_id"] == "included"
         assert "checks" not in replay["cases"][0]
-        [finding] = report["summary"]["groups"]["improved"]
-        assert finding["evidence"][0]["run_id"] == replay["run_id"]
+        assert "summary" not in report
 
         async def change_source(conn):
             await conn.execute(f"""UPDATE {pg_env.schema}.sessions SET meta='{{"title":"changed"}}'""")
+            # Simulate reading a historical archive from before the section was retired.
+            await conn.execute(
+                f"UPDATE {pg_env.schema}.skill_commands SET result=result || $2::jsonb WHERE command_id=$1",
+                command_id(date.fromisoformat(DAY)), json.dumps({"summary": {"groups": {}}}),
+            )
 
         _run(pg_env, "default", change_source)
         assert client.get(URL, params=params, headers=H).json()["report"] == report

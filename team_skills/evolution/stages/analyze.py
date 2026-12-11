@@ -145,7 +145,7 @@ def _analyze_call_options() -> dict[str, Any]:
 
         return stage_call_options("analyze_session")
     except Exception:  # noqa: BLE001 - retain stable defaults if settings corrupt
-        return {"max_tokens": 32768, "temperature": 0.1}
+        return {"temperature": 0.1}
 
 
 def _session_used_skill_names(session: dict[str, Any]) -> list[str]:

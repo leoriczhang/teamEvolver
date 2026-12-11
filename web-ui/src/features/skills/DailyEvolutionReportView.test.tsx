@@ -29,11 +29,6 @@ it("exports the same report as a standalone HTML page with safe Ark links and re
       cases: [{ case_id: "one", baseline: { source: "original_session", session_id: original, tool_call_count: 53,
         metrics_missing: { total_tokens: "original_model_usage_incomplete" } },
         candidate: { session_id: replay, total_tokens: 33, tool_call_count: 6 } }] }],
-    summary: { groups: { regressed: [], unresolved: [], improved: [], retained: [{
-      title: "两侧都交付成片", finding: "两侧的最终回复都有可播放视频。", case_count: 1,
-      evidence: [{ run_id: "run", case_id: "one", case: "RSI", requirement: "提交视频",
-        before: "提供原始视频链接", after: "提供候选视频链接" }],
-    }] } },
   }} />));
   expect(html).toContain("<style>");
   expect(html).toContain("待审候选 r2");
@@ -52,9 +47,9 @@ it("exports the same report as a standalone HTML page with safe Ark links and re
   expect(html).toContain(`/sessions/${replay}/view`);
   expect(html).toContain(">工具调用</th><td>53</td><td>6</td>");
   expect(html).toContain(">Token 消耗</th><td>— <small>原事件缺少完整用量</small></td><td>33</td>");
-  expect(html).toContain("两侧都交付成片");
-  expect(html).toContain("仅在单个用例验证");
-  expect(html).toContain('href="#case-run:one"');
+  expect(html).toContain('href="#daily-replays">03 回放对照');
+  expect(html).not.toContain("AI 回放结论");
+  expect(html).not.toContain("daily-summary");
   expect(html).not.toContain("入库与消耗");
   expect(html).toContain("&lt;script&gt;");
   expect(html).not.toContain("<script");

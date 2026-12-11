@@ -39,6 +39,15 @@ const values: Record<string, string> = {
   __no_skill__: "未关联 Skill 的会话组",
   evidence_extraction: "证据提取",
   candidate_planning: "候选规划",
+  CandidateChangedDuringPlanning: "规划期间候选已更新，只重试这一组",
+  dataset_requires_self_contained_text_session: "来源会话未通过数据集合成准入",
+  dataset_material_arrived_after_task: "素材在任务开始后才出现，当前回放不能按原顺序挂载",
+  dataset_original_attachments_unavailable: "原始附件无法取得或校验，请检查来源文件",
+  dataset_requires_three_real_delivery_rounds: "来源会话未达到三轮真实交付",
+  dataset_original_checklist_invalid: "原会话验收清单无法核对",
+  dataset_final_delivery_synthesis_unavailable: "最终交付清单暂未合成",
+  dataset_delivery_evidence_unavailable: "暂无法核对交付轮次",
+  dataset_synthesis_source_unavailable: "找不到与候选绑定的原始会话",
 };
 function displayValue(value: string | number | undefined) {
   return typeof value === "string" && Object.prototype.hasOwnProperty.call(values, value) ? values[value] : value;
@@ -129,12 +138,14 @@ export default function TaskLogsView({ initialTaskId = "" }: { initialTaskId?: s
         : <div className="divide-y divide-border">
           {page.items.map(row => {
             const detail = row.details;
-            const summary = displayValue(detail.status ?? detail.reason ?? detail.error_type);
+            const summary = displayValue(detail.error_code ?? detail.status ?? detail.reason ?? detail.error_type);
+            const title = row.event === "worker.task_transition" && detail.status === "failed"
+              ? "任务未完成" : events[row.event] ?? row.event;
             return <details key={row.id} className="group px-4 py-3 open:bg-muted/40">
               <summary className="grid cursor-pointer list-none items-start gap-2 sm:grid-cols-[140px_1fr_minmax(0,0.95fr)_24px]">
                 <time dateTime={row.occurred_at} className="font-mono text-xs text-muted-foreground tabular-nums">{fmtTime(row.occurred_at)}</time>
                 <span className="flex min-w-0 flex-wrap items-center gap-2 text-sm font-semibold">
-                  <Pill tone={levels[row.level].tone}>{levels[row.level].label}</Pill>{events[row.event] ?? row.event}
+                  <Pill tone={levels[row.level].tone}>{levels[row.level].label}</Pill>{title}
                   {summary && <span className="text-xs font-normal text-muted-foreground">{summary}</span>}
                 </span>
                 <span className="min-w-0 break-all font-mono text-xs text-muted-foreground">{row.task_id}</span>

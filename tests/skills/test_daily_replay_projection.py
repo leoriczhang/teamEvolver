@@ -1,9 +1,6 @@
-import asyncio
-import json
 from copy import deepcopy
 
 from team_replay.history import report_replay
-from team_skills.reports.summary import summarize
 
 
 def _run():
@@ -42,33 +39,6 @@ def test_report_excludes_unfinished_unverified_and_unjudged_pairs():
     missing = deepcopy(record)
     missing["result"]["cases"][0]["baseline"]["checklist_report"]["items"][0]["evidence"] = ""
     assert report_replay(missing) is None
-
-
-def test_model_summary_retries_uncited_output_and_assigns_categories_from_evidence():
-    class Model:
-        calls = 0
-
-        async def chat(self, messages, **kwargs):
-            self.calls += 1
-            observations = json.loads(messages[1]["content"])
-            if self.calls == 1:
-                return '{"groups":[{"title":"编造的证据","finding":"编造的结论","references":[999]}]}'
-            return json.dumps({"groups": [
-                {"title": row["requirement"], "finding": "基于两侧输出形成的结论", "references": [row["reference"]]}
-                for row in observations
-            ]})
-
-    model = Model()
-    result = asyncio.run(summarize(model, [report_replay(_run())]))
-    assert model.calls == 2
-    assert {category: groups[0]["title"] for category, groups in result.items()} == {
-        "regressed": "要求 0", "unresolved": "要求 1", "retained": "要求 2", "improved": "要求 3",
-    }
-    assert result["retained"][0]["case_count"] == 1
-    assert result["regressed"][0]["evidence"][0] == {
-        "case": "demo", "run_id": "replay", "case_id": "case", "requirement": "要求 0",
-        "before": "观察结果 0: True", "after": "观察结果 0: False",
-    }
 
 
 def test_aggregate_pairs_keep_their_archived_case_ids_and_require_complete_evidence():

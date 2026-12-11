@@ -7,11 +7,20 @@ from unittest.mock import AsyncMock
 from session_ingestion.commands import accept
 from session_ingestion.schemas import IngestionTaskPayload
 from team_skills.evolution.repository import EvolutionRepository
-from team_skills.prompt_studio.catalog import effective_prompt, pin_prompts
+from team_skills.prompt_studio.catalog import effective_prompt, get_prompt, pin_prompts, stage_call_options
 from teamEvolver.config_runtime import ConfigRepository
 from teamEvolver.prompt_runtime import prompt_context, selected
 from tests.support.app import H, _login, _pod
 from tests.support.postgres import _run
+
+
+def test_output_length_defaults_to_64k_unless_tenant_or_stage_sets_a_limit():
+    stage = "analyze_trace_badcase"
+    assert get_prompt(stage, {})["default_max_tokens"] == stage_call_options(stage, {})["max_tokens"] == 65_536
+    config = {"model": {"max_tokens": 32_768}, "stage_settings": {stage: {"max_tokens": 16_384}}}
+    assert get_prompt(stage, config)["default_max_tokens"] == 32_768
+    assert stage_call_options(stage, config)["max_tokens"] == 16_384
+    assert stage_call_options("merge", config)["max_tokens"] == 32_768
 
 
 def test_versions_survive_switches_and_are_independent(pg_env, tmp_path, monkeypatch):

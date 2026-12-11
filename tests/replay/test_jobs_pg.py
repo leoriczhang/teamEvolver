@@ -660,7 +660,7 @@ def test_session_selection_and_async_synthesis_use_persisted_inputs(pg_env, tmp_
         if images in {"later", "corrupt"}:
             error = _run(pg_env, "default", lambda conn: conn.fetchval(
                 f"SELECT error_code FROM {pg_env.schema}.worker_tasks WHERE task_id=$1", rid))
-            assert error == ("dataset_requires_self_contained_text_session" if images == "later"
+            assert error == ("dataset_material_arrived_after_task" if images == "later"
                              else "dataset_original_attachments_unavailable")
             return
         result = client.get(f"/api/replay-lab/jobs/{rid}/result", headers=H).json()["result"]

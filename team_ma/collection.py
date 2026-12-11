@@ -101,11 +101,7 @@ async def materials(client, events, services, tenant_id, resources=()):
                 elif source.get("type") == "text":
                     data = str(source.get("data") or "").encode()
                 elif ident:
-                    record = await client.request("GET", f"files/{ident}")
-                    url = record.get("download_url")
-                    if not url:
-                        raise ValueError("File download URL is unavailable")
-                    data = await download_url(client, url, 20 * 1024 * 1024)
+                    data, record = await download_original_file(client, ident, 20 * 1024 * 1024)
                 elif source.get("type") == "url" and source.get("url"):
                     data = await download_url(client, source["url"], 20 * 1024 * 1024)
                 else:
@@ -140,6 +136,34 @@ async def materials(client, events, services, tenant_id, resources=()):
                     else "input_bytes_unavailable_or_limit_exceeded")
                 missing.append({"file_id": ident, "input_type": block.get("type"), "reason": reason})
     return output, missing
+
+
+async def download_original_file(client, file_id, limit):
+    """Ask the Files API for a fresh signed URL and verify downloaded metadata."""
+    identity = None
+    for attempt in range(2):
+        record = await client.request(
+            "GET", f"files/{file_id}", headers={"X-Ark-PreSignedURL-ExpiresAfter": "86400"},
+        )
+        actual_id, size = record.get("id"), record.get("bytes")
+        metadata = actual_id, size, record.get("filename")
+        if (actual_id and actual_id != file_id) or (identity is not None and metadata != identity):
+            raise MAError(409, "FileMetadataChanged")
+        identity = metadata
+        if type(size) is int and size > limit:
+            raise MAError(413, "FileDownloadTooLarge")
+        url = record.get("download_url")
+        if not url:
+            raise MAError(404, "FileDownloadURLUnavailable")
+        try:
+            content = await download_url(client, url, limit)
+        except MAError as exc:
+            if attempt or exc.status not in {401, 403}:
+                raise
+            continue
+        if type(size) is int and size != len(content):
+            raise MAError(409, "FileSizeMismatch")
+        return content, record
 
 
 async def download_url(client, url, limit):

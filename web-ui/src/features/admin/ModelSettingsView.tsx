@@ -6,13 +6,13 @@ import { Input } from "@/components/ui/input";
 import { ArkPlatformSelect, arkBaseUrls, platformForUrl, type Platform } from "@/components/ArkPlatformSelect";
 import { type UserProfile } from "@/features/admin/api/client";
 import { type EvolveModelSettings,type EvolveModelTestResp,type PromptSummary } from "@/features/skills/api/client";
+import { DEFAULT_MODEL_OUTPUT_TOKENS } from "@/lib/modelDefaults";
 import { toastErr,toastOk } from "@/lib/toast";
 import { useCallback,useEffect,useRef,useState,type ReactNode } from "react";
 
 const PRESET_MODELS = [
-  { id: "gpt-4o-mini", label: "GPT-4o mini" },
-  { id: "gpt-4o", label: "GPT-4o" },
-  { id: "gpt-4.1-mini", label: "GPT-4.1 mini" },
+  { id: "doubao-seed-evolving", label: "Doubao Seed Evolving（火山方舟）" },
+  { id: "deepseek-v4-1-flash-261017", label: "DeepSeek V4.1 Flash（火山方舟）" },
 ];
 
 const emptySettings = (): EvolveModelSettings => ({
@@ -39,7 +39,7 @@ function stageDraftFromSummary(s: PromptSummary): StageDraft {
     api_key: "",
     clear_api_key: false,
     temperature: s.temperature ?? 0.4,
-    max_tokens: s.max_tokens ?? 16384,
+    max_tokens: s.max_tokens ?? DEFAULT_MODEL_OUTPUT_TOKENS,
   };
 }
 
@@ -409,7 +409,7 @@ export default function ModelSettingsView({
                     )}
                   </div>
                   <span className="text-xs text-muted-foreground">
-                    默认 T={stage.temperature ?? 0.4} · {stage.max_tokens ?? 16384} tokens
+                    默认 T={stage.temperature ?? 0.4} · {stage.max_tokens ?? DEFAULT_MODEL_OUTPUT_TOKENS} tokens
                   </span>
                 </div>
 

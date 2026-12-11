@@ -1,6 +1,6 @@
 # Read-only bootstrap; supply credentials through environment variables.
 team_display_name: my-team
-llm_api_base: https://api.openai.com/v1
+llm_api_base: https://ark.cn-beijing.volces.com/api/v3
 llm_api_key: ''
 proxy_host: 0.0.0.0
 proxy_port: 52010

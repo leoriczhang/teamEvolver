@@ -8,6 +8,7 @@ from hashlib import sha256
 
 from team_skills.evolution.agent.contract import extract_json_object
 from team_skills.evolution.session_processing import evidence_user, independent_session_id
+from teamEvolver.config import DEFAULT_LLM_MAX_TOKENS
 from teamEvolver.llm import ChatReceipt
 from teamEvolver.observability.task_logs import record_task_log
 from teamEvolver.prompt_runtime import selected
@@ -34,6 +35,10 @@ class MethodologyOutputError(ValueError):
     """The model did not satisfy the requested evidence response shape."""
 
 
+class MethodologyOutputTruncated(MethodologyOutputError):
+    """The response hit the provider's output budget."""
+
+
 def _read_rows(raw, key):
     if not raw.strip():
         return None, "empty_response", None
@@ -57,7 +62,11 @@ def _read_rows(raw, key):
     return rows, None, None
 
 
-async def _ask(llm, system, payload, key, *, max_tokens=8192, chat_options=None, batch=None):
+async def _ask(llm, system, payload, key, *, max_tokens=None, chat_options=None, batch=None):
+    options = dict(chat_options or {})
+    budget = getattr(llm, "max_tokens", None)
+    options.setdefault("max_tokens", max_tokens or (budget if type(budget) is int and budget > 0
+                                                    else DEFAULT_LLM_MAX_TOKENS))
     messages = [
         {"role": "system", "content": system},
         {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
@@ -68,8 +77,7 @@ async def _ask(llm, system, payload, key, *, max_tokens=8192, chat_options=None,
         context = {"stage": stage, "expected_key": key, "format_attempt": attempt + 1, **(batch or {})}
         try:
             raw = await llm.chat(
-                messages, response_format={"type": "json_object"}, max_tokens=max_tokens,
-                trace_name=stage, receipt=receipt, **(chat_options or {}),
+                messages, response_format={"type": "json_object"}, trace_name=stage, receipt=receipt, **options,
             )
         except Exception as exc:
             fields = {**vars(receipt), "request_id": getattr(exc, "request_id", None) or receipt.request_id}
@@ -77,13 +85,16 @@ async def _ask(llm, system, payload, key, *, max_tokens=8192, chat_options=None,
                                   error_type=type(exc).__name__, http_status=getattr(exc, "status_code", None))
             raise
         rows, reason, parse_position = _read_rows(raw, key)
-        if reason is None:
+        truncated = receipt.finish_reason == "length"
+        if reason is None and not truncated:
             return rows
         await record_task_log(
             "model.output_invalid", "error" if attempt else "warning", **context, **vars(receipt),
-            reason="output_truncated" if receipt.finish_reason == "length" else reason,
+            reason="output_truncated" if truncated else reason,
             validation_error=reason, output_chars=len(raw), parse_position=parse_position,
         )
+        if truncated and batch and batch["batch_size"] > 1:
+            raise MethodologyOutputTruncated("Model output reached its limit; retry smaller evidence batches")
         if not attempt:
             # Resend the same evidence. Do not echo the malformed model output.
             messages = [*messages, {"role": "user", "content": format_retry(key)}]
@@ -102,8 +113,13 @@ async def _extract_batch(llm, batch):
     turns = [{"session_id": sid, "turn": turn, "text": text, "main_task_summary": summary}
              for sid, turn, text, summary in batch]
     batch_id = sha256(json.dumps(list(available)).encode()).hexdigest()[:16]
-    for row in await _ask(llm, selected("method_extract", EXTRACT), {"user_turns": turns}, "signals",
-                          batch={"batch_id": batch_id, "batch_size": len(batch)}):
+    try:
+        rows = await _ask(llm, selected("method_extract", EXTRACT), {"user_turns": turns}, "signals",
+                          batch={"batch_id": batch_id, "batch_size": len(batch)})
+    except MethodologyOutputTruncated:
+        middle = len(batch) // 2
+        return [*await _extract_batch(llm, batch[:middle]), *await _extract_batch(llm, batch[middle:])]
+    for row in rows:
         sid, turn = _text(row, "session_id", 220), row.get("turn")
         quote, signal, kind = (_text(row, key) for key in ("quote", "signal", "kind"))
         if (type(turn) is not int or (sid, turn) not in available or not quote or not signal

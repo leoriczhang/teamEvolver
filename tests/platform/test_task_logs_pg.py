@@ -72,7 +72,7 @@ def test_task_logs_persist_worker_and_model_diagnostics_without_payload(pg_env, 
     assert initial_validation["details"] == {
         "stage": "skill.evolution.methodology.signals", "expected_key": "signals", "format_attempt": 1,
         "batch_id": final_validation["details"]["batch_id"], "batch_size": 1,
-        "model": "sample-model", "input_tokens": 51, "output_tokens": 28, "max_output_tokens": 8192,
+        "model": "sample-model", "input_tokens": 51, "output_tokens": 28, "max_output_tokens": 65_536,
         "finish_reason": "length", "request_id": "req-length", "response_id": "resp-length",
         "reason": "output_truncated", "validation_error": "invalid_json",
         "output_chars": len('{"signals": ["private-response"'), "parse_position": 31,

@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from team_skills.evolution.cycle import linked_methodologies
-from team_skills.evolution.methodology import TurnSignalCache, _ask, discover
+from team_skills.evolution.methodology import TurnSignalCache, _ask, _extract_batch, discover
 from team_skills.evolution.session_processing import evidence_user
 
 
@@ -110,6 +110,46 @@ async def test_bad_signal_shape_is_repaired_without_restarting_evolution():
     assert repair[:2] == first
     assert json.loads(first[1]["content"]) == payload
     assert "'signals'" in repair[-1]["content"]
+
+
+@pytest.mark.asyncio
+async def test_methodology_does_not_override_the_model_output_budget_with_8k():
+    class ConfiguredModel:
+        max_tokens = 65_536
+
+        async def chat(self, messages, *, max_tokens, receipt, **kwargs):
+            receipt.max_output_tokens = max_tokens
+            if max_tokens < self.max_tokens:
+                receipt.finish_reason = "length"
+                return '{"signals": ['
+            return '{"signals": []}'
+
+    assert await _ask(ConfiguredModel(), "Extract source signals", {}, "signals") == []
+
+
+@pytest.mark.asyncio
+async def test_truncated_multi_turn_batch_splits_without_changing_configured_limit():
+    sizes = []
+
+    class LimitedModel:
+        max_tokens = 8192
+
+        async def chat(self, messages, *, max_tokens, receipt, **kwargs):
+            turns = json.loads(messages[1]["content"])["user_turns"]
+            assert max_tokens == self.max_tokens
+            sizes.append(len(turns))
+            if len(turns) > 1:
+                receipt.finish_reason = "length"
+                return '{"signals": ['
+            [turn] = turns
+            return json.dumps({"signals": [{**turn, "quote": turn["text"],
+                                            "signal": turn["text"], "kind": "requirement"}]})
+
+    batches = await _extract_batch(LimitedModel(), [
+        ("session", 1, "Keep text legible", ""), ("session", 2, "Verify final audio", ""),
+    ])
+    assert sizes == [2, 1, 1]
+    assert [item[0]["turn"] for item in batches] == [1, 2]
 
 
 @pytest.mark.asyncio

@@ -1,0 +1,1 @@
+export const DEFAULT_MODEL_OUTPUT_TOKENS = 65_536;

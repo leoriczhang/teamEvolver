@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { type UserProfile } from "@/features/admin/api/client";
 import { type EvolveProcessSettings,type PipelineGraph,type PipelineNode,type PromptDetail,type PromptStudioSession,type PromptSummary,type PromptTestResult } from "@/features/skills/api/client";
 import { GLOSSARY } from "@/lib/glossary";
+import { DEFAULT_MODEL_OUTPUT_TOKENS } from "@/lib/modelDefaults";
 import { toastErr,toastOk } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { useCallback,useEffect,useRef,useState } from "react";
@@ -58,7 +59,7 @@ export default function PromptStudioView({
     api_key: "",
     clear_api_key: false,
     temperature: 0.3,
-    max_tokens: 8192,
+    max_tokens: DEFAULT_MODEL_OUTPUT_TOKENS,
   });
   const [processSettings, setProcessSettings] = useState<EvolveProcessSettings | null>(null);
   const [savedProcessSettings, setSavedProcessSettings] = useState("");
@@ -89,7 +90,7 @@ export default function PromptStudioView({
         api_key: "",
         clear_api_key: false,
         temperature: Number(d.temperature ?? d.default_temperature ?? 0.3),
-        max_tokens: Number(d.max_tokens || d.default_max_tokens || 8192),
+        max_tokens: Number(d.max_tokens || d.default_max_tokens || DEFAULT_MODEL_OUTPUT_TOKENS),
       });
       setTestResult(null);
     } catch (e: any) {
@@ -222,7 +223,7 @@ export default function PromptStudioView({
         api_key: "",
         clear_api_key: false,
         temperature: Number(d.temperature ?? d.default_temperature ?? 0.3),
-        max_tokens: Number(d.max_tokens || d.default_max_tokens || 8192),
+        max_tokens: Number(d.max_tokens || d.default_max_tokens || DEFAULT_MODEL_OUTPUT_TOKENS),
       });
       toastOk("阶段配置已保存并生效", centralizedSettings ? undefined : "Prompt、模型和过程参数已同步更新");
       // Refresh list so the override badge updates.
@@ -283,7 +284,7 @@ export default function PromptStudioView({
         api_key: "",
         clear_api_key: false,
         temperature: Number(d.temperature ?? d.default_temperature ?? 0.3),
-        max_tokens: Number(d.max_tokens || d.default_max_tokens || 8192),
+        max_tokens: Number(d.max_tokens || d.default_max_tokens || DEFAULT_MODEL_OUTPUT_TOKENS),
       });
       if (processSettings) {
         const savedProcess = await api<EvolveProcessSettings>("/api/skill-evolution/settings");
@@ -340,7 +341,7 @@ export default function PromptStudioView({
     || runtimeDraft.api_key !== ""
     || runtimeDraft.clear_api_key
     || runtimeDraft.temperature !== Number(detail.temperature ?? 0.3)
-    || runtimeDraft.max_tokens !== Number(detail.max_tokens || 8192)))
+    || runtimeDraft.max_tokens !== Number(detail.max_tokens || detail.default_max_tokens || DEFAULT_MODEL_OUTPUT_TOKENS)))
   );
   const dirty = processDirty || promptDirty;
 

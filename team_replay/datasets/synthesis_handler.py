@@ -28,7 +28,7 @@ async def synthesize(task, services, history, payload):
     automatic = fixed.get("trigger") == "automatic"
     sessions = [case["provenance"]["session_snapshot"] for case in fixed["document"]["cases"]]
     generated, invalid_checklists, unavailable, checklist_unavailable, excluded = [], 0, 0, 0, 0
-    missing_attachments = 0
+    missing_attachments = late_materials = 0
     for session in sessions:
         try:
             evidence = await admit_delivery_session(llm, session)
@@ -47,7 +47,10 @@ async def synthesize(task, services, history, payload):
             continue
         try:
             case = await historical_case(llm, session, fixed["skill_id"], materials=attachments)
-        except HistoricalSourceExcluded:
+        except HistoricalSourceExcluded as exc:
+            if str(exc) == "material_arrived_after_task":
+                late_materials += 1
+                continue
             excluded += 1
             continue
         except ValueError:
@@ -71,6 +74,8 @@ async def synthesize(task, services, history, payload):
             return HandlerResult.fail("dataset_delivery_evidence_unavailable")
         if excluded:
             return HandlerResult.fail("dataset_requires_self_contained_text_session")
+        if late_materials:
+            return HandlerResult.fail("dataset_material_arrived_after_task")
         if missing_attachments:
             return HandlerResult.fail("dataset_original_attachments_unavailable")
         return HandlerResult.fail("dataset_requires_three_real_delivery_rounds")
