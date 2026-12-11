@@ -1,6 +1,7 @@
 """Candidate review API. Expensive evaluation and publish run on the Worker."""
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import uuid
 from datetime import datetime
@@ -12,10 +13,12 @@ from starlette.exceptions import HTTPException
 from session_ingestion.queries import SessionQueries
 from team_skills.api.common import read_json
 from team_skills.api.store_scope import selected_connection
-from team_skills.candidates.repository import CandidateRepository
+from team_skills.candidates.change_selection import MAX_GROUPS
+from team_skills.candidates.repository import CandidateRepository, CandidateStateError
 from team_skills.commands import enqueue_command
 from team_skills.config import load_skills_config
 from team_skills.evolution.candidate_pipeline import submit_validation
+from team_skills.evolution.change_review import prepare_selection
 from team_skills.evolution.evidence_range import range_inputs
 from team_skills.evolution.experience.notes import (
     experience_filename,
@@ -25,9 +28,9 @@ from team_skills.evolution.experience.notes import (
     review_bundle,
 )
 from team_skills.evolution.experience.staging import published_experience_batch, stage_experience
-from team_skills.evolution.history import candidate_payload, feedback
+from team_skills.evolution.history import candidate_baseline_bundle, candidate_payload, feedback
 from team_skills.evolution.kernel.enums import SLUG_RE
-from team_skills.evolution.rebase import candidate_on_head, same_identity
+from team_skills.evolution.rebase import candidate_on_head, current_baseline, same_identity
 from team_skills.evolution.repository import EvolutionRepository, digest
 from team_skills.evolution.schedule import active_cycle
 from team_skills.library import frontmatter
@@ -209,6 +212,69 @@ def create_router(services, **kwargs):
             raise error(exc) from exc
         except (ValueError, TypeError) as exc:
             raise HTTPException(400, str(exc)) from exc
+
+    async def select_changes(candidate_id, request, *, apply):
+        reviewer = actor(request)
+        body = await read_json(request)
+        revision, ids, preview_tree = (
+            body.get("candidate_revision"), body.get("selected_change_ids"), body.get("preview_tree_sha256"),
+        )
+        fields = {"candidate_revision", "selected_change_ids"} | ({"preview_tree_sha256"} if apply else set())
+        if (set(body) != fields or type(revision) is not int or revision < 1
+                or not isinstance(ids, list) or not 1 <= len(ids) <= MAX_GROUPS
+                or any(not isinstance(value, str) or not 1 <= len(value) <= 64 for value in ids)
+                or len(ids) != len(set(ids))
+                or (apply and (not isinstance(preview_tree, str) or len(preview_tree) != 64))):
+            raise HTTPException(400, "需要候选修订号、所选改动 ID，应用时还需要预览包指纹")
+        tenant = current_tenant_id()
+        try:
+            async with tx.tenant_tx(tenant) as conn:
+                library = SkillLibraryRepository(tx)
+                item = await repo.require(conn, candidate_id)
+                if apply:
+                    head = await library.lock_evolution_head(conn, item["skill_name"])
+                    item = await repo.require(conn, candidate_id, for_update=True)
+                else:
+                    head = await library.get_skill(conn, item["skill_name"], include_deleted=True)
+                if item["revision"] != revision or item["status"] != "open":
+                    raise CandidateStateError("候选已更新或正在处理，请重新加载后再选择")
+                if not current_baseline(item, head):
+                    raise CandidateStateError("Skill 基线已变化，请先更新候选基线并核对差异")
+                config = await load_skills_config(config_repo, conn)
+                baseline = await candidate_baseline_bundle(conn, tx, item)
+                candidate = await repo.read_bundle(conn, candidate_id)
+                bundle, update = await asyncio.to_thread(
+                    prepare_selection, item, baseline, candidate, ids, config.bundle_limits,
+                )
+                diff = update["bundle_diff"]
+                if not apply:
+                    return {"candidate_revision": revision, "bundle_diff": diff}
+                if preview_tree != diff["after_tree_sha256"]:
+                    raise CandidateStateError("所选改动与上次预览不一致，请重新预览")
+                changed = await repo.select_changes(
+                    conn, tenant_id=tenant, item=item, bundle=bundle, actor=reviewer, detail=update,
+                )
+                return await candidate_payload(
+                    conn, tx, changed, include_replay=False, disabled_replay=await disabled_replay(conn),
+                )
+        except (SkillLibraryError, TenantConfigMissing) as exc:
+            raise error(exc) from exc
+
+    @router.post(
+        "/api/skill-candidates/{candidate_id}/changes/preview",
+        summary="预览候选所选改动，不保存",
+        description="提交 candidate_revision 和 selected_change_ids，返回重组后的文件差异和包指纹。",
+    )
+    async def preview_changes(candidate_id: str, request: Request):
+        return await select_changes(candidate_id, request, apply=False)
+
+    @router.put(
+        "/api/skill-candidates/{candidate_id}/changes",
+        summary="保存所选改动为候选新修订，不发布",
+        description="提交候选修订号、所选改动 ID 与预览包指纹。应用后重新验证新修订，再发起发布。",
+    )
+    async def apply_changes(candidate_id: str, request: Request):
+        return await select_changes(candidate_id, request, apply=True)
 
     async def submit(candidate_id, request, mode, revision=None, validation_method="auto", confirmation_reason=""):
         reviewer = actor(request)

@@ -475,6 +475,8 @@ class CandidateRepository:
                 **({"baseline_fusion": detail["baseline_fusion"]} if detail and detail.get("baseline_fusion") else {}),
                 **({"experience_batch": detail["experience_batch"]} if detail and detail.get("experience_batch")
                    else {}),
+                **({"change_selection": detail["change_selection"]} if detail and detail.get("change_selection")
+                   else {}),
             },
         )
         return await self.require(conn, candidate_id)
@@ -522,6 +524,20 @@ class CandidateRepository:
             conn, tenant_id=tenant_id, item=item, bundle=clean, tree=tree, detail=None,
             base_version=int(item["base_version"]), actor=actor,
         )
+
+    async def select_changes(self, conn, *, tenant_id, item, bundle, actor, detail):
+        """Write the already checked selection under the caller's Candidate and head locks."""
+        if item["status"] != "open":
+            raise CandidateStateError("Only an open Candidate can be changed")
+        revised = await self._revise(
+            conn, tenant_id=tenant_id, item=item, bundle=bundle,
+            tree=bundle_tree_sha256(bundle), detail=detail, base_version=item["base_version"], actor=actor,
+        )
+        await conn.execute(
+            f"UPDATE {self._schema}.skill_candidates SET reviewed=false, adopted=false, rejected=false "
+            "WHERE candidate_id=$1", item["candidate_id"],
+        )
+        return {**revised, "reviewed": False, "adopted": False, "rejected": False}
 
     async def transition(
         self,

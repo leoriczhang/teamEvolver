@@ -61,6 +61,24 @@ export interface BundleDiff {
   files?: BundleFileDiff[];
 }
 
+export interface CandidateChangeSummary {
+  id: string;
+  title: string;
+  reason: string;
+  paths: string[];
+}
+
+export interface CandidateChangeGroup extends CandidateChangeSummary {
+  diff: BundleDiff;
+}
+
+export interface CandidateChangeSelection {
+  from_revision: number;
+  revision: number;
+  selected: CandidateChangeSummary[];
+  excluded: CandidateChangeSummary[];
+}
+
 export interface StaticValidation {
   passed?: boolean;
   enabled?: boolean;
@@ -160,7 +178,10 @@ export interface Candidate {
   current_skill_md?: string;
   candidate_skill_md?: string;
   skill_diff?: string;
+  file_changes?: NonNullable<Candidate["candidate_skill"]>["file_changes"];
   bundle_diff?: BundleDiff;
+  change_groups?: CandidateChangeGroup[];
+  change_selections?: CandidateChangeSelection[];
   changed_paths?: string[];
   static_validation?: StaticValidation;
   recommended_publish?: boolean;

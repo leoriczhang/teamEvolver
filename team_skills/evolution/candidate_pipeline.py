@@ -122,6 +122,11 @@ async def submit_validation(conn, services, *, tenant_id: str, candidate_id: str
     repo._check_revision(item, expected)
     if item["status"] != "open":
         raise CandidateStateError("candidate is already validating or processed")
+    selection = item["detail"].get("change_selection") or {}
+    review = item["evaluation"] or {}
+    if (confirmation and selection
+            and (review.get("candidate_revision") != expected or review.get("status") != "evaluated")):
+        raise CandidateStateError("所选改动尚未验证，请先验证当前候选再发布")
     if not current_baseline(item, head):
         if mode != "evaluate":
             raise CandidateStateError("The Skill has a new version; re-evaluate to merge and review a new revision")

@@ -64,6 +64,36 @@ describe("CandidateModal feedback placement", () => {
 });
 
 describe("candidate detail completeness", () => {
+  it("previews and applies only checked business changes, clearing the publish action until validation", async () => {
+    const kept = { id: "change-1", title: "给数字补来源", reason: "", paths: ["SKILL.md", "references/source.md"] };
+    const excluded = { id: "change-2", title: "调整章节顺序", reason: "", paths: ["SKILL.md"] };
+    const diff = { after_tree_sha256: "a".repeat(64), files: [{ path: "references/source.md", status: "added" }] } as const;
+    const review = { ...candidate, change_groups: [{ ...kept, diff: {} }, { ...excluded, diff: {} }] };
+    const updated = { ...candidate, candidate_revision: 5, change_groups: [], change_selections: [
+      { from_revision: 4, revision: 5, selected: [kept], excluded: [excluded] },
+    ] };
+    mocks.api.mockResolvedValueOnce({ bundle_diff: diff }).mockResolvedValueOnce(updated);
+    const onUpdated = vi.fn();
+    show(review, null, { onUpdated });
+
+    fireEvent.click(screen.getByRole("checkbox", { name: excluded.title }));
+    expect((screen.getByRole("button", { name: "开始验证" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: "应用所选改动" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "预览所选改动" }));
+    expect(await screen.findByText("references/source.md · 新增")).toBeTruthy();
+    const expected = { candidate_revision: 4, selected_change_ids: [kept.id] };
+    expect(mocks.api.mock.calls[0][0]).toBe("/api/skill-candidates/core-candidate/changes/preview");
+    expect(JSON.parse(mocks.api.mock.calls[0][1].body)).toEqual(expected);
+    fireEvent.click(screen.getByRole("button", { name: "应用所选改动" }));
+    await waitFor(() => expect(onUpdated).toHaveBeenCalledWith(updated));
+    expect(JSON.parse(mocks.api.mock.calls[1][1].body)).toEqual({
+      ...expected, preview_tree_sha256: diff.after_tree_sha256,
+    });
+    expect(screen.getByText("改动采纳记录")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "开始验证" }) as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByRole("button", { name: "人工确认发布" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it("disables only the execution action and keeps previous evidence accessible", async () => {
     const blocked = { ...candidate, replay_blockers: [{ connection_id: "studio", name: "视频团队" }] };
     const evaluate = vi.fn();

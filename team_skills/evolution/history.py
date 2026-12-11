@@ -1,9 +1,12 @@
 """Candidate read models and exact version provenance from PostgreSQL."""
 from __future__ import annotations
 
+import asyncio
+
 from team_replay.datasets.repository import DatasetRepository
 from team_replay.repository import ReplayRepository
 from team_skills.candidates.repository import CandidateRepository
+from team_skills.evolution.change_review import candidate_review_groups
 from team_skills.evolution.kernel.helpers import parse_skill_content
 from team_skills.evolution.publication_records import candidate_publication, content_origin
 from team_skills.evolution.source_datasets import validation_connections
@@ -142,6 +145,17 @@ def evolution_feedback(evaluation: dict | None) -> dict:
     return result
 
 
+async def candidate_baseline_bundle(conn, tx, item):
+    if not item["base_version"]:
+        return {}
+    saved = item["detail"].get("baseline_bundle")
+    if saved:
+        return decode_bundle_payload(saved)
+    return await SkillLibraryRepository(tx).read_version_bundle(
+        conn, item["skill_name"], item["base_version"], local=True,
+    )
+
+
 async def candidate_payload(conn, tx, item: dict, *, compact: bool = False, include_replay: bool = True,
                             disabled_replay=None) -> dict:
     repo = CandidateRepository(tx)
@@ -170,7 +184,7 @@ async def candidate_payload(conn, tx, item: dict, *, compact: bool = False, incl
         "created_at": item["created_at"].isoformat(), "updated_at": item["updated_at"].isoformat(),
         "decided_at": item["decided_at"].isoformat() if item["decided_at"] else "",
     }
-    for key in ("session_evidence", "replay_cases", "evolution_context"):
+    for key in ("session_evidence", "replay_cases", "evolution_context", "change_group_manifest", "change_selection"):
         payload.pop(key, None)
     if item["status"] == "published":
         payload["publication"] = await candidate_publication(conn, tx, item, events, historical=True)
@@ -253,12 +267,7 @@ async def candidate_payload(conn, tx, item: dict, *, compact: bool = False, incl
         payload["changed_paths"] = paths or (detail.get("static_validation") or {}).get("changed_files") or []
     else:
         bundle = await repo.read_bundle(conn, item["candidate_id"])
-        baseline = {}
-        if item["base_version"]:
-            baseline = (decode_bundle_payload(detail["baseline_bundle"]) if detail.get("baseline_bundle")
-                        else await SkillLibraryRepository(tx).read_version_bundle(
-                            conn, item["skill_name"], item["base_version"], local=True,
-                        ))
+        baseline = await candidate_baseline_bundle(conn, tx, item)
         diff = diff_skill_bundles(baseline, bundle)
         payload.update(
             source_datasets=await DatasetRepository(tx).candidate_sources(conn, item["candidate_id"], item["revision"]),
@@ -269,6 +278,13 @@ async def candidate_payload(conn, tx, item: dict, *, compact: bool = False, incl
             bundle_diff=diff,
             skill_diff=next((f.get("diff", "") for f in diff["files"] if f["path"] == "SKILL.md"), ""),
         )
+        payload["change_selections"] = [
+            {**event["detail"]["change_selection"], "revision": event["revision"],
+             "actor": event["actor"], "at": event["created_at"].isoformat()}
+            for event in events if event["detail"].get("change_selection")
+        ]
+        if item["status"] == "open" and (detail.get("change_group_manifest") or detail.get("experience_batch")):
+            payload["change_groups"] = await asyncio.to_thread(candidate_review_groups, detail, baseline, bundle)
     if disabled_replay is not None:
         paths = (item.get("validation_paths") or payload.get("changed_paths") or []) if compact else [
             f["path"] for f in diff["files"] if f["status"] != "unchanged"]

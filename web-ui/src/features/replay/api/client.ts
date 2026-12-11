@@ -2,6 +2,7 @@ import type { BundleDiff,Candidate,StaticValidation } from "@/features/skills/ap
 
 export interface EvalResult {
   status?: string;
+  candidate_revision?: number;
   skill_name?: string;
   proposed_action?: string;
   recommended_publish?: boolean;

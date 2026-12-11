@@ -168,7 +168,16 @@ EVOLVE_FINAL_SCHEMA = """{"type": "final", "decision": {
 {"type": "final", "decision": {"action": "skip", "rationale": "<为什么跳过>", "methodology_reviews": [
   {"methodology_id": "<真实方法 ID>", "reason": "<理由或现有条款>", "evidence_session_ids": ["<来源 A>", "<来源 B>"]}
 ], EVIDENCE}}
-没有跨会话方法时，methodology_reviews 可为空。"""
+没有跨会话方法时，methodology_reviews 可为空。
+
+修订已发布 Skill 时，在 skill.change_groups 中标注用户可独立采纳的业务改动，格式：
+[{"title":"给数字补来源","reason":"会话中反复追问数字出处","changes":[
+  {"path":"SKILL.md","excerpt":"<该处实际新增或删除的、唯一的一小段原文>"},
+  {"path":"references/source-template.md"}
+]}]
+从已发布版本到最终候选的每处差异都必须且只能属于一组。SKILL.md 中不同组用真实的新增或删除文本标记各处，
+不要引用未改动的标题或上下文；整份文件只属于一组时可省略 excerpt。其他文件按整文件归组。
+同一目的、互相引用或单独应用会破坏流程的改动归在同一组；无法安全拆分时用一组。"""
 
 CREATE_FINAL_SCHEMA = """{"type": "final", "decision": {
   "action": "create_skill",

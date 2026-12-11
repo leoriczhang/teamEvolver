@@ -51,9 +51,9 @@ def install(router, services):
                                     for ref in fixed["document"]["skills"]}
                 selected = selected_connection(request)
                 tenant = current_tenant_id()
-                if (request.method == "POST" and params.get("candidate_id")
+                if (request.method in {"POST", "PUT"} and params.get("candidate_id")
                         and path.startswith("/api/skill-candidates/")
-                        and path.endswith(("/evaluate", "/validate"))
+                        and path.endswith(("/evaluate", "/validate", "/changes", "/changes/preview"))
                         and services.extras.get("cloud_skill_provider") is not None):
                     require_tenant_admin(getattr(request.state, "console_user", None))
                     async with services.tx.tenant_tx(tenant) as conn:

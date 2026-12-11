@@ -14,6 +14,7 @@ from team_skills.candidates.static_checks import validate_candidate_bundle
 from team_skills.commands import enqueue_command, load_command
 from team_skills.config import SkillsModuleConfig
 from team_skills.evolution.candidate_pipeline import recover_failed_validations, submit_validation
+from team_skills.evolution.change_review import plan_change_groups
 from team_skills.evolution.experience.recurrence import (
     CONTEXT_KEY,
     add_historical_sources,
@@ -827,6 +828,9 @@ async def _cycle(task, services, p, config, planner, case_synthesizer, payloads,
                         source_detail = {
                             "experience_batch": final_batch, "experience": {"sources": final_batch["sources"]},
                         }
+                groups = await plan_change_groups(
+                    conn, library, head=head, base=published if material["name"] == name else None,
+                    bundle=candidate_bundle, proposal=result.get("skill") or {})
                 candidate = await cands.create(
                     conn, tenant_id=task.tenant_id, skill_name=material["name"],
                     bundle=candidate_bundle, limits=config.bundle_limits,
@@ -841,6 +845,7 @@ async def _cycle(task, services, p, config, planner, case_synthesizer, payloads,
                         "execution_provenance": context["execution_provenance"],
                         "edit_summary": material.get("edit_summary") or {},
                         "file_changes": material.get("file_changes") or [], "bundle_diff": diff,
+                        "change_group_manifest": groups,
                         "static_validation": static,
                         **source_detail,
                         **({"replay_preparation": replay_preparation} if replay_preparation else {}),
