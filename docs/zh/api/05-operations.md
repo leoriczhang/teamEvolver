@@ -51,7 +51,9 @@
 | 统一发布 System Prompt | `POST /api/ma/connections/{connection_id}/prompt-evolution/publish` | 传 `base_version`、`base_sha256`、选中的 `selected_changes`、手动正文 `manual_system`（没手动改则传 `null`）及最终预览 `reviewed_system`。等待后台任务完成后，从工作区 `publications` 核对新版、发布人和回放状态。 |
 | 查看本轮产出 | `GET /api/skill-evolution/jobs/{job_id}/result`；`GET /api/skill-candidates` | 看 `result.evolutions`；从 `candidate_created` 项取 `candidate_id`，跳过项查 `rationale`。候选列表可按 `scope` 查询。 |
 | 从历史会话提炼经验（可选） | `POST /api/skill-evolution/experience`；`GET /api/skill-evolution/experience` | 提交同一连接的 1–10 个归档 `session_ids` 和 `target_skill`；MA 也可显式传 `connection_id`。用通用进化结果接口查看来源和是否生成候选；GET 可查近期任务。 |
-| 查差异并评估 | `GET /api/skill-candidates/{candidate_id}/detail` → `POST /api/skill-candidates/{candidate_id}/evaluate` | 查证据、文件差异和 `candidate_revision`。评估可传 `{"validation_method":"auto"}`，或明确选择 `candidate_execution`、`full_ab`。等任务结束后重新读取详情和回放结论。评估本身不发布。 |
+| 查候选差异 | `GET /api/skill-candidates/{candidate_id}/detail` | 查证据、文件差异、可选改动组 `change_groups` 和当前 `candidate_revision`。 |
+| 可选：只采纳部分改动 | `POST /api/skill-candidates/{candidate_id}/changes/preview` → `PUT /api/skill-candidates/{candidate_id}/changes` | 从 `change_groups` 取要保留的 ID。预览传 `candidate_revision` 和 `selected_change_ids`；应用时再传预览返回的 `bundle_diff.after_tree_sha256` 作为 `preview_tree_sha256`。返回同一个候选的新修订，不发布。 |
+| 评估当前修订 | `POST /api/skill-candidates/{candidate_id}/evaluate` | 可传 `{"validation_method":"auto"}`，或明确选择 `candidate_execution`、`full_ab`。等任务结束后重新读取详情和回放结论。评估本身不发布。 |
 | 发布或驳回 | `POST /api/skill-candidates/{candidate_id}/validate` 或 `POST /api/skill-candidates/{candidate_id}/reject` | 按验证结论发布时传 `{"mode":"auto","candidate_revision":2}`；人工确认传 `mode: "confirm"`、刚审查的 `candidate_revision`，可加 `confirmation_reason`。`2` 只作示例。人工确认保留实际回放结论。无需采纳时调用驳回。 |
 | 确认发布生效 | 重新读取候选详情；MA 再查 `GET /api/ma/connections/{connection_id}/releases` 和资源列表 | 核对内容来源、验证结论、发布人和版本。若业务结果返回独立 `ma.skill` 任务，再查 `GET /api/ma/skill-jobs/{job_id}`。MA 以成员绑定版本为准；通用 Agent 通过 [`GET /sync/skills`](./04-skill-sync.md) 拉取并加载。 |
 | 恢复旧版内容（可选） | `GET /api/skills/{name}/versions` → `POST /api/skills/{name}/rollback?target_version=2` | 用实际目标版本替换 `2`。返回候选后，按同一流程评估、发布并回读；创建回滚候选不会切换线上版本。 |

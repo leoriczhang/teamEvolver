@@ -22,6 +22,7 @@ import ReplayBlockerNotice from "./ReplayBlockerNotice";
 import { candidateBaseline } from "@/features/skills/provenance";
 import CandidateFeedbackControls from "@/features/skills/dashboard/CandidateFeedback";
 import CandidateExecutionSources from "./CandidateExecutionSources";
+import CandidateChangeSelection from "./CandidateChangeSelection";
 import CandidateReplayEvidence,{ EfficiencyTable } from "./CandidateReplayEvidence";
 import { toastErr,toastOk } from "@/lib/toast";
 import { useEffect,useRef,useState,type ReactNode } from "react";
@@ -108,6 +109,7 @@ export default function CandidateModal({
 }) {
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [selectingChanges, setSelectingChanges] = useState(false);
   // Fresh detail payload returned by the edit endpoint; shadows the parent's
   // (now stale) props until the next evaluation refreshes them.
   const [override, setOverride] = useState<Candidate | null>(null);
@@ -124,6 +126,7 @@ export default function CandidateModal({
 
   useEffect(() => {
     setEditing(false);
+    setSelectingChanges(false);
     setOverride(null);
     setReplayLoading(false);
     setReplayError("");
@@ -134,9 +137,16 @@ export default function CandidateModal({
     replayRequest.current += 1;
   }, [jobId, open]);
 
-  const activeCand = override && (!cand || (override.candidate_revision === cand.candidate_revision
+  const activeCand = override && override.job_id === jobId
+    && (!cand || (override.candidate_revision ?? 0) > (cand.candidate_revision ?? 0)
+    || (override.candidate_revision === cand.candidate_revision
     && override.updated_at === cand.updated_at && override.review_status === cand.review_status)) ? override : cand;
   const activeEv = recordedCandidateEvaluation(activeCand === override && override ? override.evaluation : ev) ?? null;
+  const changeGroups = activeCand?.change_groups ?? [];
+  const changeSelections = activeCand?.change_selections ?? [];
+  const selectedRevisionNeedsValidation = changeSelections.length > 0
+    && (activeEv?.status !== "evaluated" || activeEv.candidate_revision !== activeCand?.candidate_revision);
+  useEffect(() => setSelectingChanges(false), [activeCand?.candidate_revision, changeGroups.length]);
   const publicationPending = publishing || activeCand?.publication_pending === true;
   const evaluationRunning = evaluating || activeCand?.review_status === "validating" && !publicationPending;
   const blockers = cand && activeCand?.candidate_revision === cand.candidate_revision
@@ -187,7 +197,8 @@ export default function CandidateModal({
     "";
   const bundleDiff = activeEv?.bundle_diff || activeCand?.bundle_diff;
   const changedFiles = (bundleDiff?.files || []).filter((file) => file.status !== "unchanged");
-  const changeReasons = new Map(activeCand?.candidate_skill?.file_changes?.map(({ path, reason }) => [path, reason]));
+  const changeReasons = new Map((activeCand?.file_changes ?? activeCand?.candidate_skill?.file_changes)
+    ?.map(({ path, reason }) => [path, reason]));
   const staticValidation = recordedStaticValidation(
     activeEv?.static_validation, activeCand?.static_validation, activeCand?.candidate_skill?.static_validation,
   );
@@ -220,6 +231,7 @@ export default function CandidateModal({
           method: "PUT",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
+            candidate_revision: activeCand?.candidate_revision,
             name: draft.name,
             description: draft.description,
             category: draft.category,
@@ -290,7 +302,8 @@ export default function CandidateModal({
       replayHtml = readOnly ? <Empty>暂无可展示的验证结果。</Empty> : (
         <div className="flex flex-wrap items-center gap-3 text-sm text-muted-foreground">
           <span>尚未验证。</span>
-          <Button size="sm" disabled={editing || saving || replayBlocked} onClick={() => runEvaluate(false)}>开始验证</Button>
+          <Button size="sm" disabled={editing || saving || replayBlocked || selectingChanges}
+            onClick={() => runEvaluate(false)}>开始验证</Button>
         </div>
       );
     } else if (activeEv.status === "blocked") {
@@ -517,6 +530,29 @@ export default function CandidateModal({
         )}
     </>;
     const changes = <>
+        {!readOnly && jobId && activeCand?.candidate_revision && changeGroups.length > 1 && (
+          <CandidateChangeSelection key={`${jobId}:${activeCand.candidate_revision}`} jobId={jobId}
+            revision={activeCand.candidate_revision} groups={changeGroups} onDirtyChange={setSelectingChanges}
+            disabled={editing || saving || rejecting || evaluationRunning || publicationPending || !!activeCand.latest_base_version}
+            onApplied={detail => {
+              setSelectingChanges(false);
+              setOverride(detail);
+              setConfirmationReason("");
+              onUpdated?.(detail);
+              toastOk("已保存所选改动", "请验证新修订后再发布");
+            }} />
+        )}
+        {!readOnly && !evaluationRunning && changeGroups.length < 2 && changedFiles.length > 0
+          && <p className="text-xs text-muted-foreground">此候选没有可独立采纳的改动组，可审阅整个技能包。</p>}
+        {changeSelections.length > 0 && <details className="mb-3 rounded-lg border border-border p-3 text-xs">
+          <summary className="cursor-pointer font-semibold">改动采纳记录</summary>
+          <ul className="mt-2 space-y-2">
+            {changeSelections.map(row => <li key={row.revision}>
+              修订 {row.from_revision} → {row.revision}：采纳 {row.selected.map(group => group.title).join("、")}；
+              未采纳 {row.excluded.map(group => group.title).join("、")}。
+            </li>)}
+          </ul>
+        </details>}
         <SecTitle>
           技能包变更
           <InfoTip term="bundle" />
@@ -577,7 +613,7 @@ export default function CandidateModal({
               </span>
             </div>
             {!readOnly && !editing && (
-              <Button variant="outline" size="sm" disabled={publicationPending || evaluationRunning} onClick={startEdit}>
+              <Button variant="outline" size="sm" disabled={publicationPending || evaluationRunning || selectingChanges} onClick={startEdit}>
                 编辑
               </Button>
             )}
@@ -657,7 +693,7 @@ export default function CandidateModal({
             <Button
               variant="outline"
               size="sm"
-              disabled={evaluationRunning || publicationPending || editing || replayBlocked}
+              disabled={evaluationRunning || publicationPending || editing || replayBlocked || selectingChanges}
               onClick={() => {
                 setOverride(null);
                 onEvaluate(true, experienceOnly ? "auto" : "full_ab");
@@ -671,6 +707,7 @@ export default function CandidateModal({
           </span>
         </div>}
         {!readOnly && !publicationPending && !evaluationRunning && <ReplayBlockerNotice blockers={blockers} />}
+        {selectingChanges && <p className="text-xs text-muted-foreground">请先应用或取消所选改动。</p>}
         {presentation === "page" && jobId && <details className="candidate-history-disclosure"
           onToggle={event => setHistoryExpanded(event.currentTarget.open)}>
           <summary>历史回放批次</summary>
@@ -703,22 +740,24 @@ export default function CandidateModal({
           </div>
           {activeCand.publication && <PublicationRecord record={activeCand.publication} />}
           {!readOnly && onPublish && <div className="candidate-release-actions">
-            <Button disabled={evaluationRunning || publicationPending || editing || rejecting || !canPublish}
+            <Button disabled={evaluationRunning || publicationPending || editing || rejecting || selectingChanges || !canPublish}
               onClick={() => publish("auto")}>
               {publicationPending ? "发布中…" : experienceOnly ? "发布参考经验" : "按验证结论发布"}
             </Button>
             <Button variant="outline"
-              disabled={evaluationRunning || publicationPending || editing || rejecting || Boolean(activeCand.latest_base_version)
+              disabled={evaluationRunning || publicationPending || editing || rejecting || selectingChanges
+                || selectedRevisionNeedsValidation || Boolean(activeCand.latest_base_version)
                 || !activeCand.candidate_revision}
               title="保留实际回放结论，发布当前内容"
               onClick={() => publish("confirm")}>人工确认发布</Button>
-            {onReject && <Button variant="ghost" className="text-destructive" disabled={evaluationRunning || publicationPending || editing || rejecting}
+            {onReject && <Button variant="ghost" className="text-destructive" disabled={evaluationRunning || publicationPending || editing || rejecting || selectingChanges}
               onClick={async () => {
                 setRejecting(true);
                 try { await onReject(); } finally { setRejecting(false); }
               }}>{rejecting ? "驳回中…" : "驳回候选"}</Button>}
             {publishError && <p role="alert" className="w-full text-sm text-destructive">{publishError}</p>}
           </div>}
+          {!readOnly && selectedRevisionNeedsValidation && <p className="text-xs text-muted-foreground">所选改动需完成当前修订的验证后才能发布。</p>}
           {!readOnly && onPublish && <label className="mt-2 block text-xs text-muted-foreground">
             人工确认理由（选填）
             <Textarea value={confirmationReason} onChange={event => setConfirmationReason(event.target.value)}
