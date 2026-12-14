@@ -23,7 +23,8 @@ async def freeze_profile_scope(conn, tx, profile_id, allowed_modules):
     if not profile_id:
         return {"status": "execution_profile_missing"}
     profile, release = await ExecutionRepository(tx).current(conn, profile_id)
-    return {"status": "frozen", "profile": copy.deepcopy(profile), "release": {
+    scope = "execution:" + profile_id if allowed_modules == ["prompt"] or not profile["affected_skill_ids"] else ""
+    return {"status": "frozen", "profile": copy.deepcopy(profile), "consumption_scope": scope, "release": {
         "release_id": release["release_id"], "document": copy.deepcopy(release["document"]),
         "composition_hash": release["composition_hash"],
     }}

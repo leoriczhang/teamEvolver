@@ -192,14 +192,17 @@ def project_prompt_session(session: dict, baseline) -> dict | None:
     from team_skills.execution.evolution import prompt_session_matches
 
     if prompt_session_matches(session, baseline):
-        return copy.deepcopy(session)
-    key, refs = _source_scope(session)
-    if not key or not refs:
-        return None
-    selected = [ref for ref in refs if prompt_session_matches(_target_projection(session, [ref]), baseline)]
-    if not selected:
-        return None
-    projected = _target_projection(session, selected)
+        projected = copy.deepcopy(session)
+        if projected.get("_evidence_turns", projected.get("turns")) == projected.get("turns"):
+            return projected
+    else:
+        key, refs = _source_scope(session)
+        if not key or not refs:
+            return None
+        selected = [ref for ref in refs if prompt_session_matches(_target_projection(session, [ref]), baseline)]
+        if not selected:
+            return None
+        projected = _target_projection(session, selected)
     # Full turns remain available as explicitly marked Context in the writer.
     # Do not leave another profile's messages in the target message collection.
     projected["messages"] = [copy.deepcopy(message) for turn in projected.get("_evidence_turns", [])
@@ -209,13 +212,17 @@ def project_prompt_session(session: dict, baseline) -> dict | None:
 
 def groups(sessions: list[dict], *, execution_profile=None, baseline=None) -> dict[str, list[dict]]:
     sessions = eligible_evidence(sessions)
-    if execution_profile is not None and not execution_profile["affected_skill_ids"]:
-        # The selected pure-Prompt profile is the only requested asset scope.
-        # An incidental Skill read must not turn it into a Skill mutation job.
-        matched = [projection for session in sessions
-                   if (projection := project_prompt_session(session, baseline)) is not None]
+    if execution_profile is None:
+        return aggregate_sessions_by_skill(sessions)
+    matched = [projection for session in sessions
+               if (projection := project_prompt_session(session, baseline)) is not None]
+    affected = execution_profile["affected_skill_ids"]
+    if not affected:
+        # Incidental Skill reads do not change a pure Prompt Candidate's subject.
         return {"execution:" + execution_profile["profile_id"]: matched} if matched else {}
-    return aggregate_sessions_by_skill(sessions)
+    # A bound Prompt-only Candidate keeps its Skill subject. Only the verified
+    # target turns can establish which of that profile's Skills was used.
+    return {name: group for name, group in aggregate_sessions_by_skill(matched).items() if name in affected}
 
 
 def evidence_gap(sessions: list[dict], config) -> str:

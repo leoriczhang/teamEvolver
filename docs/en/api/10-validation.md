@@ -21,6 +21,8 @@ Read endpoints require a tenant member; writes, triggers and Prompt changes requ
 
 At most 200 `session_ids`; when omitted, `valuable` Sessions stored before acceptance and not yet consumed by evolution are read, up to `evolution_max_sessions` (cap 200). The request cannot override identity or configuration. It creates a `skill.evolve` task pinned to the current `skills` module configuration revision; the first run freezes the input Session set and resumed runs use the same set.
 
+When only `prompt` is selected, the request or the current plan must specify an `execution_profile_id`. If the profile is missing, the manual trigger returns HTTP 400 and automatic scheduling skips the cycle. Previously accepted jobs with no profile finish with `reason=execution_profile_missing` and zero Sessions read or consumed.
+
 ### GET /api/skill-evolution/jobs/{job_id}/result
 
 ```json

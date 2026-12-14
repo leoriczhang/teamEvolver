@@ -16,6 +16,7 @@ from team_skills.config import replay_case_counts
 from team_skills.evolution import schedule
 from team_skills.evolution.scope import (
     configured_allowed_modules,
+    consumption_scope,
     normalize_allowed_modules,
     normalize_execution_profile_id,
     resolved_allowed_modules,
@@ -39,6 +40,19 @@ def test_legacy_commands_do_not_inherit_new_plan_scope():
 
 def test_legacy_sampling_counts_keep_the_existing_two_and_three_defaults():
     assert replay_case_counts({}) == {"current": 2, "historical": 3}
+
+
+def test_in_flight_prompt_jobs_keep_their_original_consumption_scope():
+    profile = {"profile_id": "agent-a", "affected_skill_ids": ["shared"]}
+    baseline = {"profile": profile}
+    command = {"allowed_modules": ["prompt"], "execution_profile_id": "agent-a", "execution_baseline": baseline}
+    assert consumption_scope(command) == ""
+    assert consumption_scope({**command, "execution_baseline": {
+        **baseline, "consumption_scope": "execution:agent-a",
+    }}) == "execution:agent-a"
+    assert consumption_scope({**command, "execution_baseline": {
+        "profile": {**profile, "affected_skill_ids": []},
+    }}) == "execution:agent-a"
 
 
 @pytest.mark.parametrize("key,value", [
@@ -132,6 +146,29 @@ async def test_invalid_manual_scope_is_not_enqueued(acceptance, selection):
         response = await client.post("/api/skill-evolution/trigger", json={"allowed_modules": selection})
         assert response.status_code == 400, response.text
         assert not acceptance.queued
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("request_body", [{}, {"allowed_modules": ["prompt"], "execution_profile_id": ""}])
+async def test_prompt_only_trigger_requires_a_profile_before_enqueue(acceptance, request_body):
+    acceptance.row.config["evolution_allowed_modules"] = ["prompt"]
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=acceptance.app), base_url="http://test") as client:
+        response = await client.post("/api/skill-evolution/trigger", json=request_body)
+    assert response.status_code == 400
+    assert "execution_profile_id" in response.json()["detail"]
+    assert not acceptance.queued
+    candidates.freeze_profile_scope.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_automatic_prompt_only_plan_without_profile_skips_before_counting(acceptance):
+    acceptance.row.config["evolution_allowed_modules"] = ["prompt"]
+    assert await schedule.evolution_tick(acceptance.services, tenant_id="default") == {
+        "state": "execution_profile_missing",
+    }
+    async with acceptance.services.tx.tenant_tx("default") as conn:
+        conn.fetchrow.assert_not_awaited()
+    assert not acceptance.queued
 
 
 @pytest.mark.asyncio

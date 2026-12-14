@@ -134,7 +134,7 @@ def test_source_qualified_prompt_evolution_or_explicit_zero_candidate(
         command = _run(pg_env, "default", lambda c: EvolutionRepository(pg_env.tx).command(c, jid))
         assert command["result"] is not None, command
         result = command["result"]
-        expected_received = 0 if empty and not verified else 2
+        expected_received = 2 if verified else 0
         assert result["received_sessions"] == expected_received
         if verified:
             assert len(llm.requests) == 5 and result["candidates_queued"] == 1
@@ -172,9 +172,8 @@ def test_source_qualified_prompt_evolution_or_explicit_zero_candidate(
             assert result["effective_source_sessions"] == 2
         else:
             assert not llm.requests and result["candidates_queued"] == 0
-            assert result["reason"] == ("no_verifiable_new_evidence" if expected_received else "")
+            assert result["reason"] == "no_verifiable_new_evidence"
             assert result["effective_source_sessions"] == 0 and result["excluded_sessions"] == expected_received
-            if empty:
-                assert _run(pg_env, "default", lambda c: c.fetchval(
-                    f"SELECT count(*) FROM {pg_env.schema}.skill_evolution_sessions",
-                )) == 0
+            assert _run(pg_env, "default", lambda c: c.fetchval(
+                f"SELECT count(*) FROM {pg_env.schema}.skill_evolution_sessions",
+            )) == 0

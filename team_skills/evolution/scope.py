@@ -38,3 +38,17 @@ def normalize_execution_profile_id(value: object) -> str:
     if not isinstance(value, str) or (value and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9:._-]{0,199}", value)):
         raise ValueError("execution_profile_id must be a stable identifier of at most 200 characters")
     return value
+
+
+def consumption_scope(payload: Mapping) -> str:
+    """Independent Prompt work consumes evidence for its frozen execution profile."""
+    baseline = payload.get("execution_baseline") or {}
+    profile = baseline.get("profile") or {}
+    profile_id = profile.get("profile_id")
+    if (not profile_id or profile_id != payload.get("execution_profile_id")
+            or "prompt" not in resolved_allowed_modules(payload)):
+        return ""
+    if "consumption_scope" in baseline:
+        return baseline["consumption_scope"]
+    # Commands accepted before the scope was frozen retain their original checkpoints.
+    return "execution:" + profile_id if profile.get("affected_skill_ids") == [] else ""

@@ -64,6 +64,7 @@ export function auditState(cycle: AuditCycle): { label: string; tone: PillTone }
 
 export function auditReason(reason: string): string {
   const reasons: Record<string, string> = {
+    execution_profile_missing: "缺少业务执行配置。请选择执行配置后重新触发 Prompt 进化。",
     "insufficient distinct Sessions for team evidence": "不同 Session 数不足，未满足团队 Evidence 门槛。",
     "insufficient distinct users for team evidence": "不同用户数不足，未满足团队 Evidence 门槛。",
     no_verifiable_new_evidence: "没有可核验的新增来源证据；本次未生成候选，不代表业务效果提升。",

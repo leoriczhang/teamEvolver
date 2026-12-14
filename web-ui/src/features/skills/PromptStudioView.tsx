@@ -21,6 +21,10 @@ interface StageRuntimeDraft {
   max_tokens: number;
 }
 
+function changedFields<T>(current?: Record<string, T>, saved?: Record<string, T>): Record<string, T> {
+  return Object.fromEntries(Object.entries(current || {}).filter(([key, value]) => value !== saved?.[key]));
+}
+
 export default function PromptStudioView({
   active,
   user,
@@ -48,7 +52,7 @@ export default function PromptStudioView({
     max_tokens: 8192,
   });
   const [processSettings, setProcessSettings] = useState<EvolveProcessSettings | null>(null);
-  const [savedProcessSettings, setSavedProcessSettings] = useState("");
+  const [savedProcessSettings, setSavedProcessSettings] = useState<EvolveProcessSettings | null>(null);
   const [sessions, setSessions] = useState<PromptStudioSession[]>([]);
   const [testSession, setTestSession] = useState<string>("");
   const [testResult, setTestResult] = useState<PromptTestResult | null>(null);
@@ -67,6 +71,15 @@ export default function PromptStudioView({
   const loaded = useRef(false);
   const detailSequence = useRef(0);
   const testSequence = useRef(0);
+  const processChanges = {
+    evolve: changedFields(processSettings?.evolve, savedProcessSettings?.evolve),
+    validation: changedFields(processSettings?.validation, savedProcessSettings?.validation),
+  };
+  const processDirty = Object.keys(processChanges.evolve).length > 0 || Object.keys(processChanges.validation).length > 0;
+  const planDirty = !!processSettings && (
+    planProfileId !== String(processSettings.evolve?.evolution_execution_profile_id || "")
+    || planModules.join(",") !== evolutionModules(processSettings.evolve?.evolution_allowed_modules).join(",")
+  );
 
   useEffect(() => () => { detailSequence.current++; }, []);
 
@@ -139,8 +152,8 @@ export default function PromptStudioView({
 
       if (processResult.status === "fulfilled") {
         setProcessSettings(processResult.value);
-        setSavedProcessSettings(JSON.stringify(processResult.value));
-        setPlanModules(promptMode ? ["prompt"] : evolutionModules(processResult.value.evolve?.evolution_allowed_modules));
+        setSavedProcessSettings(processResult.value);
+        setPlanModules(evolutionModules(processResult.value.evolve?.evolution_allowed_modules));
         setPlanProfileId(String(processResult.value.evolve?.evolution_execution_profile_id || ""));
         if (!scopeLoaded.current) {
           setAllowedModules(promptMode ? ["prompt"] : evolutionModules(processResult.value.evolve?.evolution_allowed_modules));
@@ -149,7 +162,7 @@ export default function PromptStudioView({
         }
       } else {
         setProcessSettings(null);
-        setSavedProcessSettings("");
+        setSavedProcessSettings(null);
         toastErr(
           "加载进化过程参数失败",
           processResult.reason?.message || String(processResult.reason),
@@ -167,11 +180,12 @@ export default function PromptStudioView({
   }, [selectedId, testSession, loadDetail, pipelinePath, promptsPath, promptMode]);
 
   useEffect(() => {
+    if (!active && !planDirty && !processDirty) loaded.current = false;
     if (active && !loaded.current) {
       loaded.current = true;
       refresh();
     }
-  }, [active, refresh]);
+  }, [active, planDirty, processDirty, refresh]);
 
   async function selectPrompt(stageId: string) {
     setSelectedId(stageId);
@@ -179,29 +193,43 @@ export default function PromptStudioView({
     await loadDetail(stageId);
   }
 
+  async function reloadSettingsAfterStageWrite(keepProcessDraft: boolean) {
+    if (!processSettings) return;
+    const current = await api<EvolveProcessSettings>("/api/skill-evolution/settings");
+    setSavedProcessSettings(current);
+    setProcessSettings(keepProcessDraft && processDirty ? {
+      ...current,
+      evolve: { ...current.evolve, ...processChanges.evolve },
+      validation: { ...current.validation, ...processChanges.validation },
+    } : current);
+    if (!planDirty) {
+      setPlanModules(evolutionModules(current.evolve?.evolution_allowed_modules));
+      setPlanProfileId(String(current.evolve?.evolution_execution_profile_id || ""));
+    }
+  }
+
   async function save() {
     if (!isAdmin || !detail) return;
     const sequence = detailSequence.current;
     setSaving(true);
     try {
+      if (processDirty && processSettings) {
+        const savedProcess = await api<EvolveProcessSettings>("/api/skill-evolution/settings", {
+          method: "PUT", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ revision: processSettings.revision, ...processChanges }),
+        });
+        setProcessSettings(savedProcess);
+        setSavedProcessSettings(savedProcess);
+      }
+      if (!stageDirty) {
+        toastOk("进化过程参数已保存");
+        return;
+      }
       const d = await api<PromptDetail>(`/api/skill-evolution/prompts/${detail.id}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ prompt: draft, ...runtimeDraft }),
       });
-      if (processSettings) {
-        const savedProcess = await api<EvolveProcessSettings>("/api/skill-evolution/settings", {
-          method: "PUT", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            evolve: Object.fromEntries(Object.entries(processSettings.evolve).filter(([key]) => (
-              key !== "evolution_allowed_modules" && key !== "evolution_execution_profile_id"
-            ))),
-            validation: processSettings.validation,
-          }),
-        });
-        setProcessSettings(savedProcess);
-        setSavedProcessSettings(JSON.stringify(savedProcess));
-      }
       if (sequence === detailSequence.current) {
         setDetail(d);
         setDraft(d.effective_prompt);
@@ -214,7 +242,8 @@ export default function PromptStudioView({
           max_tokens: Number(d.max_tokens || d.default_max_tokens || 8192),
         });
       }
-      toastOk("阶段配置已保存并生效", "Prompt、模型和过程参数已同步更新");
+      await reloadSettingsAfterStageWrite(false);
+      toastOk("阶段配置已保存并生效");
       // Refresh list so the override badge updates.
       const p = await api<{ prompts: PromptSummary[] }>(promptsPath);
       setPrompts(p.prompts || []);
@@ -247,6 +276,7 @@ export default function PromptStudioView({
           max_tokens: Number(d.max_tokens || d.default_max_tokens || 8192),
         });
       }
+      await reloadSettingsAfterStageWrite(true);
       toastOk("已恢复阶段默认配置", detail.label);
       const p = await api<{ prompts: PromptSummary[] }>(promptsPath);
       setPrompts(p.prompts || []);
@@ -305,7 +335,7 @@ export default function PromptStudioView({
   async function saveScope() {
     if (!isAdmin || !processSettings) return;
     const modules = planModules;
-    if (!modules.length) return;
+    if (!modules.length || (modules.includes("prompt") && !planProfileId.trim())) return;
     setSavingScope(true);
     try {
       const saved = await api<EvolveProcessSettings>("/api/skill-evolution/settings", {
@@ -318,9 +348,13 @@ export default function PromptStudioView({
           },
         }),
       });
-      setProcessSettings(saved);
-      setSavedProcessSettings(JSON.stringify(saved));
-      setPlanModules(promptMode ? ["prompt"] : evolutionModules(saved.evolve?.evolution_allowed_modules));
+      setProcessSettings(processDirty ? {
+        ...saved,
+        evolve: { ...saved.evolve, ...processChanges.evolve },
+        validation: { ...saved.validation, ...processChanges.validation },
+      } : saved);
+      setSavedProcessSettings(saved);
+      setPlanModules(evolutionModules(saved.evolve?.evolution_allowed_modules));
       setPlanProfileId(String(saved.evolve?.evolution_execution_profile_id || ""));
       toastOk("默认修改范围已保存", "仅对后续新任务生效，已有任务和重试沿用原范围");
     } catch (e: any) {
@@ -330,9 +364,8 @@ export default function PromptStudioView({
     }
   }
 
-  const dirty = !!detail && (
+  const stageDirty = !!detail && (
     draft !== detail.effective_prompt
-    || (!!processSettings && JSON.stringify(processSettings) !== savedProcessSettings)
     || runtimeDraft.base_url !== (detail.base_url || "")
     || runtimeDraft.model !== (detail.model || "")
     || runtimeDraft.api_key !== ""
@@ -340,6 +373,7 @@ export default function PromptStudioView({
     || runtimeDraft.temperature !== Number(detail.temperature ?? 0.3)
     || runtimeDraft.max_tokens !== Number(detail.max_tokens || 8192)
   );
+  const dirty = stageDirty || processDirty;
 
   return (
     <div className="mx-auto max-w-[1280px] px-[22px] py-[22px]">
@@ -365,7 +399,8 @@ export default function PromptStudioView({
               disabled={!isAdmin || loading || triggering}
             />}
             {promptMode ? <p className="text-xs text-muted-foreground">
-              选择业务 Agent，查看其会话分析、Prompt 与上下文候选生成、测试集生成、验证和发布流程。
+              选择业务 Agent 后点击「立即进化」，即可为其提交一次 Prompt 与上下文进化任务。
+              自动触发使用下方保存的租户默认范围和执行配置。
             </p> : <p className="text-[11px] text-muted-foreground">
               此选择仅用于「立即进化」，不会自动保存。未选模块保持不变，仍可参与诊断和必要回归。
               Prompt 指业务 Agent 的提示词与受管理的上下文注入，不包含 TE 进化引擎、裁判或原始资料。
@@ -389,25 +424,29 @@ export default function PromptStudioView({
               <details className="border-t border-border pt-3">
                 <summary className="cursor-pointer text-xs font-semibold">默认修改范围（含自动计划）</summary>
                 <div className="mt-3 space-y-3">
-                  {!promptMode && <EvolutionModulePicker
+                  <EvolutionModulePicker
                     legend="后续任务默认允许修改的模块"
                     value={planModules}
                     disabled={!isAdmin || savingScope}
                     onChange={setPlanModules}
-                  />}
+                  />
                   <label className="block text-xs font-semibold">后续任务默认执行配置 ID
                     <input className="mt-1 block w-full rounded-md border border-border bg-background px-2 py-1.5"
                       disabled={!isAdmin || savingScope}
                       value={planProfileId}
                       onChange={event => setPlanProfileId(event.target.value)} />
                   </label>
+                  {planModules.includes("prompt") && !planProfileId.trim() && (
+                    <p role="alert" className="text-xs text-destructive">计划包含业务 Prompt，请填写已登记的业务 Agent 执行配置 ID。</p>
+                  )}
                   <Button size="sm" variant="outline" onClick={saveScope}
-                    disabled={!isAdmin || savingScope || !planModules.length}>
+                    disabled={!isAdmin || savingScope || !planModules.length || (planModules.includes("prompt") && !planProfileId.trim())}>
                     {savingScope ? "保存中…" : "保存默认修改范围"}
                   </Button>
-                  <p className="text-[11px] text-muted-foreground">{promptMode
-                    ? "保存后，后续计划使用指定业务 Agent 的 Prompt 与上下文配置。"
-                    : "须显式保存；已有任务与重试保留原范围，旧计划默认只修改 Skill。"}</p>
+                  <p className="text-[11px] text-muted-foreground">
+                    Skill 与 Prompt 共用此租户计划。点击「保存默认修改范围」保存模块和执行配置。
+                    要启用自动触发，请在「{promptMode ? "Prompt 与上下文候选编辑" : "改进技能 Evolve"}」阶段设置触发方式和间隔，再点击「保存并生效」。
+                  </p>
                 </div>
               </details>
             )}
@@ -759,25 +798,23 @@ type StageParam = {
   tip?: string;
 };
 
+const EVOLUTION_CYCLE_PARAMS: StageParam[] = [
+  { group: "evolve", key: "evolution_max_sessions", label: "每轮会话上限", kind: "number" },
+  { group: "evolve", key: "min_group_sessions", label: "最少会话数", kind: "number" },
+  { group: "evolve", key: "min_group_users", label: "最少用户数", kind: "number" },
+  { group: "evolve", key: "evolution_trigger_mode", label: "进化触发方式", kind: "select", options: [
+    { value: "manual", label: "仅手动触发" }, { value: "automatic", label: "定时自动触发" },
+  ] },
+  { group: "evolve", key: "evolution_interval_seconds", label: "自动触发间隔（秒）", kind: "number" },
+];
+
 const STAGE_PROCESS_PARAMS: Record<string, StageParam[]> = {
-  evolve_skill: [
-    { group: "evolve", key: "evolution_max_sessions", label: "每轮会话上限", kind: "number" },
-    { group: "evolve", key: "min_group_sessions", label: "最少会话数", kind: "number" },
-    { group: "evolve", key: "min_group_users", label: "最少用户数", kind: "number" },
-    { group: "evolve", key: "evolution_trigger_mode", label: "进化触发方式", kind: "select", options: [
-      { value: "manual", label: "仅手动触发" }, { value: "automatic", label: "定时自动触发" },
-    ] },
-    { group: "evolve", key: "evolution_interval_seconds", label: "自动触发间隔（秒）", kind: "number" },
-  ],
+  evolve_skill: EVOLUTION_CYCLE_PARAMS,
+  evolve_prompt: EVOLUTION_CYCLE_PARAMS,
   create_skill: [
     { group: "evolve", key: "bundle_allow_delete", label: "允许删除 Bundle 文件", kind: "boolean" },
     { group: "evolve", key: "bundle_prompt_max_bytes", label: "Prompt 总预算", kind: "number" },
     { group: "evolve", key: "bundle_edit_max_bytes", label: "单文件编辑上限", kind: "number" },
-  ],
-  evolve_prompt: [
-    { group: "evolve", key: "evolution_max_sessions", label: "每轮会话上限", kind: "number" },
-    { group: "evolve", key: "min_group_sessions", label: "最少会话数", kind: "number" },
-    { group: "evolve", key: "min_group_users", label: "最少用户数", kind: "number" },
   ],
   replay_checklist: [
     { group: "validation", key: "auto_evaluate", label: "自动提交验证", kind: "boolean" },
@@ -806,9 +843,11 @@ function StageProcessSettings({
   }
   return (
     <div className="rounded-lg border border-border bg-background/60 p-3">
-      <div className="mb-1 text-xs font-bold">该阶段过程参数</div>
+      <div className="mb-1 text-xs font-bold">{params === EVOLUTION_CYCLE_PARAMS ? "租户进化周期参数" : "该阶段过程参数"}</div>
       <div className="mb-3 text-[11px] text-muted-foreground">
-        这些参数与当前 Prompt 属于同一阶段，点击“保存并生效”时一起持久化。
+        {params === EVOLUTION_CYCLE_PARAMS
+          ? "Skill 与 Prompt 共用这些租户参数。启用自动触发后，Worker 在间隔到期且待处理的有价值会话达到门槛时，按已保存的默认修改范围提交任务。「立即进化」在两种模式下都可用。"
+          : "点击「保存并生效」时，这些参数与当前阶段的 Prompt 一起保存。"}
       </div>
       {!params.length ? (
         <div className="text-xs text-muted-foreground">该阶段没有独立过程参数，只使用上方模型采样参数。</div>

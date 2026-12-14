@@ -289,11 +289,13 @@ it("saves the plan scope explicitly with its revision while retaining the tempor
   fireEvent.click(screen.getByText("默认修改范围（含自动计划）"));
   const plan = screen.getByRole("group", { name: "后续任务默认允许修改的模块" });
   fireEvent.click(within(plan).getByRole("checkbox", { name: "业务 Agent Prompt／上下文注入" }));
+  expect(screen.getByRole("button", { name: "保存默认修改范围" })).toBeDisabled();
+  fireEvent.change(screen.getByLabelText("后续任务默认执行配置 ID"), { target: { value: "profile-one" } });
   fireEvent.click(screen.getByRole("button", { name: "保存默认修改范围" }));
   await waitFor(() => expect(api).toHaveBeenCalledWith(
     "/api/skill-evolution/settings",
     expect.objectContaining({ body: JSON.stringify({
-      revision: 8, evolve: { evolution_allowed_modules: ["skill", "prompt"], evolution_execution_profile_id: "" },
+      revision: 8, evolve: { evolution_allowed_modules: ["skill", "prompt"], evolution_execution_profile_id: "profile-one" },
     }) }),
   ));
   const temporary = screen.getByRole("group", { name: "本次允许修改的模块" });

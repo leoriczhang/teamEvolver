@@ -9,9 +9,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from session_ingestion.queries import SessionQueries
 from session_ingestion.schemas import session_payload_hash
+from team_skills.evolution.candidate_pipeline import enqueue_command
 from team_skills.evolution.cycle import _inputs
 from team_skills.evolution.repository import EvolutionRepository
+from team_skills.evolution.schedule import evolution_tick
 from team_skills.execution.repository import ExecutionRepository
 from team_skills.handlers import register_handlers
 from teamEvolver.config_runtime import ConfigRepository
@@ -29,7 +32,10 @@ def frozen(profile_id):
         "profile": {"profile_id": profile_id, "affected_skill_ids": []}}}
 
 
-def test_profile_consumption_is_independent_and_legacy_completed_prompt_commands_are_recognized(pg_env):
+@pytest.mark.parametrize("historical_skills", [[], ["demo"]], ids=["no-skill", "with-skill-dependency"])
+def test_profile_consumption_is_independent_and_legacy_completed_prompt_commands_are_recognized(
+    pg_env, historical_skills,
+):
     repo = EvolutionRepository(pg_env.tx)
     sessions = [{"session_id": "same-session", "content_hash": "same-hash"}]
 
@@ -42,8 +48,10 @@ def test_profile_consumption_is_independent_and_legacy_completed_prompt_commands
         await repo.consume(conn, tenant_id="alpha", command_id="repeat", sessions=sessions, scope="execution:p1")
         assert await conn.fetchval(f"SELECT count(*) FROM {pg_env.schema}.skill_evolution_sessions") == 2
         historical = [{"session_id": "historical", "content_hash": "old-hash"}]
+        historical_payload = frozen("p1")
+        historical_payload["execution_baseline"]["profile"]["affected_skill_ids"] = historical_skills
         await repo.accept(conn, tenant_id="alpha", command_id="old-p1", kind="skill.evolve",
-                          request={}, payload=frozen("p1"))
+                          request={}, payload=historical_payload)
         await repo.finish(conn, "old-p1", {"status": "completed"})
         await repo.consume(conn, tenant_id="alpha", command_id="old-p1", sessions=historical)
         assert await repo.consumed(conn, historical, scope="execution:p1") == {("historical", "old-hash")}
@@ -60,6 +68,85 @@ def test_profile_consumption_is_independent_and_legacy_completed_prompt_commands
 
     _run(pg_env, "alpha", exercise)
     assert _run(pg_env, "beta", lambda conn: repo.consumed(conn, sessions, scope="execution:p1")) == set()
+
+
+@pytest.mark.parametrize("target_profile", ["p1", "p2", ""], ids=["same-profile", "other-profile", "skill"])
+def test_automatic_dispatch_counts_new_sessions_in_its_consumption_scope(pg_env, target_profile):
+    configs = ConfigRepository(pg_env.tx)
+    repository = EvolutionRepository(pg_env.tx)
+    modules = ["prompt"] if target_profile else ["skill"]
+
+    async def archive(conn, sid, user):
+        await conn.execute(
+            f"INSERT INTO {pg_env.schema}.sessions(tenant_id,session_id,user_id,decision,content_ref,content_hash) "
+            "VALUES('default',$1,$2,'valuable',$1,$3)", sid, user, "hash-" + sid,
+        )
+        return {"session_id": sid, "content_hash": "hash-" + sid}
+
+    async def setup(conn):
+        if target_profile:
+            profile = profile_raw(target_profile)
+            profile["affected_skill_ids"] = []
+            await ExecutionRepository(pg_env.tx).register(conn, tenant_id="default", raw=profile,
+                                                          skill_dependencies=[], actor="test")
+        current = await configs.read_tenant_module(conn, "skills")
+        await configs.write_tenant_module(
+            conn, module="skills", expected_revision=current.revision, config={
+                **current.config, "evolution_trigger_mode": "automatic",
+                "evolution_allowed_modules": modules, "evolution_execution_profile_id": target_profile,
+                "min_group_sessions": 2, "min_group_users": 2,
+            },
+        )
+        consumed = [await archive(conn, "previous-1", "alice"), await archive(conn, "previous-2", "bob")]
+        await repository.consume(conn, tenant_id="default", command_id="previous-p1", sessions=consumed,
+                                 scope="execution:p1")
+
+    _run(pg_env, "default", setup)
+    services = build_services(role="worker", tx=pg_env.tx, extras={"config_repo": configs})
+
+    def tick():
+        return pg_env.tx.pool.run(evolution_tick(services, tenant_id="default"))
+
+    if target_profile == "p1":
+        assert tick()["state"] == "insufficient_sessions"
+        _run(pg_env, "default", lambda conn: archive(conn, "new-1", "alice"))
+        assert tick()["state"] == "insufficient_sessions"
+        _run(pg_env, "default", lambda conn: archive(conn, "new-2", "alice"))
+        assert tick()["state"] == "insufficient_sessions"
+        _run(pg_env, "default", lambda conn: archive(conn, "new-3", "bob"))
+
+    outcome = tick()
+    assert outcome["state"] == "enqueued"
+    command = _run(pg_env, "default", lambda conn: repository.command(conn, outcome["job_id"]))
+    assert command["payload"]["execution_profile_id"] == target_profile
+    assert command["payload"]["allowed_modules"] == modules
+
+
+def test_previously_accepted_prompt_only_job_without_profile_preserves_session_material(pg_env, monkeypatch):
+    read = AsyncMock(side_effect=AssertionError("unscoped Session read"))
+    monkeypatch.setattr(SessionQueries, "evolution_page", read)
+    consume = AsyncMock(side_effect=AssertionError("unscoped Session consumption"))
+    monkeypatch.setattr(EvolutionRepository, "consume", consume)
+    services = build_services(role="worker", tx=pg_env.tx, handlers=register_handlers())
+    job_id = "evolve:old-missing-profile"
+
+    async def seed(conn):
+        await enqueue_command(
+            conn, services, tenant_id="default", command_id=job_id, kind="skill.evolve", request={},
+            payload={"config": {}, "config_revision": 1, "allowed_modules": ["prompt"], "execution_profile_id": "",
+                     "execution_baseline": {"status": "execution_profile_missing"}},
+        )
+
+    _run(pg_env, "default", seed)
+    pg_env.tx.pool.run(process_once(services, owner_id="legacy-job", kinds=["skill.evolve"]))
+    command = _run(pg_env, "default", lambda conn: EvolutionRepository(pg_env.tx).command(conn, job_id))
+    assert command["result"] == {
+        "status": "completed", "reason": "execution_profile_missing", "material_consumed": False,
+        "sessions": 0, "received_sessions": 0, "effective_source_sessions": 0, "excluded_sessions": 0,
+        "candidates_queued": 0, "evolutions": [], "allowed_modules": ["prompt"], "actual_modules": [],
+    }
+    read.assert_not_awaited()
+    consume.assert_not_awaited()
 
 
 class Payloads:

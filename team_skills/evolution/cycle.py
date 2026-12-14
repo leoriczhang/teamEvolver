@@ -13,7 +13,8 @@ from team_skills.evolution.candidate_pipeline import load_command, submit_valida
 from team_skills.evolution.history import skill_payload
 from team_skills.evolution.kernel.bundle_changes import materialize_bundle_changes, select_editable_files
 from team_skills.evolution.kernel.enums import NO_SKILL_KEY, DecisionAction
-from team_skills.evolution.repository import EvolutionRepository, lock_key
+from team_skills.evolution.repository import EVIDENCE_HISTORY_LIMIT, EvolutionRepository, lock_key
+from team_skills.evolution.scope import consumption_scope as _consumption_scope
 from team_skills.evolution.scope import resolved_allowed_modules
 from team_skills.evolution.session_processing import (
     evidence_gap,
@@ -21,7 +22,6 @@ from team_skills.evolution.session_processing import (
     groups,
     load_sessions,
     merge_evidence,
-    project_prompt_session,
 )
 from team_skills.execution.batching import PromptBatchInputTooLarge, shared_template_batch
 from team_skills.execution.evolution import (
@@ -29,7 +29,6 @@ from team_skills.execution.evolution import (
     fixed_skill_material,
     planning_context,
     prompt_evidence_gap,
-    prompt_session_matches,
 )
 from team_skills.execution.holdout import generation_budget_policy
 from team_skills.execution.planning import assert_planning_current, freeze_prompt_planning, synthesis_context
@@ -150,14 +149,6 @@ async def _prepare_branch_work(task, services, *, name, planning, current, names
         await asyncio.gather(proposal_work, dataset_work, return_exceptions=True)
 
 
-def _consumption_scope(payload):
-    profile = (payload.get("execution_baseline") or {}).get("profile") or {}
-    if ("prompt" in resolved_allowed_modules(payload) and profile.get("affected_skill_ids") == []
-            and profile.get("profile_id") == payload.get("execution_profile_id") and profile.get("profile_id")):
-        return "execution:" + profile["profile_id"]
-    return ""
-
-
 async def _inputs(task, services, payload, repo):
     """Freeze the input set once; resume uses exactly the same Session hashes."""
     async with services.tx.tenant_tx(task.tenant_id) as conn:
@@ -190,7 +181,7 @@ async def _inputs(task, services, payload, repo):
                 if session_payload_hash(raw) != row["content_hash"]:
                     raise ValueError("Session content hash changed after acceptance")
                 session = {**raw, "session_id": row["session_id"], "content_hash": row["content_hash"]}
-                if project_prompt_session(session, baseline) is None:
+                if not groups([session], execution_profile=payload["execution_baseline"]["profile"], baseline=baseline):
                     continue
             selected.append({
                 k: v.isoformat() if hasattr(v, "isoformat") else v for k, v in row.items()
@@ -249,6 +240,17 @@ async def run_cycle(task, services) -> HandlerResult:
     if command["result"] is not None:
         return HandlerResult.succeed(task.task_id)
     p = command["payload"]
+    if resolved_allowed_modules(p) == ["prompt"]:
+        profile = (p.get("execution_baseline") or {}).get("profile") or {}
+        if not profile.get("profile_id") or profile["profile_id"] != p.get("execution_profile_id"):
+            async with services.tx.tenant_tx(task.tenant_id) as conn:
+                await services.tasks.require_current(conn, task)
+                await EvolutionRepository(services.tx).finish(conn, task.task_id, {
+                    "status": "completed", "reason": "execution_profile_missing", "material_consumed": False,
+                    "received_sessions": 0, "sessions": 0, "effective_source_sessions": 0, "excluded_sessions": 0,
+                    "candidates_queued": 0, "evolutions": [], "allowed_modules": ["prompt"], "actual_modules": [],
+                })
+            return HandlerResult.succeed(task.task_id)
     config = SkillsModuleConfig(p["config_revision"], p["config"])
     planner = services.extras.get("skill_planner")
     case_synthesizer = services.extras.get("replay_case_synthesizer")
@@ -300,21 +302,25 @@ async def _cycle(task, services, p, config, planner, case_synthesizer, payloads,
     ) else {})
     allowed_modules = resolved_allowed_modules(p)
     frozen = p.get("execution_baseline") or {}
-    pure_profile = frozen.get("profile") if "prompt" in allowed_modules else None
-    for branch_key, group in groups(
-        sessions, execution_profile=pure_profile,
-        baseline=(frozen.get("release") or {}).get("document", {}).get("execution_plan"),
-    ).items():
+    scope = _consumption_scope(p)
+    profile = frozen.get("profile") if scope else None
+    baseline = (frozen.get("release") or {}).get("document", {}).get("execution_plan")
+    branches = groups(sessions, execution_profile=profile, baseline=baseline)
+    for branch_key, group in branches.items():
         execution_only = branch_key.startswith("execution:")
         name = None if execution_only else branch_key
+        # Distinct profiles may use different Traces of the same Session for the same Skill.
+        evidence_key = f"prompt-skill/{profile['profile_id']}/{name}" if profile and name is not None else branch_key
         async with services.tx.tenant_tx(task.tenant_id) as conn:
             if not await guard.heartbeat(conn, handle, lease_seconds=600):
                 raise RuntimeError("evolution resource lease lost")
             saved = await repo.branch(conn, task.task_id, branch_key)
-            historical = await repo.evidence(conn, branch_key, include_source="prompt" in allowed_modules)
+            historical = await repo.evidence(conn, evidence_key, include_source="prompt" in allowed_modules)
+            legacy_history = (await repo.evidence(conn, branch_key, include_source=True)
+                              if evidence_key != branch_key else [])
             head = await library.get_skill(conn, name) if name is not None else None
             published = await library.read_version_bundle(conn, name, head["version"]) if head else {}
-            live = (await cands.live_for_execution(conn, pure_profile["profile_id"]) if execution_only
+            live = (await cands.live_for_execution(conn, profile["profile_id"]) if execution_only
                     else await cands.live_for_skill(conn, name))
             working_bundle = await cands.read_bundle(conn, live["candidate_id"]) if live else published
             pattern_context, pattern_refs = compact_context(
@@ -334,14 +340,21 @@ async def _cycle(task, services, p, config, planner, case_synthesizer, payloads,
             from team_skills.execution.planning import restore_prompt_history
 
             historical, unavailable = await restore_prompt_history(services, task, historical, payloads)
-            execution_context["unavailable_historical_session_ids"] = unavailable
-            prompt_sessions = merge_evidence(group, historical)
-            if execution_only:
-                prompt_sessions = [s for s in prompt_sessions if prompt_session_matches(
-                    s, execution_context["baseline_execution_plan"],
-                )]
-            excluded = set(execution_context.get("excluded_source_keys") or [])
-            prompt_sessions = [s for s in prompt_sessions if evidence_source_key(s) not in excluded]
+            if profile:
+                historical = groups(historical, execution_profile=profile, baseline=baseline).get(branch_key, [])
+            if legacy_history:
+                restored, missing = await restore_prompt_history(services, task, legacy_history, payloads)
+                fallback = groups(restored, execution_profile=profile, baseline=baseline).get(branch_key, [])
+                historical = merge_evidence(historical, fallback)
+                unavailable.extend(missing)
+            execution_context["unavailable_historical_session_ids"] = list(dict.fromkeys(unavailable))
+        planning = merge_evidence(group, historical)
+        if evidence_key != branch_key:
+            # The legacy fallback fills the profile's existing history window.
+            planning = planning[:len(group) + EVIDENCE_HISTORY_LIMIT]
+        reserved = set(execution_context.get("excluded_source_keys") or [])
+        planning = [s for s in planning if evidence_source_key(s) not in reserved]
+        if "prompt" in allowed_modules and not execution_gap:
             if shared_template_batch(execution_context):
                 # Freeze the same host metadata whose real request builders
                 # select history. Current Evidence keeps the native limits.
@@ -352,28 +365,20 @@ async def _cycle(task, services, p, config, planner, case_synthesizer, payloads,
                        if "generation_budget" in p else {}),
                 )
             async with services.tx.tenant_tx(task.tenant_id) as conn:
-                profile = await ExecutionRepository(services.tx).profile(
+                current_profile = await ExecutionRepository(services.tx).profile(
                     conn, execution_context["execution_profile_id"],
                 )
-                if profile["current_release_id"] != execution_context["base_release_id"]:
+                if current_profile["current_release_id"] != execution_context["base_release_id"]:
                     raise CandidateStateError("execution baseline changed before Prompt planning")
                 prompt_snapshot = await freeze_prompt_planning(
-                    conn, repo, task=task, branch_key=branch_key, context=execution_context,
-                    candidate=live, sessions=prompt_sessions,
+                    conn, repo, task=task, branch_key=evidence_key, context=execution_context,
+                    candidate=live, sessions=planning,
                     **({"current_session_ids": [s["session_id"] for s in group]}
                        if shared_template_batch(execution_context) else {}),
                 )
                 execution_context = prompt_snapshot["execution_context"]
+                planning = prompt_snapshot["sessions"]
         current = skill_payload(name, working_bundle)
-        planning = merge_evidence(group, historical)
-        if execution_only:
-            planning = [s for s in planning if prompt_session_matches(
-                s, execution_context.get("baseline_execution_plan"),
-            )]
-        reserved = set(execution_context.get("excluded_source_keys") or [])
-        planning = [s for s in planning if evidence_source_key(s) not in reserved]
-        if prompt_snapshot is not None:
-            planning = prompt_snapshot["sessions"]
         context = {
             "skill_name": name,
             "total_evidence_sessions": len({evidence_source_key(s) for s in planning}),
@@ -420,20 +425,27 @@ async def _cycle(task, services, p, config, planner, case_synthesizer, payloads,
             await services.tasks.require_current(conn, task)
             if not await guard.heartbeat(conn, handle, lease_seconds=600):
                 raise RuntimeError("evolution resource lease lost")
-            await repo.record_evidence(conn, tenant_id=task.tenant_id, name=branch_key, sessions=group)
+            current_versions = None
+            if evidence_key != branch_key:
+                current_versions = await SessionQueries(services.tx).lock_evolution_versions(
+                    conn, record["session_ids"],
+                )
+            await repo.record_evidence(
+                conn, tenant_id=task.tenant_id, name=evidence_key, sessions=group, current_versions=current_versions,
+            )
             if material:
                 # A human edit while the model worked invalidates this proposal.
                 if prompt_snapshot is not None:
-                    subject = (f"candidate-execution:{pure_profile['profile_id']}" if execution_only
+                    subject = (f"candidate-execution:{profile['profile_id']}" if execution_only
                                else f"candidate-skill:{material['name']}")
                     await lock_key(conn, task.tenant_id, subject)
-                latest = (await cands.live_for_execution(conn, pure_profile["profile_id"]) if execution_only
+                latest = (await cands.live_for_execution(conn, profile["profile_id"]) if execution_only
                           else await cands.live_for_skill(conn, material["name"]))
                 if prompt_snapshot is not None:
-                    profile = await ExecutionRepository(services.tx).profile(
+                    current_profile = await ExecutionRepository(services.tx).profile(
                         conn, execution_context["execution_profile_id"], for_update=True,
                     )
-                    assert_planning_current(prompt_snapshot, latest, profile["current_release_id"])
+                    assert_planning_current(prompt_snapshot, latest, current_profile["current_release_id"])
                 if (latest["revision"] if latest else 0) != (live["revision"] if live else 0):
                     raise CandidateStateError("candidate changed while the planner was running")
                 candidate = await cands.create(
@@ -477,11 +489,9 @@ async def _cycle(task, services, p, config, planner, case_synthesizer, payloads,
         records.append(record)
     async with services.tx.tenant_tx(task.tenant_id) as conn:
         await services.tasks.require_current(conn, task)
-        scope = _consumption_scope(p)
         consumed_descriptors = descriptors
         if scope:
-            matched_ids = {sid for record in records if record.get("group_key") == scope
-                           for sid in record["session_ids"]}
+            matched_ids = {session["session_id"] for group in branches.values() for session in group}
             consumed_descriptors = [row for row in descriptors if row["session_id"] in matched_ids]
         await repo.consume(conn, tenant_id=task.tenant_id, command_id=task.task_id, sessions=consumed_descriptors,
                            **({"scope": scope} if scope else {}))
@@ -490,7 +500,7 @@ async def _cycle(task, services, p, config, planner, case_synthesizer, payloads,
             "received_sessions": len(descriptors),
             "effective_source_sessions": len({evidence_source_key(s) for s in sessions}),
             "excluded_sessions": len(descriptors) - len(sessions),
-            "reason": "no_verifiable_new_evidence" if descriptors and not sessions else "",
+            "reason": "no_verifiable_new_evidence" if not sessions else "",
             "candidates_queued": sum(r["action"] == "candidate_created" for r in records),
             "allowed_modules": allowed_modules,
             "actual_modules": sorted({m for r in records for m in r.get("actual_modules", [])}),

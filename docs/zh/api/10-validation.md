@@ -23,6 +23,8 @@ Skill 进化支持管理员手动触发或 Worker 定时自动触发：Worker �
 
 `allowed_modules` 为非空多选数组，仅支持 `skill`、`prompt`；省略时使用当前计划，历史任务缺失字段按 Skill-only 解释。`execution_profile_id` 对应已登记的业务 Agent 固定组合，选择 Prompt 时在受理时冻结。单次选择不写回计划设置。业务 Prompt、注入组件、外部复核、共享回归和整体回滚接口见 [组合进化](../concepts/12-execution-evolution.md)；TE 的分析、生成及裁判 Prompt 仍由进化引擎管理。
 
+仅选择 `prompt` 时，必须在请求或当前计划中指定 `execution_profile_id`。缺少执行配置时，手动触发返回 HTTP 400，自动调度跳过本轮。此前已受理的此类任务以 `reason=execution_profile_missing` 结束，读取和消费的 Session 数均为 0。
+
 ### GET /api/skill-evolution/jobs/{job_id}/result
 
 ```json

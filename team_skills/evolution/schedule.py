@@ -8,7 +8,8 @@ from team_skills.config import load_skills_config
 from team_skills.execution.evolution import freeze_profile_scope
 
 from .candidate_pipeline import enqueue_command
-from .scope import configured_allowed_modules, normalize_execution_profile_id
+from .repository import EvolutionRepository
+from .scope import configured_allowed_modules, consumption_scope, normalize_execution_profile_id
 
 _ACTIVE = ("queued", "running", "retry_wait", "waiting_external", "reconciling")
 
@@ -21,6 +22,8 @@ async def evolution_tick(services, *, tenant_id: str) -> dict:
             return {"state": "manual"}
         allowed_modules = configured_allowed_modules(config.config)
         execution_profile_id = normalize_execution_profile_id(config.get("evolution_execution_profile_id"))
+        if allowed_modules == ["prompt"] and not execution_profile_id:
+            return {"state": "execution_profile_missing"}
         interval = max(60, min(604800, int(config.get("evolution_interval_seconds") or 600)))
         await conn.execute(
             "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
@@ -43,11 +46,15 @@ async def evolution_tick(services, *, tenant_id: str) -> dict:
         )
         if latest is not None and (now - latest).total_seconds() < interval:
             return {"state": "waiting"}
+        baseline = await freeze_profile_scope(conn, services.tx, execution_profile_id, allowed_modules)
+        request = {"session_ids": [], "allowed_modules": allowed_modules, "execution_profile_id": execution_profile_id}
+        scope = consumption_scope({**request, "execution_baseline": baseline})
+        consumed = EvolutionRepository(services.tx).consumed_versions_sql()
         counts = await conn.fetchrow(
             f"SELECT count(*) AS sessions,count(DISTINCT s.user_id) AS users "
             f"FROM {services.tx.pool.schema}.sessions s WHERE s.decision='valuable' AND NOT EXISTS ("
-            f"SELECT 1 FROM {services.tx.pool.schema}.skill_evolution_sessions e "
-            "WHERE e.session_id=s.session_id AND e.content_hash=s.content_hash)"
+            f"SELECT 1 FROM ({consumed}) used "
+            "WHERE used.session_id=s.session_id AND used.content_hash=s.content_hash)", scope,
         )
         min_sessions = max(0, int(config.get("min_group_sessions") or 0))
         min_users = max(0, int(config.get("min_group_users") or 0))
@@ -58,7 +65,6 @@ async def evolution_tick(services, *, tenant_id: str) -> dict:
         ):
             return {"state": "insufficient_sessions"}
         command_id = "evolve:auto:" + uuid4().hex
-        request = {"session_ids": [], "allowed_modules": allowed_modules, "execution_profile_id": execution_profile_id}
         command, _ = await enqueue_command(
             conn,
             services,
@@ -74,9 +80,7 @@ async def evolution_tick(services, *, tenant_id: str) -> dict:
                 "accepted_at": now.isoformat(),
                 "allowed_modules": allowed_modules,
                 "execution_profile_id": execution_profile_id,
-                "execution_baseline": await freeze_profile_scope(
-                    conn, services.tx, execution_profile_id, allowed_modules,
-                ),
+                "execution_baseline": baseline,
             },
         )
         return {"state": "enqueued", "job_id": command["command_id"]}

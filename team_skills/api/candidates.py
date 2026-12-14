@@ -200,6 +200,8 @@ def create_router(services, **kwargs):
                     ))
                 except ValueError as exc:
                     raise HTTPException(503, "invalid configured evolution scope or execution profile") from exc
+                if allowed_modules == ["prompt"] and not execution_profile_id:
+                    raise HTTPException(400, "Prompt-only evolution requires an execution_profile_id")
                 baseline = await freeze_profile_scope(conn, tx, execution_profile_id, allowed_modules)
                 generation_authority = {}
                 if "generation_budget" in body:

@@ -103,8 +103,8 @@ analyze_session → analyze_trace_badcase
 | 字段 | 默认 | 说明 |
 |------|------|------|
 | `evolution_max_sessions` | 100 | 每轮进化最多消费的 Session 数 |
-| `min_group_sessions` | 2 | Skill 分组进入进化的最少 Session 数 |
-| `min_group_users` | 2 | Skill 分组进入进化的最少用户数 |
+| `min_group_sessions` | 2 | Skill 或 Prompt 的每个进化分组最少需要多少个独立 Session 来源 |
+| `min_group_users` | 2 | 每个进化分组最少需要多少个不同用户 |
 | `evolution_trigger_mode` | manual | 手动触发或定时自动触发 |
 | `evolution_interval_seconds` | 600 | 自动触发间隔 |
 | `bundle_allow_delete` | true | 是否允许进化删除 Bundle 文件 |
@@ -112,6 +112,10 @@ analyze_session → analyze_trace_badcase
 | `bundle_edit_max_bytes` | 262144 | 单个文件编辑上限 |
 | `auto_evaluate` | true | Candidate 生成后是否自动提交验证 |
 | `publish_mode` | manual | 验证通过后自动发布或等待人工审核 |
+
+Skill 与 Prompt 共用一份租户自动计划。开启自动模式并保存默认修改范围后，Worker 等上一轮结束且达到间隔，再按本次消费范围统计租户内尚未处理的有价值 Session 和用户。达到门槛才提交任务。只进化业务 Prompt 时，计划使用已保存的执行配置。
+
+「立即进化」会按本次选择的模块和业务 Agent 直接提交一轮任务。两种触发方式进入同一 Worker。Worker 按分组选取新会话，结合该组的可用历史证据，核对独立来源数、不同用户数和实际调用记录。证据不足可以结束当轮而不生成候选。开发回放的评分和理由可帮助修改待审候选，回放本身不计入新增业务会话。
 
 ## 测试阶段
 

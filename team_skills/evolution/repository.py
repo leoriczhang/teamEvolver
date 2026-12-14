@@ -8,6 +8,8 @@ from typing import Any
 
 from team_skills.library.repository import SkillLibraryError, SkillMutationConflict
 
+EVIDENCE_HISTORY_LIMIT = 24
+
 
 def canonical(value: Any) -> str:
     return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
@@ -90,19 +92,29 @@ class EvolutionRepository:
             tenant_id, command_id, key, session_ids, canonical(result),
         )
 
-    async def consumed(self, conn, sessions: list[dict], *, scope: str = "") -> set[tuple[str, str]]:
-        rows = await conn.fetch(
+    def consumed_versions_sql(self) -> str:
+        """Select consumed Session versions in the scope bound to SQL parameter $1.
+
+        Older Prompt commands wrote global consumption records. Recognize them
+        for the frozen profile that processed them as well as the legacy Skill scope.
+        """
+        return (
             f"SELECT s.session_id,s.content_hash FROM {self.schema}.skill_evolution_sessions s "
-            "WHERE s.session_id=ANY($1::text[]) AND (s.consumption_scope=$2 OR ("
-            "$2<>'' AND s.consumption_scope='' AND EXISTS ("
+            "WHERE s.consumption_scope=$1 OR ($1<>'' AND s.consumption_scope='' AND EXISTS ("
             f"SELECT 1 FROM {self.schema}.skill_commands c "
             "WHERE c.tenant_id=s.tenant_id AND c.command_id=s.command_id AND c.kind='skill.evolve' "
             "AND c.result IS NOT NULL AND c.finished_at IS NOT NULL "
-            "AND 'execution:' || (c.payload->>'execution_profile_id')=$2 "
-            "AND c.payload->'allowed_modules' ? 'prompt' "
-            "AND c.payload #> '{execution_baseline,profile,affected_skill_ids}'='[]'::jsonb "
-            "AND 'execution:' || (c.payload #>> '{execution_baseline,profile,profile_id}')=$2)))",
-            [s["session_id"] for s in sessions], scope,
+            "AND 'execution:' || (c.payload->>'execution_profile_id')=$1 "
+            "AND 'execution:' || (c.payload #>> '{execution_baseline,profile,profile_id}')=$1 "
+            "AND c.payload->'allowed_modules' ? 'prompt' AND ("
+            "c.payload #> '{execution_baseline,profile,affected_skill_ids}'='[]'::jsonb OR "
+            "c.payload->'allowed_modules'=jsonb_build_array('prompt'::text))))"
+        )
+
+    async def consumed(self, conn, sessions: list[dict], *, scope: str = "") -> set[tuple[str, str]]:
+        rows = await conn.fetch(
+            f"SELECT session_id,content_hash FROM ({self.consumed_versions_sql()}) used "
+            "WHERE session_id=ANY($2::text[])", scope, [s["session_id"] for s in sessions],
         )
         return {(r["session_id"], r["content_hash"]) for r in rows}
 
@@ -114,7 +126,9 @@ class EvolutionRepository:
             [(tenant_id, s["session_id"], s["content_hash"], command_id, scope) for s in sessions],
         )
 
-    async def evidence(self, conn, name: str, limit: int = 24, *, include_source=False) -> list[dict]:
+    async def evidence(
+        self, conn, name: str, limit: int = EVIDENCE_HISTORY_LIMIT, *, include_source=False,
+    ) -> list[dict]:
         rows = await conn.fetch(
             "SELECT projection,content_hash FROM (SELECT DISTINCT ON "
             "(COALESCE(NULLIF(projection #>> '{provenance,source_session_key}',''),session_id)) "
@@ -133,9 +147,14 @@ class EvolutionRepository:
             result.append(item)
         return result
 
-    async def record_evidence(self, conn, *, tenant_id: str, name: str, sessions: list[dict]) -> None:
+    async def record_evidence(
+        self, conn, *, tenant_id: str, name: str, sessions: list[dict], current_versions: dict[str, str] | None = None,
+    ) -> None:
+        """Replace a projection only when its archived version is locked and still current."""
         projections = []
         for s in sessions:
+            if current_versions is not None and current_versions.get(s["session_id"]) != s["content_hash"]:
+                continue
             projection = {
                 "session_id": s["session_id"], "user_alias": s.get("user_alias", ""),
                 "_summary": str(s.get("_summary") or "")[:16000],
@@ -161,10 +180,14 @@ class EvolutionRepository:
             elif (s.get("meta") or {}).get("split_from_session"):
                 projection["metadata"] = {"split_from_session": s["meta"]["split_from_session"]}
             projections.append((tenant_id, name, s["session_id"], s["content_hash"], canonical(projection)))
+        conflict = "DO NOTHING" if current_versions is None else (
+            "DO UPDATE SET content_hash=EXCLUDED.content_hash,projection=EXCLUDED.projection,captured_at=now() "
+            "WHERE evidence.content_hash<>EXCLUDED.content_hash"
+        )
         await conn.executemany(
-            f"INSERT INTO {self.schema}.skill_evidence "
+            f"INSERT INTO {self.schema}.skill_evidence AS evidence "
             "(tenant_id,skill_name,session_id,content_hash,projection) VALUES ($1,$2,$3,$4,$5::jsonb) "
-            "ON CONFLICT (tenant_id,skill_name,session_id) DO NOTHING", projections,
+            f"ON CONFLICT (tenant_id,skill_name,session_id) {conflict}", projections,
         )
 
     async def history(self, conn, *, session_id: str = "", limit: int = 20) -> list[dict]:

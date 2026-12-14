@@ -103,8 +103,8 @@ Process parameters are edited under "Process Parameters" on the same page:
 | Field | Default | Description |
 |------|------|------|
 | `evolution_max_sessions` | 100 | Maximum Sessions consumed per evolution round |
-| `min_group_sessions` | 2 | Minimum Sessions for a Skill group to enter evolution |
-| `min_group_users` | 2 | Minimum users for a Skill group to enter evolution |
+| `min_group_sessions` | 2 | Minimum independent Session sources per Skill or Prompt evolution group |
+| `min_group_users` | 2 | Minimum distinct users per evolution group |
 | `evolution_trigger_mode` | manual | Manual trigger or periodic automatic trigger |
 | `evolution_interval_seconds` | 600 | Automatic trigger interval |
 | `bundle_allow_delete` | true | Whether evolution may delete bundle files |
@@ -112,6 +112,10 @@ Process parameters are edited under "Process Parameters" on the same page:
 | `bundle_edit_max_bytes` | 262144 | Per-file edit limit |
 | `auto_evaluate` | true | Whether a new Candidate is submitted for validation automatically |
 | `publish_mode` | manual | Publish after accepted validation or wait for human review |
+
+Skill and Prompt evolution share one automatic plan per tenant. After automatic mode and the default scope are saved, the Worker waits for the previous cycle to finish and the configured interval to elapse. It counts valuable Sessions still pending in the selected consumption scope and their distinct users before enqueueing a cycle. A Prompt-only plan uses the saved execution profile.
+
+**Evolve now** submits a cycle immediately for the selected modules and business Agent. Both triggers use the same Worker. For each group with new Sessions, the Worker combines those Sessions with eligible historical evidence and checks distinct sources, users and observed requests. Insufficient evidence can yield a completed cycle with zero Candidates. Development replay scores and reasons can guide changes to a pending Candidate. Replays do not count as new business Sessions.
 
 ## Testing a Stage
 

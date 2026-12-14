@@ -94,6 +94,14 @@ class SessionQueries:
         )
         return [dict(r) for r in rows]
 
+    async def lock_evolution_versions(self, conn: Any, session_ids: list[str]) -> dict[str, str]:
+        """Keep the current archived versions stable while a Worker replaces derived evidence."""
+        rows = await conn.fetch(
+            f"SELECT session_id,content_hash FROM {self._schema}.sessions "
+            "WHERE session_id=ANY($1::text[]) AND decision='valuable' ORDER BY session_id FOR SHARE", session_ids,
+        )
+        return {row["session_id"]: row["content_hash"] for row in rows}
+
     async def source_revisions(self, conn: Any, source_keys: list[str]) -> list[dict]:
         """Public factual heads; acceptance does not imply completed analysis.
 
