@@ -1,26 +1,51 @@
 """Dataset API backed by immutable PG revisions and persistent Worker tasks."""
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import zipfile
-from typing import Literal
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Query, Request
 from fastapi.responses import Response
 from starlette.exceptions import HTTPException
 
 from team_skills.library.queries import pinned_treatment
+from teamEvolver.storage.json_snapshots import JsonSnapshots
+from teamEvolver.storage.postgres import PostgresObjectStore
 from teamEvolver.tenants.registry import current_tenant_id
 
 from ..commands import enqueue
 from ..config import run_options
-from ..datasets.repository import DatasetRepository
+from ..datasets.case_views import (
+    archived_material,
+    archived_root_thread,
+    case_summary,
+    material_content_type,
+    transcript_preview,
+    transcript_source,
+    verified_material_bytes,
+)
+from ..datasets.repository import DatasetNotFound, DatasetRepository
 from ..datasets.schema import CANDIDATE_SOURCE, make_document, normalize_document
 from ..datasets.selection import select_cases
 from ..queries import present_run
 from ..repository import ReplayRepository
 from .common import ERRORS, actor, body, error, identity
+
+CaseView = Annotated[Literal["full", "summary", "transcript", "snapshot", "material", "original_material"], Query(
+    description="用例视图：完整用例、概要、对话、快照、回放附件或原始会话附件。",
+)]
+CaseRevision = Annotated[int | None, Query(ge=1, description="固定要读取的数据集版本")]
+AttachmentIndex = Annotated[int | None, Query(ge=0, le=2**31 - 1, description="概要或对话中的附件索引")]
+TranscriptCursor = Annotated[str | None, Query(pattern=r"^\d{1,8}:\d{1,8}$", description="对话响应返回的下一页游标")]
+
+
+def projected_view(view, index):
+    if view in {"material", "original_material"} and index is None:
+        raise HTTPException(400, "Attachment index is required")
+    return view if view in {"summary", "material"} else "snapshot"
 
 
 def create_router(services):
@@ -112,15 +137,77 @@ def create_router(services):
         except ERRORS as exc:
             raise error(exc) from exc
 
+    async def snapshot_bytes(conn, tenant_id, value):
+        if not value:
+            raise DatasetNotFound("Original Session snapshot not available")
+        try:
+            return await JsonSnapshots(tx, tenant_id).snapshot_bytes(conn, value)
+        except FileNotFoundError as exc:
+            raise DatasetNotFound("Original Session snapshot not available") from exc
+
+    async def snapshot_response(raw, view, *, tenant, index, cursor):
+        if view == "transcript":
+            snapshot, root, ref = await asyncio.to_thread(transcript_source, raw)
+            if ref is not None:
+                try:
+                    async with tx.tenant_tx(tenant) as conn:
+                        events = await PostgresObjectStore(tx, tenant).get(conn, ref["object_ref"])
+                    root = await asyncio.to_thread(archived_root_thread, events, ref)
+                except (FileNotFoundError, ValueError):
+                    # An old or unavailable archive cannot authorize treating a child message as a reply.
+                    pass
+            return await asyncio.to_thread(transcript_preview, snapshot, cursor, root_thread=root)
+        if view == "original_material":
+            material = await asyncio.to_thread(archived_material, raw, index)
+            if material is None:
+                raise DatasetNotFound("Original Session attachment not available")
+            data = None
+            if not material.get("content_b64"):
+                try:
+                    async with tx.tenant_tx(tenant) as conn:
+                        data = await PostgresObjectStore(tx, tenant).get(conn, material["object_ref"])
+                except FileNotFoundError as exc:
+                    raise DatasetNotFound("Original Session attachment not available") from exc
+            return material_response(material, await asyncio.to_thread(verified_material_bytes, material, data))
+        return Response(raw, media_type="application/json", headers={
+            "Content-Disposition": "attachment; filename=session-snapshot.json", "Cache-Control": "no-store",
+        })
+
+    async def material_response_data(conn, value):
+        if not isinstance(value, dict):
+            raise DatasetNotFound("Dataset material unavailable")
+        if value.get("content_b64"):
+            return await asyncio.to_thread(verified_material_bytes, value)
+        return await repo.material_bytes(conn, value)
+
+    def material_response(material, raw):
+        mime = material_content_type(material, raw)
+        return Response(raw, media_type=mime, headers={
+            "Content-Disposition": "attachment" if mime == "application/octet-stream" else "inline",
+            "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'none'; sandbox",
+        })
+
     @router.get(
         "/api/datasets/{dataset_id}/cases/{case_id}",
         summary="读取一条测试用例",
-        description="用 dataset_id 和 case_id 返回数据集当前保存的用例；历史运行输入请查运行用例接口。",
+        description="默认返回完整用例；可分开读取概要、原始对话或附件。可用 revision 固定数据集版本。",
     )
-    async def case_detail(dataset_id: str, case_id: str):
+    async def case_detail(dataset_id: str, case_id: str, view: CaseView = "full", revision: CaseRevision = None,
+                          index: AttachmentIndex = None, cursor: TranscriptCursor = None):
         try:
             async with tx.tenant_tx(current_tenant_id()) as conn:
-                return await repo.get_case(conn, dataset_id, case_id)
+                if view == "full":
+                    return await repo.get_case(conn, dataset_id, case_id, revision=revision)
+                tenant, version, value = await repo.case_view(
+                    conn, dataset_id, case_id, view=projected_view(view, index), revision=revision, index=index,
+                )
+                if view == "summary":
+                    return {**case_summary(value), "dataset_revision": version}
+                if view == "material":
+                    return material_response(value, await material_response_data(conn, value))
+                raw = await snapshot_bytes(conn, tenant, value)
+            return await snapshot_response(raw, view, tenant=tenant, index=index, cursor=cursor)
         except ERRORS as exc:
             raise error(exc) from exc
 
@@ -286,12 +373,25 @@ def create_router(services):
     @router.get(
         "/api/datasets/{dataset_id}/runs/{run_id}/cases/{case_id}",
         summary="读取运行时固定的用例输入",
-        description="按 run_id 和 case_id 返回当次实际使用的用例，与当前数据集版本可能不同。",
+        description="默认返回当次执行用例；可分开读取概要、原始对话或当次固定的附件。",
     )
-    async def run_case(dataset_id: str, run_id: str, case_id: str):
+    async def run_case(dataset_id: str, run_id: str, case_id: str, view: CaseView = "full",
+                       index: AttachmentIndex = None, cursor: TranscriptCursor = None):
         try:
             async with tx.tenant_tx(current_tenant_id()) as conn:
-                record = await get_run(conn, dataset_id, run_id)
+                if view == "full":
+                    record = await get_run(conn, dataset_id, run_id)
+                else:
+                    tenant, value = await runs.dataset_case_view(
+                        conn, dataset_id, run_id, case_id, view=projected_view(view, index), index=index,
+                    )
+                    if view == "summary":
+                        return case_summary(value)
+                    if view == "material":
+                        return material_response(value, await material_response_data(conn, value))
+                    raw = await snapshot_bytes(conn, tenant, value)
+            if view != "full":
+                return await snapshot_response(raw, view, tenant=tenant, index=index, cursor=cursor)
             return next(c for c in record["input"]["dataset"]["execution_document"]["cases"] if c["case_id"] == case_id)
         except StopIteration as exc:
             raise HTTPException(404, "saved Case not found") from exc

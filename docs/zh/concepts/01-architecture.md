@@ -17,3 +17,5 @@ teamEvolver 负责从 Agent Session 提炼证据、提出并验证改动、记�
 控制台用户通过成员身份进入租户。通用 Agent 以租户 Key 和 `user_id` 接入；Key 可代表该租户内的用户，应由 Agent 服务端保管。分析模型凭证、MA Key 和服务 Root Key 分别用于各自的服务。
 
 本机可以同时运行 API 和 Worker。线上按 [生产部署](../guides/02-deployment.md) 分角色运行；处理进度以 Worker 结果和可查看的业务记录为准。
+
+Worker 按租户和工作类型分开调度；采集、分析、进化、验证和发布不会共用一个串行队列。PostgreSQL 在任务提交或独占资源释放后通知 Worker，延期任务到可执行时间时唤醒；通知只用于加速，断开后可通过扫库恢复。回放容量不足时暂回队列，不占用 Worker 执行位置。

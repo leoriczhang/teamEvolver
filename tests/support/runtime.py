@@ -57,6 +57,7 @@ class _Row:
     adapter_revision: int = 0
     trace_id: str = ""
     dedupe_key: str = ""
+    exclusive_resource: str = ""
     created_at: float = 0.0
 
 
@@ -113,10 +114,13 @@ class _FakeConn:
             return False
         if kinds is not None and row.kind not in kinds:
             return False
+        lease = self._db.leases.get((row.tenant_id, row.exclusive_resource))
+        if not row.cancel_requested and lease and lease.lease_until is not None and lease.lease_until > self._now():
+            return False
         if row.status in ("queued", "retry_wait"):
             return True
         if row.status in ("running", "reconciling", "waiting_external"):
-            return row.lease_until is not None and row.lease_until < self._now()
+            return row.lease_until is not None and row.lease_until <= self._now()
         return False
 
     async def fetchrow(self, sql: str, *args):
@@ -136,7 +140,7 @@ class _FakeConn:
             owner_id, lease_seconds, kinds, *scopes = args
             candidates = [r for r in self._db.tasks.values()
                           if self._claimable(r, kinds) and (not scopes or r.task_id in scopes[0])]
-            candidates.sort(key=lambda r: (r.available_at, r.created_at))
+            candidates.sort(key=lambda r: (r.available_at, r.created_at, r.task_id))
             if not candidates:
                 return None
             row = candidates[0]
@@ -168,8 +172,16 @@ class _FakeConn:
                 return None
             row.cancel_requested = True
             if row.status in ("queued", "retry_wait"):
-                row.status = "cancelled"
+                row.status, row.error_code = "cancelled", ""
             return {"status": row.status}
+        if op == "require_current":
+            task_id, tenant, fence, attempt, owner = args
+            row = self._db.tasks.get((self._tenant, task_id))
+            if (row and tenant == self._tenant and row.owner_id == owner and row.fence == fence
+                    and row.attempt == attempt and row.status in {"running", "reconciling"}
+                    and row.lease_until is not None and row.lease_until > self._now()):
+                return {"cancel_requested": row.cancel_requested}
+            return None
         if op == "get":
             (task_id,) = args
             row = self._db.tasks.get((self._tenant, task_id))
@@ -220,7 +232,8 @@ class _FakeConn:
         if op == "heartbeat":
             task_id, owner_id, fence, lease_seconds = args
             row = self._db.tasks.get((self._tenant, task_id))
-            if row and row.owner_id == owner_id and row.fence == fence and row.status in _ACTIVE_FOR_RESULT:
+            if (row and row.owner_id == owner_id and row.fence == fence and row.status in _ACTIVE_FOR_RESULT
+                    and row.lease_until is not None and row.lease_until > self._now()):
                 row.lease_until = self._now() + lease_seconds
                 return task_id
             return None
@@ -246,14 +259,15 @@ class _FakeConn:
     def _apply_transition(self, op: str, args):
         task_id, owner_id, fence, *extra = args
         row = self._db.tasks.get((self._tenant, task_id))
-        if row is None or row.owner_id != owner_id or row.fence != fence or row.status not in _TRANSITIONS[op]:
+        if (row is None or row.owner_id != owner_id or row.fence != fence or row.status not in _TRANSITIONS[op]
+                or row.lease_until is None or row.lease_until <= self._now()):
             return None
         if op == "succeed":
             row.status, row.result_ref, row.error_code = "succeeded", extra[0], ""
         elif op == "fail":
             row.status, row.error_code = "failed", extra[0]
         elif op == "mark_cancelled":
-            row.status = "cancelled"
+            row.status, row.error_code = "cancelled", ""
         elif op == "wait_external":
             row.status, row.upstream_task_id = "waiting_external", extra[0]
         elif op == "reconcile":
@@ -282,6 +296,7 @@ class _FakeConn:
                 adapter_revision,
                 trace_id,
                 available_in_seconds,
+                exclusive_resource,
             ) = args
             self._db.tasks[(tenant_id, task_id)] = _Row(
                 tenant_id=tenant_id,
@@ -290,6 +305,7 @@ class _FakeConn:
                 subject_type=subject_type,
                 subject_id=subject_id,
                 dedupe_key=dedupe_key,
+                exclusive_resource=exclusive_resource,
                 payload_ref=payload_ref,
                 payload_hash=payload_hash,
                 config_revision=config_revision,

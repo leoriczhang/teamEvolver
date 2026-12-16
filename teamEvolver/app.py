@@ -283,7 +283,7 @@ def build_role_services(*, role, tx, config, handlers=None):
     from session_ingestion.payloads import SessionPayloads
 
     from .config_runtime import ConfigRepository
-    from .observability.task_logs import TaskLogRepository
+    from .observability.task_logs import TaskLogBuffer, TaskLogRepository
     from .runtime.services import build_services
     extras = {"config": config, "config_repo": ConfigRepository(tx), "session_payloads": SessionPayloads(tx)}
     extras["task_logs"] = TaskLogRepository(tx)
@@ -292,6 +292,7 @@ def build_role_services(*, role, tx, config, handlers=None):
         extras["console_sessions"] = ConsoleSessionManager(config)
     domain_handlers = {}
     if role in ("worker", "all"):
+        extras["task_log_buffer"] = TaskLogBuffer(extras["task_logs"])
         from session_ingestion.handlers import register_handlers as ingestion_handlers
         from team_ma.handlers import register_handlers as ma_handlers
         from team_memory.handlers import register_handlers as memory_handlers
@@ -332,9 +333,9 @@ def build_role_services(*, role, tx, config, handlers=None):
         from session_ingestion.handlers import SessionIngestionDeps
         from session_ingestion.split import split_session
         from session_ingestion.stages import SessionStages
-        from team_skills.evolution.cycle import LLMSkillPlanner
         from team_skills.evolution.methodology import discover
         from team_skills.evolution.model import model_for
+        from team_skills.evolution.planner import LLMSkillPlanner
         from team_skills.evolution.replay_case_synthesis import LLMCrossSessionCaseSynthesizer
         from team_skills.evolution.stages.analyze import analyze_session
         from team_skills.evolution.stages.trace_analyze import analyze_session_traces

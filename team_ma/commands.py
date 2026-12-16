@@ -5,13 +5,19 @@ from uuid import uuid4
 from .repository import MARepository
 from .schemas import digest
 
+CONNECTION_TASK_KINDS = ("ma.discover", "ma.collect", "ma.reconcile", "ma.skill", "ma.prompt_publish")
+
+
+def connection_resource(connection_id):
+    return "ma-connection:" + connection_id
+
 
 async def enqueue(conn, services, *, tenant_id, connection_id, kind, body=None, operation_id=None):
     repo = MARepository(services.tx)
     connection = await repo.connection(conn, connection_id)
     if connection is None:
         raise KeyError("MA connection not found")
-    if kind not in {"ma.discover", "ma.collect", "ma.reconcile", "ma.skill", "ma.prompt", "ma.prompt_publish"}:
+    if kind not in (*CONNECTION_TASK_KINDS, "ma.prompt"):
         raise ValueError("Unknown MA operation")
     operation_id = operation_id or "ma:" + uuid4().hex
     # Idempotent repeats return the already fixed revision, even after config edits.
@@ -39,6 +45,7 @@ async def enqueue(conn, services, *, tenant_id, connection_id, kind, body=None, 
             conn, tenant_id=tenant_id, task_id=operation_id, kind=kind, subject_type="ma_connection",
             subject_id=connection_id, schema_version="ma-operation.v1", dedupe_key=operation_id,
             payload_ref=operation_id, payload_hash=digest(payload), config_revision=connection["revision"],
+            exclusive_resource=connection_resource(connection_id) if kind in CONNECTION_TASK_KINDS else "",
         )
     return {"accepted": True, "job_id": operation["operation_id"], "status": "accepted",
             "status_url": f"/api/jobs/{operation['operation_id']}", "dedupe": not created}

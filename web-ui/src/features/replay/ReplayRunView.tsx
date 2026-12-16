@@ -84,6 +84,8 @@ export default function ReplayRunView({ runId, active, onBack }: {
       {run?.result?.reason && <p className="mt-2 text-xs text-muted-foreground">{reasonLabel(run.result.reason)}</p>}
       {run?.error_code === "ma_replay_waiting" ? <p className="mt-2 text-xs text-muted-foreground">
         回放在后台继续，每 10 分钟检查一次。
+      </p> : run?.error_code === "replay_capacity_unavailable" ? <p className="mt-2 text-xs text-muted-foreground">
+        等待回放容量，任务会自动继续，不占用运行位置。
       </p> : run?.error_code && <p className="mt-2 text-xs text-destructive">{run.error_code}</p>}
       {error && <p role="alert" className="mt-2 text-xs text-destructive">{error}</p>}
       {!run && !error && <p className="mt-3 text-sm text-muted-foreground">正在读取回放记录…</p>}

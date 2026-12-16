@@ -147,7 +147,7 @@ async def test_dispatcher_does_not_start_http_when_thread_budget_is_expired(mode
 @pytest.mark.asyncio
 async def test_timeout_falls_back_through_configured_models_in_order(monkeypatch):
     client = llm.AsyncLLMClient(
-        api_key="test", tenant_id="fallback-test", max_concurrency=1,
+        api_key="test", model="primary-model", tenant_id="fallback-test", max_concurrency=1,
         fallback_models=["deepseek-v4-1-flash-261017", "doubao-seed-evolving"],
     )
     seen = []

@@ -58,18 +58,18 @@ def compare_replay_pair(results, checklists, efficiency, *, runtime_type, method
     counts = {}
     for branch in ("baseline", "candidate"):
         report = checklists[branch]
-        if (not report.get("judge") or report["judge"] == "unavailable"
-                or report.get("external_blocked") or not report.get("total")):
+        if (report.get("judge") in {None, "", "not_run", "unavailable"}
+                or report.get("external_blocked") or report.get("unassessed_count") or not report.get("total")):
             return _result("inconclusive", "checklist_evidence_unavailable")
         counts[branch] = {key: report[key] for key in ("satisfied_count", "total", "unmet_ids")}
     passed = {branch for branch in counts if checklists[branch]["all_satisfied"]}
     if not passed:
         return _result("inconclusive", "neither_completed_checklist", checks=counts)
+    if len(passed) == 1:
+        return _result(passed.pop(), "checklist_completion", checks=counts)
     metrics = ("interaction_turns", "tool_call_count", "total_tokens")
     if any(metric_number(efficiency[branch].get(key)) is None for branch in counts for key in metrics):
         return _result("inconclusive", "efficiency_evidence_unavailable", checks=counts)
-    if len(passed) == 1:
-        return _result(passed.pop(), "checklist_completion", checks=counts)
     winners = [efficiency["dimensions"][key]["winner"] for key in metrics]
     if winners[0] in {"baseline", "candidate"}:
         return _result(winners[0], "interaction_turns", checks=counts)

@@ -60,7 +60,7 @@ it.each([
   ["candidate", "cand-3", "候选版本：cand-3", "/api/skill-candidates/cand-3/detail?include_replay=false",
     { candidate_skill_name: "剪辑候选" }, "剪辑候选"],
   ["dataset", "set-4", "数据集：set-4", "/api/datasets/set-4?limit=1", { name: "素材集" }, "素材集"],
-  ["case", "set-4/case:5", "回放用例：case:5", "/api/datasets/set-4/cases/case%3A5",
+  ["case", "set-4/case:5", "回放用例：case:5", "/api/datasets/set-4/cases/case%3A5?view=summary",
     { metadata: { title: "回放输入 A" }, query: "检查视频" }, "回放输入 A"],
 ])("loads the exact detail for <%s>", async (tag, value, button, path, payload, title) => {
   const fetchMock = vi.fn().mockResolvedValue(Response.json(payload));

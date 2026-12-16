@@ -7,6 +7,7 @@ from dataclasses import replace
 import httpx
 
 from teamEvolver.managed_agents import MAError
+from teamEvolver.runtime import TaskAttemptStopped
 from teamEvolver.runtime.blocking import run_blocking
 from teamEvolver.storage.artifacts import deduplicate_artifacts
 
@@ -180,6 +181,9 @@ async def historical_step(spec, case, *, factory, harness, run_id, state, save, 
         baseline.update(checklist_report=original, completed=_passed(original))
         await transport("close_detached")
         return _result(spec, case, baseline, branch, report)
+    except TaskAttemptStopped:
+        # Recovery uses the saved state/effects; a stale attempt must not finalize it.
+        raise
     except MAError as exc:
         if exc.status in {408, 429, 500, 502, 503, 504}:
             return None

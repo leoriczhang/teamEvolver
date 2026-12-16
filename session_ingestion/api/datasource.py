@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import uuid
 
@@ -232,7 +233,8 @@ def create_router(services, accept):
             raise HTTPException(404, "datasource job not found")
         if not task["result_ref"]:
             return {"result": None}
-        return {"result": services.extras["session_payloads"].get_session(task["result_ref"])}
+        payloads = services.extras["session_payloads"]
+        return {"result": await asyncio.to_thread(payloads.get_session, task["result_ref"])}
 
     @router.get(
         "/api/datasource/schedule",

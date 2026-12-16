@@ -12,6 +12,7 @@ from team_ma.schemas import validate_config
 from teamEvolver.app import build_role_services
 from teamEvolver.config import TeamEvolverConfig
 from teamEvolver.managed_agents import MAClient
+from teamEvolver.observability.task_logs import TaskLogRepository
 from teamEvolver.runtime import process_once
 from teamEvolver.security import SecretBox, SecretRepository
 
@@ -156,13 +157,20 @@ def test_legacy_error_state_dispatches_only_recoverable_operations(pg_env, kind,
     asyncio.run(run())
 
 
-def test_connection_lock_contention_does_not_exhaust_execution_attempts(pg_env):
+def test_held_connection_does_not_claim_or_exhaust_execution_attempts(pg_env):
     repo = MARepository(pg_env.tx)
     services = build_role_services(role="worker", tx=pg_env.tx, config=TeamEvolverConfig())
     secrets = SecretRepository(pg_env.tx, SecretBox("test-key"))
-    services.extras["secret_repo"] = secrets
+    logs = TaskLogRepository(pg_env.tx)
+    services.extras.update(secret_repo=secrets, task_logs=logs)
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        return httpx.Response(200, json={"data": []})
+
     services.extras["ma_client_factory"] = lambda url, key: MAClient(
-        url, key, transport=httpx.MockTransport(lambda _: httpx.Response(200, json={"data": []})))
+        url, key, transport=httpx.MockTransport(respond))
 
     async def run():
         async with pg_env.tx.tenant_tx("alpha") as conn:
@@ -178,11 +186,13 @@ def test_connection_lock_contention_does_not_exhaust_execution_attempts(pg_env):
             fence = await services.leases.acquire(
                 conn, tenant_id="alpha", resource_key="ma-connection:one", owner_id="other", lease_seconds=60)
         for _ in range(5):
-            await process_once(services, owner_id="worker", tenants=["alpha"], kinds=["ma.collect"])
+            assert await process_once(services, owner_id="worker", tenants=["alpha"], kinds=["ma.collect"]) is None
             async with pg_env.tx.tenant_tx("alpha") as conn:
                 row = await services.tasks.get(conn, task_id="blocked")
-                assert row["status"] == "retry_wait" and row["attempt"] == 0
-                await conn.execute(f"UPDATE {repo.schema}.worker_tasks SET available_at=now() WHERE task_id='blocked'")
+                assert row["status"] == "queued" and row["attempt"] == 0
+        assert not requests
+        page = await logs.page("alpha", task_id="blocked", level=None, days=1, before_id=None, limit=20)
+        assert page["items"] == []
         async with pg_env.tx.tenant_tx("alpha") as conn:
             await services.leases.release(conn, tenant_id="alpha", resource_key="ma-connection:one",
                                           owner_id="other", fence=fence)

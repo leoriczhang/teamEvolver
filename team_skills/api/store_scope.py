@@ -21,7 +21,9 @@ def install(router, services):
             params = request.path_params
             path = request.url.path
             # Candidate lists use persisted review records and local baseline bundles.
-            if request.method == "GET" and path in {"/api/skill-candidates", "/api/skill-evolution/preview"}:
+            if request.method == "GET" and path in {
+                "/api/skill-candidates", "/api/skill-candidates/release-batch", "/api/skill-evolution/preview",
+            }:
                 return await endpoint(request)
             if path == "/api/skill-evolution/experience" or path.startswith("/api/skill-evolution/jobs/"):
                 return await endpoint(request)

@@ -45,12 +45,17 @@ async def admit_delivery_session(llm, source):
         trace_name="replay.dataset_delivery_admission",
     )
     data = json.loads(result)
+    return verified_deliveries(source, data)
+
+
+def verified_deliveries(source, data):
+    """Recheck the archived quotations when consuming a saved admission decision."""
     if not isinstance(data, dict) or data.get("real_task") is not True:
         return None
     deliveries = data.get("deliveries")
     if not isinstance(deliveries, list):
         return None
-    by_turn = {row["turn"]: row for row in turns}
+    by_turn = {row["turn"]: row for row in delivery_turns(source)}
     users, replies, evidence = set(), set(), []
     for item in deliveries:
         if not isinstance(item, dict):

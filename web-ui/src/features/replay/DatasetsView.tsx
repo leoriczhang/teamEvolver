@@ -8,6 +8,7 @@ import {
 api,datasetPath,datasetPurpose,downloadDataset,isActiveRun,jsonBody,listDatasetDirectory,
 type DatasetCase,type DatasetDetail,type DatasetPurpose,type DatasetRun,type SessionDataset,
 } from "@/features/replay/api/datasets";
+import DatasetCaseDialog from "@/features/replay/datasets/DatasetCaseDialog";
 import DatasetSelectionDialog from "@/features/replay/datasets/DatasetSelectionDialog";
 import ReplayRunView from "@/features/replay/ReplayRunView";
 import { fmtTime } from "@/lib/format";
@@ -224,8 +225,7 @@ function DatasetContents({ datasetId, active, directoryRevision, onBack, onChang
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState(false);
   const [running, setRunning] = useState(false);
-  const [selectedCase, setSelectedCase] = useState<DatasetCase | null>(null);
-  const [historicalItem, setHistoricalItem] = useState(false);
+  const [selectedCase, setSelectedCase] = useState<{ url: string; historical: boolean } | null>(null);
   const [downloadBusy, setDownloadBusy] = useState(false);
   const [busyCase, setBusyCase] = useState("");
   const [runs, setRuns] = useState<DatasetRun[]>([]);
@@ -297,15 +297,9 @@ function DatasetContents({ datasetId, active, directoryRevision, onBack, onChang
     catch (e: any) { toastErr("移除失败", e.message); }
     finally { setBusyCase(""); }
   }
-  async function openCase(caseId: string, historical = false) {
-    setBusyCase(caseId);
-    try {
-      const sourcePath = historical ? `${path}/runs/${encodeURIComponent(runId)}` : path;
-      const detail = await api<DatasetCase>(`${sourcePath}/cases/${encodeURIComponent(caseId)}`);
-      setHistoricalItem(historical); setSelectedCase(detail);
-    }
-    catch (e: any) { toastErr("加载条目失败", e.message); }
-    finally { setBusyCase(""); }
+  function openCase(caseId: string, historical = false) {
+    const sourcePath = historical ? `${path}/runs/${encodeURIComponent(runId)}` : path;
+    setSelectedCase({ url: `${sourcePath}/cases/${encodeURIComponent(caseId)}`, historical });
   }
   async function openResult(caseId: string) {
     setBusyCase(caseId);
@@ -440,7 +434,9 @@ function DatasetContents({ datasetId, active, directoryRevision, onBack, onChang
     </Box>}
     {adding && data && <DatasetSelectionDialog appendTo={data} onClose={() => setAdding(false)} onSaved={() => { setAdding(false); onChanged(); }} />}
     {editing && data && <MetadataDialog dataset={data} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); onChanged(); }} />}
-    {selectedCase && <CaseDialog datasetCase={selectedCase} revision={data?.revision} path={path} readOnly={forReview || hasActive || historicalItem} onClose={() => setSelectedCase(null)} onSaved={() => { setSelectedCase(null); setTick(t => t + 1); }} />}
+    {active && selectedCase && <DatasetCaseDialog key={selectedCase.url} path={selectedCase.url}
+      readOnly={forReview || hasActive || selectedCase.historical} onClose={() => setSelectedCase(null)}
+      onSaved={() => { setSelectedCase(current => current === selectedCase ? null : current); setTick(t => t + 1); }} />}
     {running && <RunDialog path={path} count={data?.case_count || 0} onClose={() => setRunning(false)} onStarted={value => { setRunning(false); setRunId(value.run_id); setRunPage(1); setRunListPage(1); setRun(value); setRunTick(t => t + 1); }} />}
     {result && <ResultDialog result={result} onClose={() => setResult(null)} />}
   </div>;
@@ -460,55 +456,6 @@ function MetadataDialog({ dataset, onClose, onSaved }: { dataset: SessionDataset
     <label className="space-y-2">名称<Input aria-label="数据集名称" value={name} maxLength={120} onChange={e => setName(e.target.value)} /></label>
     <label className="space-y-2">描述<Textarea aria-label="数据集描述" value={description} maxLength={2000} onChange={e => setDescription(e.target.value)} /></label>
     <div className="flex justify-end gap-2"><Button variant="outline" disabled={busy} onClick={onClose}>取消</Button><Button disabled={busy || !name.trim()} onClick={save}>{busy ? "保存中…" : "保存"}</Button></div>
-  </DialogContent></Dialog>;
-}
-function CaseDialog({ datasetCase, revision, path, readOnly, onClose, onSaved }: { datasetCase: DatasetCase; revision?: number; path: string; readOnly: boolean; onClose: () => void; onSaved: () => void }) {
-  const [query, setQuery] = useState(datasetCase.query);
-  const [outputChecks, setOutputChecks] = useState(datasetCase.checks.filter(check => check.kind === "output").map(check => check.text).join("\n"));
-  const [trajectoryChecks, setTrajectoryChecks] = useState(datasetCase.checks.filter(check => check.kind === "trajectory").map(check => check.text).join("\n"));
-  const [busy, setBusy] = useState(false);
-  const evidenceLabels = { text: "回复", artifact: "交付文件", image: "画面", video: "连续画面", audio: "音频", audio_video: "音画对照" };
-  async function save() {
-    setBusy(true);
-    const output = outputChecks.split("\n").map(text => text.trim()).filter(Boolean);
-    const trajectory = trajectoryChecks.split("\n").map(text => text.trim()).filter(Boolean);
-    const occupied = new Set(datasetCase.checks.map(item => item.id));
-    const preserve = (kind: "output" | "trajectory", texts: string[]) => {
-      const prior = datasetCase.checks.filter(item => item.kind === kind);
-      const unchanged = new Set(texts);
-      const used = new Set<string>();
-      return texts.map((text, index) => {
-        const current = prior.find(item => item.text === text && !used.has(item.id));
-        const edited = prior.length === texts.length && !unchanged.has(prior[index].text) && !used.has(prior[index].id)
-          ? prior[index] : null;
-        const check = current || edited;
-        if (check) { used.add(check.id); return { ...check, text }; }
-        let id = `${kind === "output" ? "R" : "T"}${index + 1}`;
-        while (occupied.has(id)) id += "_";
-        occupied.add(id);
-        return { id, kind, text };
-      });
-    };
-    const checks = [...preserve("output", output), ...preserve("trajectory", trajectory)];
-    try { await api(`${path}/cases/${datasetCase.case_id}`, jsonBody({ query, checks, expected_revision: revision }, "PATCH")); toastOk("重回放 Case 已更新"); onSaved(); }
-    catch (e: any) { toastErr("保存失败", e.message); }
-    finally { setBusy(false); }
-  }
-  return <Dialog open onOpenChange={open => !open && !busy && onClose()}><DialogContent className="sm:max-w-[850px] max-h-[90vh] overflow-y-auto"><DialogTitle>Session 与重回放条件</DialogTitle>
-    <DialogDescription>来源 {datasetCase.provenance.trace_id || datasetCase.provenance.session_id}。Checklist 默认采用首轮用户请求，可按每行一条细化。</DialogDescription>
-    <label className="space-y-2">初始 Query<Textarea aria-label="初始 Query" className="min-h-[120px]" disabled={readOnly} value={query} onChange={e => setQuery(e.target.value)} /></label>
-    <label className="space-y-2">输出 Checklist（每行一条）<Textarea aria-label="输出 Checklist" className="min-h-[140px]" disabled={readOnly} value={outputChecks} onChange={e => setOutputChecks(e.target.value)} /></label>
-    <label className="space-y-2">轨迹 Checklist（每行一条）<Textarea aria-label="轨迹 Checklist" className="min-h-[120px]" disabled={readOnly} value={trajectoryChecks} onChange={e => setTrajectoryChecks(e.target.value)} /></label>
-    {datasetCase.checks.some(check => check.evidence_mode) && <details className="rounded-lg border p-3">
-      <summary className="cursor-pointer font-semibold">逐项核验方式</summary>
-      <ul className="mt-2 space-y-2 text-sm">{datasetCase.checks.map(check => check.evidence_mode &&
-        <li key={check.id}><Pill tone="blue">{evidenceLabels[check.evidence_mode]}</Pill> {check.text}</li>)}</ul>
-    </details>}
-    <details className="rounded-lg border p-3"><summary className="cursor-pointer font-semibold">原始 Session 快照</summary>
-      {(datasetCase.provenance.session_snapshot?.turns || []).map((turn: any, index: number) => <div className="mt-3 space-y-2 border-t pt-3" key={index}><p className="text-xs font-semibold text-muted-foreground">第 {index + 1} 轮</p><p className="whitespace-pre-wrap break-words">{turn.prompt_text || "—"}</p><p className="whitespace-pre-wrap break-words rounded bg-muted/50 p-3">{turn.response_text || "—"}</p></div>)}
-      <details className="mt-3"><summary className="cursor-pointer text-xs text-muted-foreground">完整 JSON（含工具调用）</summary><pre className="mt-2 max-h-[300px] overflow-auto whitespace-pre-wrap break-all text-xs">{JSON.stringify(datasetCase.provenance.session_snapshot, null, 2)}</pre></details>
-    </details>
-    <div className="flex justify-end gap-2"><Button variant="outline" onClick={onClose}>关闭</Button><Button disabled={readOnly || busy || !query.trim() || !(outputChecks.trim() || trajectoryChecks.trim())} onClick={save}>{readOnly ? "快照只读" : busy ? "保存中…" : "保存条件"}</Button></div>
   </DialogContent></Dialog>;
 }
 function RunDialog({ path, count, onClose, onStarted }: { path: string; count: number; onClose: () => void; onStarted: (run: DatasetRun) => void }) {

@@ -134,24 +134,26 @@ class HostReplayGateway:
             prior = branch.get("status")
             if prior not in statuses:
                 continue
+            interactions = branch.get("interactions") or []
+            final_only = (case.get("provenance") or {}).get("evaluation_scope") == "final_delivery"
+            previous = interactions[-2].get("checklist_report") if len(interactions) > 1 else None
             report = (self.judge or judge_checklist)(
-                harness=self.host.judge_harness(),
-                checklist=copy.deepcopy(case["checks"]), interactions=branch.get("interactions") or [],
-                messages=branch.get("messages") or [], artifacts=branch.get("artifacts") or [],
+                harness={**self.host.judge_harness(), "previous_checklist_report": previous},
+                checklist=copy.deepcopy(case["checks"]), interactions=interactions[-1:] if final_only else interactions,
+                messages=[] if final_only else branch.get("messages") or [], artifacts=branch.get("artifacts") or [],
             )
             report = normalize_checklist_report({"checklist_report": report}, expected_checklist=case["checks"])
-            if report.get("judge") != "unavailable":
+            if report.get("judge") not in {None, "", "not_run", "unavailable"}:
                 branch["checklist_report"] = report
                 branch.pop("assessment_retry", None)
                 blocked = bool(report.get("external_blocked"))
                 complete = report["all_satisfied"] and not blocked
                 limit = branch.get("interaction_limit")
-                turns = len(branch.get("interactions") or [])
+                turns = len(interactions)
+                report["rounds"] = turns
+                at_limit = type(limit) is int and limit > 0 and turns >= limit
                 pending = bool(report.get("unassessed_count"))
-                needs_continuation = (
-                    bool(report["unmet_ids"] or report["unassessed_ids"]) and not blocked
-                    and (type(limit) is not int or not limit or turns < limit)
-                )
+                needs_continuation = not complete and not blocked and not at_limit
                 if needs_continuation:
                     status = "execution_incomplete"
                 else:
@@ -162,7 +164,9 @@ class HostReplayGateway:
                               assessment_status="pending" if status == "assessment_pending" else "completed",
                               stop_reason=("execution_resume_required" if needs_continuation else
                                            "external_blocked" if blocked else
-                                           "checklist_evidence_unavailable" if pending else "assessment_completed"),
+                                           "checklist_evidence_unavailable" if pending else
+                                           "interaction_limit" if not complete and at_limit else
+                                           "assessment_completed"),
                               ok=True)
                 branch.pop("error_code", None)
             elif prior == "external_blocked" and (branch.get("checklist_report") or {}).get("judge") not in {
@@ -172,6 +176,7 @@ class HostReplayGateway:
                 # evidence against the last successful report.
                 branch["assessment_retry"] = {"status": "unavailable", "error_code": "REPLAY_JUDGE_UNAVAILABLE"}
             else:
+                report.update(judge="unavailable", all_satisfied=False)
                 branch["checklist_report"] = report
                 branch.update(status="assessment_pending", completed=False, assessment_status="pending",
                               stop_reason="assessment_pending", error_code="REPLAY_JUDGE_UNAVAILABLE")

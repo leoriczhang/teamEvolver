@@ -170,6 +170,29 @@ def test_legacy_case_externalizes_images_without_changing_verdict_or_source(pg_e
 
 
 @pytest.mark.postgres
+def test_skill_case_checkpoint_replaces_interrupted_pair_only_for_the_same_inputs(pg_env):
+    repo = ReplayRepository(pg_env.tx)
+    case = {"case_id": "case", "query": "Frozen task"}
+    interrupted = {"status": "evaluated", "cases": [{"baseline": {"status": "execution_incomplete"}}]}
+    recovered = {"status": "evaluated", "cases": [{"baseline": {"status": "completed"}}]}
+
+    async def exercise(conn):
+        await repo.accept(conn, tenant_id="alpha", domain="skill", run_id="run",
+                          subject_id="demo", request={}, payload={})
+
+        async def save(inputs, result):
+            await repo.save_case(conn, tenant_id="alpha", domain="skill", run_id="run", case=inputs, result=result)
+            return (await repo.cases(conn, "skill", "run"))["case"]
+
+        assert await save(case, interrupted) == interrupted
+        assert await save({**case, "query": "Different task"}, recovered) == interrupted
+        assert await save(case, recovered) == recovered
+        assert await save(case, interrupted) == recovered
+
+    _run(pg_env, "alpha", exercise)
+
+
+@pytest.mark.postgres
 def test_historical_migration_preserves_hashes_verdicts_and_lossless_archive(pg_env):
     from scripts.migrate_replay_media import migrate
 

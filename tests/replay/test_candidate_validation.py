@@ -1,6 +1,7 @@
 """Candidate Replay must run every Case and retain progress across attempts."""
 import asyncio
 import copy
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -85,22 +86,32 @@ async def test_failed_preparation_preserves_other_case_runs_without_an_overall_w
 
 
 @pytest.mark.asyncio
-async def test_cases_execute_with_configured_bounded_concurrency(monkeypatch):
+async def test_cases_execute_with_configured_bounded_concurrency():
     active, peak = 0, 0
     observed_options = []
+    lock, release = threading.Lock(), threading.Event()
 
-    async def execute(function, *args, **kwargs):
+    def evaluate(spec, *, case_index, **options):
         nonlocal active, peak
-        active += 1
-        peak = max(peak, active)
-        observed_options.append(kwargs)
-        await asyncio.sleep(0.01)
-        active -= 1
-        return outcome(args[0].cases[kwargs["case_index"]]["case_id"])
+        with lock:
+            active += 1
+            peak = max(peak, active)
+            observed_options.append(options)
+        assert release.wait(timeout=5), "Timed out waiting to release the in-flight Cases"
+        with lock:
+            active -= 1
+        return outcome(spec.cases[case_index]["case_id"])
 
-    monkeypatch.setattr(asyncio, "to_thread", execute)
-    validator = TrueReplayValidator(SimpleNamespace(evaluate=lambda *_: None))
-    result = await validator(job(), {"concurrency": 2, "timeout_seconds": 900, "max_interactions": 5})
+    validator = TrueReplayValidator(SimpleNamespace(evaluate=evaluate))
+    work = asyncio.create_task(validator(job(), {"concurrency": 2, "timeout_seconds": 900, "max_interactions": 5}))
+    try:
+        async with asyncio.timeout(4):
+            while len(observed_options) < 2:
+                await asyncio.sleep(0.01)
+            await asyncio.sleep(0.02)
+    finally:
+        release.set()
+        result = await work
     assert peak == 2
     assert result["completed"] == 3 and result["succeeded"] == 3
     assert all(options["timeout_seconds"] == 900 for options in observed_options)
@@ -125,3 +136,20 @@ async def test_execution_deadline_preserves_unlimited_and_long_explicit_limits(c
     result = await TrueReplayValidator(SimpleNamespace(evaluate=evaluate))(request, config)
     assert result["succeeded"] == 3
     assert observed == [expected] * 3
+
+
+@pytest.mark.asyncio
+async def test_stopped_validation_does_not_run_the_cases_queued_behind_it():
+    from teamEvolver.runtime.repository import TaskCancelled
+
+    calls = []
+
+    def evaluate(spec, *, case_index, **options):
+        calls.append(case_index)
+        if case_index == 0:
+            raise TaskCancelled("Worker task cancellation requested")
+        return outcome(spec.cases[case_index]["case_id"])
+
+    with pytest.raises(TaskCancelled):
+        await TrueReplayValidator(SimpleNamespace(evaluate=evaluate))(job(), {"concurrency": 1})
+    assert calls == [0]

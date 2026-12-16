@@ -5,10 +5,12 @@ import json
 from collections import defaultdict
 
 from session_ingestion.queries import SessionQueries
+from session_ingestion.schemas import session_payload_hash
 from team_replay._util import stable_hash
 from team_replay.commands import enqueue
-from team_replay.datasets.candidate_selection import freeze_source_evaluation
-from team_replay.datasets.repository import DatasetNotFound, lock
+from team_replay.datasets.candidate_selection import attach_dataset, freeze_source_evaluation
+from team_replay.datasets.release_selection import MAX_RELEASE_TARGETS, plan_release_batch, verified_original
+from team_replay.datasets.repository import DatasetNotFound, DatasetRepository, lock
 from team_skills.candidates.change_evidence import prompt_changes
 from team_skills.candidates.repository import CandidateRepository
 from team_skills.evolution.repository import EvolutionRepository
@@ -106,6 +108,100 @@ def validation_connections(item):
     return connections
 
 
+async def release_batch_preview(conn, tx, candidate_ids, *, connection_id=""):
+    """Read a fixed candidate set without scheduling any replay."""
+    if not 1 <= len(candidate_ids) <= MAX_RELEASE_TARGETS or len(set(candidate_ids)) != len(candidate_ids):
+        raise ValueError("Select one to five distinct candidates")
+    datasets = DatasetRepository(tx)
+    candidates = CandidateRepository(tx)
+    sessions = SessionQueries(tx)
+    journals = {}
+    sources, regressions, targets = {}, {}, {}
+
+    async def verified_rows(rows, connection):
+        verified = []
+        for row in rows:
+            case = row["case"]
+            native = verified_original(case)
+            if not native:
+                continue
+            p = case["provenance"]
+            session_id = p.get("session_id")
+            if not session_id:
+                continue
+            if session_id not in journals:
+                journals[session_id] = await sessions.get_session(conn, session_id=session_id)
+            archived = journals[session_id]
+            if (archived and archived["content_ref"] and archived["content_hash"]
+                    and archived["meta"].get("ma_connection_id") == connection
+                    and archived["meta"].get("ma_parent_session_id") == native
+                    and session_payload_hash(p["session_snapshot"]) == archived["content_hash"]):
+                verified.append(row)
+        return verified
+
+    for candidate_id in candidate_ids:
+        item = await candidates.require(conn, candidate_id)
+        connection = source_connection(item)
+        if item["status"] not in {"open", "validating"} or not connection:
+            raise ValueError("Only pending MA Skill candidates can join a release batch")
+        if connection_id and connection != connection_id:
+            raise ValueError("All candidates must belong to the same MA connection")
+        connection_id = connection
+        targets[candidate_id] = {k: item[k] for k in ("skill_name", "revision", "tree_sha256", "base_version")}
+        sources[candidate_id] = []
+        excluded = set(change_sources(item))
+        try:
+            data = await datasets.get(conn, source_dataset_id(item))
+        except DatasetNotFound:
+            pass
+        else:
+            source = data["source"]
+            if (source.get("candidate_id"), source.get("revision"), source.get("tree_sha256")) != (
+                candidate_id, item["revision"], item["tree_sha256"],
+            ):
+                raise ValueError("Source dataset does not belong to the selected candidate revision")
+            metadata = {k: data[k] for k in ("dataset_id", "revision", "document_hash")}
+            retired = {row["case_id"] for row in await datasets.archives(conn, data["dataset_id"], data["revision"])}
+            sources[candidate_id] = await verified_rows(
+                [{**metadata, "case": case} for case in data["cases"] if case["case_id"] not in retired], connection,
+            )
+            refs = [*(case["provenance"] for case in data["cases"]), *source.get("missing", []),
+                    *source.get("duplicate_sources", [])]
+            excluded.update(ref[k] for ref in refs for k in ("session_id", "native_session_id") if ref.get(k))
+        possible_regressions = await datasets.matching_regression_cases(
+            conn, skill_id=item["skill_name"], connection_id=connection, excluded_sources=excluded,
+        )
+        regressions[candidate_id] = await verified_rows(possible_regressions, connection)
+    plan = {"connection_id": connection_id, "candidates": targets, **plan_release_batch(sources, regressions)}
+    return {**plan, "plan_hash": stable_hash(plan)}
+
+
+async def frozen_release_pair(conn, tx, plan, candidate_id):
+    """Resolve only the two reviewed Dataset cases; never sample at execution time."""
+    repo = DatasetRepository(tx)
+    cases = []
+    target = plan["candidates"][candidate_id]
+    for kind, selection in (("source", "current"), ("regression", "historical")):
+        pin = plan[kind][candidate_id]
+        data = await repo.freeze(conn, pin["dataset_id"], revision=pin["revision"])
+        if data["document_hash"] != pin["document_hash"]:
+            raise ValueError("Release Dataset revision changed")
+        archived = {r["case_id"] for r in await repo.archives(conn, pin["dataset_id"], pin["revision"])}
+        case = next((c for c in data["execution_document"]["cases"] if c["case_id"] == pin["case_id"]), None)
+        if not case or case["case_id"] in archived or verified_original(case) != pin["native_session_id"]:
+            raise ValueError("Reviewed release Case is no longer eligible")
+        case = attach_dataset(case, {**data["document"], **data}, selection=selection)
+        case["skill_ids"] = [target["skill_name"]]
+        case["provenance"].update(baseline_mode="controlled_ab", evaluation_scope="final_delivery")
+        cases.append(case)
+    return {"replay_cases": cases, "replay_sampling": {
+        "release_plan_hash": plan["plan_hash"], "current_dataset_id": plan["source"][candidate_id]["dataset_id"],
+        "connection_id": plan["connection_id"],
+        "current_case_count": 1, "historical_requested": 1, "historical_selected": 1,
+        "historical_dataset_count": 1, "source_missing": [],
+    }}
+
+
 async def candidate_source_tick(services, *, tenant_id):
     """Backfill open candidates too, without starting their Replay or publication."""
     async with services.tx.tenant_tx(tenant_id) as conn:
@@ -142,6 +238,7 @@ async def source_evaluation_inputs(task, services, payload):
         try:
             inputs = await freeze_source_evaluation(
                 conn, tx, dataset_id=ident, candidate=payload, seed=task.task_id,
+                dataset_revision=payload.get("source_dataset_revision", 1),
             )
         except DatasetNotFound:
             upstream = await services.tasks.get(conn, task_id=ident)

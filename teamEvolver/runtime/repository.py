@@ -12,10 +12,10 @@ Design notes :
  claiming uses ``FOR UPDATE SKIP LOCKED`` so two workers never win the same row.
 - Claiming increments ``fence`` and sets ``owner_id``/``attempt``. Every result
  write (``succeed``/``fail``/``retry``/...) is guarded by ``owner_id`` + ``fence``
- so a late write from a superseded attempt is rejected (returns ``None``).
+ and a live lease, so an expired or superseded attempt cannot finalize.
 - A ``running``/``reconciling`` task whose lease has expired is reclaimable; the
  reclaim bumps the fence, which is what fences the crashed owner's late writes.
-- All time comparisons use the database clock (``now()``), never the app clock.
+- All deadline comparisons use the database clock, never the app clock.
 
 Each statement starts with a ``-- te:op=<name>`` marker. The marker is an inert
 SQL comment for PostgreSQL; the faithful in-process test fake dispatches on it so
@@ -33,6 +33,18 @@ from ..database.transaction import TransactionManager
 TERMINAL_STATES = ("succeeded", "failed", "cancelled")
 # States from which a running attempt may write a result.
 _ACTIVE_FOR_RESULT = ("running", "reconciling", "waiting_external")
+
+
+class TaskAttemptStopped(RuntimeError):
+    """The current attempt may no longer advance domain work."""
+
+
+class TaskCancelled(TaskAttemptStopped):
+    """The owned attempt reached a cooperative cancellation checkpoint."""
+
+
+class TaskLeaseLost(TaskAttemptStopped):
+    """This attempt is no longer the live owner and must not finalize."""
 
 
 @dataclass(frozen=True)
@@ -54,6 +66,7 @@ class ClaimedTask:
     upstream_task_id: str
     cancel_requested: bool
     owner_id: str
+    ready_to_claim_ms: float | None = None
 
 
 class WorkerTaskRepository:
@@ -85,6 +98,7 @@ class WorkerTaskRepository:
         adapter_revision: int = 0,
         trace_id: str = "",
         available_in_seconds: float = 0.0,
+        exclusive_resource: str = "",
     ) -> str:
         """Atomically append a ``queued`` task; dedupe on a live ``dedupe_key``.
 
@@ -108,9 +122,9 @@ class WorkerTaskRepository:
             f"INSERT INTO {self._schema}.worker_tasks "
             "(tenant_id, task_id, kind, subject_type, subject_id, schema_version, "
             " dedupe_key, payload_ref, payload_hash, config_revision, adapter_revision, "
-            " trace_id, status, attempt, fence, available_at) "
+            " trace_id, status, attempt, fence, available_at, exclusive_resource) "
             "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'queued', 0, 0, "
-            " now() + make_interval(secs => $13))",
+            " now() + make_interval(secs => $13), $14)",
             tenant_id,
             task_id,
             kind,
@@ -124,6 +138,7 @@ class WorkerTaskRepository:
             int(adapter_revision),
             trace_id,
             float(available_in_seconds),
+            exclusive_resource,
         )
         return task_id
 
@@ -143,7 +158,9 @@ class WorkerTaskRepository:
         Ready = ``queued``/``retry_wait`` whose ``available_at`` has passed, or a
         ``running``/``reconciling``/``waiting_external`` task whose lease expired
         (crash recovery). The claim bumps ``fence`` and takes ``owner_id`` under
-        ``FOR UPDATE SKIP LOCKED`` so concurrent workers never collide.
+        ``FOR UPDATE SKIP LOCKED`` so concurrent workers never collide on one
+        task. A held resource lease suppresses claims for that resource; the
+        handler must still acquire it to close the concurrent-claim race.
         """
         kind_list = list(kinds) if kinds else None
         scope_clause = "     AND c.task_id = ANY($4::text[]) " if task_ids is not None else ""
@@ -159,14 +176,20 @@ class WorkerTaskRepository:
             "   WHERE c.available_at <= now() AND ( "
             "         c.status IN ('queued', 'retry_wait') "
             "      OR (c.status IN ('running', 'reconciling', 'waiting_external') "
-            "          AND c.lease_until IS NOT NULL AND c.lease_until < now())) "
+            "          AND c.lease_until IS NOT NULL AND c.lease_until <= statement_timestamp())) "
             "     AND ($3::text[] IS NULL OR c.kind = ANY($3)) "
             f"{scope_clause}"
-            "   ORDER BY c.available_at, c.created_at "
+            "     AND (c.cancel_requested OR c.exclusive_resource='' OR NOT EXISTS ("
+            f"       SELECT 1 FROM {self._schema}.resource_leases r "
+            "       WHERE r.tenant_id=c.tenant_id AND r.resource_key=c.exclusive_resource "
+            "       AND r.lease_until>statement_timestamp())) "
+            "   ORDER BY c.available_at, c.created_at, c.task_id "
             "   FOR UPDATE SKIP LOCKED LIMIT 1) "
             "RETURNING t.tenant_id, t.task_id, t.kind, t.attempt, t.fence, t.subject_type, "
             "  t.subject_id, t.payload_ref, t.payload_hash, t.config_revision, "
-            "  t.adapter_revision, t.trace_id, t.upstream_task_id, t.cancel_requested",
+            "  t.adapter_revision, t.trace_id, t.upstream_task_id, t.cancel_requested, "
+            "  (1000 * EXTRACT(epoch FROM statement_timestamp() - t.available_at))::double precision "
+            "    AS ready_to_claim_ms",
             owner_id,
             float(lease_seconds),
             kind_list,
@@ -190,23 +213,50 @@ class WorkerTaskRepository:
             upstream_task_id=str(row["upstream_task_id"]),
             cancel_requested=bool(row["cancel_requested"]),
             owner_id=owner_id,
+            ready_to_claim_ms=row.get("ready_to_claim_ms"),
         )
+
+    async def next_claim_delay(self, conn: Any, *, tenant_id: str, kinds: Sequence[str]) -> float | None:
+        """Database-clock delay until a scheduled job or expired lease can be claimed."""
+        return await conn.fetchval(
+            "-- te:op=next_claim_delay\n"
+            "SELECT EXTRACT(epoch FROM MIN(GREATEST(t.available_at, "
+            "CASE WHEN t.status IN ('queued','retry_wait') THEN NULL ELSE t.lease_until END, r.lease_until)) "
+            "- statement_timestamp())::double precision "
+            f"FROM {self._schema}.worker_tasks t LEFT JOIN {self._schema}.resource_leases r "
+            "ON (r.tenant_id,r.resource_key)=(t.tenant_id,t.exclusive_resource) AND NOT t.cancel_requested "
+            "WHERE t.tenant_id=$1 AND t.kind=ANY($2::text[]) AND t.available_at < 'infinity'::timestamptz "
+            "AND (t.status IN ('queued','retry_wait') OR "
+            "(t.status IN ('running','reconciling','waiting_external') AND t.lease_until IS NOT NULL))",
+            tenant_id, list(kinds),
+        )
+
+    async def has_ready_resource_peer(self, conn: Any, task: ClaimedTask, *, resource_key: str) -> bool:
+        """Whether runnable work on the same resource would benefit from a yield."""
+        return bool(await conn.fetchval(
+            "-- te:op=has_ready_resource_peer\n"
+            f"SELECT 1 FROM {self._schema}.worker_tasks "
+            "WHERE tenant_id=$1 AND exclusive_resource=$2 AND task_id<>$3 AND NOT cancel_requested "
+            "AND available_at<=statement_timestamp() AND status IN ('queued','retry_wait','running') LIMIT 1",
+            task.tenant_id, resource_key, task.task_id,
+        ))
 
     # -- lease / heartbeat ------------------------------------------------ #
 
     async def require_current(self, conn: Any, task: ClaimedTask, *, allow_cancel=False) -> None:
         """Lock this attempt before a handler commits domain state."""
         row = await conn.fetchrow(
-            f"SELECT task_id FROM {self._schema}.worker_tasks "
+            "-- te:op=require_current\n"
+            f"SELECT cancel_requested FROM {self._schema}.worker_tasks "
             "WHERE task_id=$1 AND tenant_id=$2 AND fence=$3 AND attempt=$4 "
             "AND owner_id=$5 "
-            "AND status IN ('running','reconciling') AND lease_until>clock_timestamp() "
-            "AND ($6 OR NOT cancel_requested) FOR UPDATE",
+            "AND status IN ('running','reconciling') AND lease_until>clock_timestamp() FOR UPDATE",
             task.task_id, task.tenant_id, task.fence, task.attempt, task.owner_id,
-            allow_cancel,
         )
         if row is None:
-            raise RuntimeError("worker attempt lost its lease or was cancelled")
+            raise TaskLeaseLost("Worker attempt lost its lease")
+        if row["cancel_requested"] and not allow_cancel:
+            raise TaskCancelled("Worker task was cancelled")
 
     async def heartbeat(
         self, conn: Any, *, task_id: str, owner_id: str, fence: int, lease_seconds: float
@@ -249,7 +299,7 @@ class WorkerTaskRepository:
             f"-- te:op={op}\n"
             f"UPDATE {self._schema}.worker_tasks SET {sets}, updated_at = now() "
             f"WHERE task_id = $1 AND owner_id = $2 AND fence = $3 "
-            f"  AND status IN ({placeholders}) RETURNING task_id",
+            f"  AND status IN ({placeholders}) AND lease_until > clock_timestamp() RETURNING task_id",
             task_id,
             owner_id,
             int(fence),
@@ -289,7 +339,7 @@ class WorkerTaskRepository:
     async def defer(
         self, conn: Any, *, task_id: str, owner_id: str, fence: int, backoff_seconds: float, error_code: str = ""
     ) -> bool:
-        """Release a claim that could not start; fencing is never rolled back."""
+        """Release a deferred claim without consuming an attempt or rolling back its fence."""
         return await self._transition(
             conn, op="defer", task_id=task_id, owner_id=owner_id, fence=fence,
             sets=(
@@ -331,6 +381,7 @@ class WorkerTaskRepository:
             f"-- te:op=request_cancel\n"
             f"UPDATE {self._schema}.worker_tasks SET "
             "  cancel_requested = TRUE, "
+            "  error_code = CASE WHEN status IN ('queued', 'retry_wait') THEN '' ELSE error_code END, "
             "  status = CASE WHEN status IN ('queued', 'retry_wait') THEN 'cancelled' ELSE status END, "
             "  updated_at = now() "
             "WHERE task_id = $1 AND status NOT IN ('succeeded', 'failed', 'cancelled') "
@@ -343,7 +394,7 @@ class WorkerTaskRepository:
         """The worker acknowledges a cancel request and finalizes the task."""
         return await self._transition(
             conn, op="mark_cancelled", task_id=task_id, owner_id=owner_id, fence=fence,
-            sets="status = 'cancelled'",
+            sets="status = 'cancelled', error_code = ''",
             args=[], from_states=_ACTIVE_FOR_RESULT,
         )
 

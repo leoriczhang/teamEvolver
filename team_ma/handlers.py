@@ -3,9 +3,10 @@
 import asyncio
 
 from teamEvolver.managed_agents import MAClient, MAError
-from teamEvolver.runtime import HandlerResult
+from teamEvolver.runtime import HandlerResult, TaskAttemptStopped
 
 from .collection import collect_connection
+from .commands import CONNECTION_TASK_KINDS, connection_resource
 from .discovery import discover_connection
 from .effects import UnknownEffect
 from .environment_observation import refresh_environment
@@ -14,7 +15,7 @@ from .schemas import digest
 
 
 async def handle(task, services):
-    key = "ma-connection:" + task.subject_id
+    key = connection_resource(task.subject_id)
     owner = f"{task.owner_id}:{task.task_id}:{task.fence}"
     async with services.tx.tenant_tx(task.tenant_id) as conn:
         await services.tasks.require_current(conn, task)
@@ -35,6 +36,8 @@ async def handle(task, services):
                 ):
                     raise RuntimeError("MA connection lease lost")
         return work.result()
+    except TaskAttemptStopped:
+        raise
     except Exception:
         await _error(MARepository(services.tx), services, task, "ma_operation_failed")
         return HandlerResult.retry("ma_operation_failed")
@@ -70,7 +73,8 @@ async def _handle(task, services):
     factory = services.extras.get("ma_client_factory") or MAClient
     async with factory(connection["config"]["ma_base_url"], token) as client:
         try:
-            if task.kind not in {"ma.skill", "ma.prompt_publish"}:
+            if (task.kind not in {"ma.skill", "ma.prompt_publish"}
+                    and not (task.kind == "ma.collect" and "session_page" in operation["checkpoint"])):
                 changed = await refresh_environment(task, services, client, connection, operation)
                 if changed and task.kind != "ma.collect":
                     return HandlerResult.succeed(task.task_id)
@@ -86,7 +90,8 @@ async def _handle(task, services):
                     await services.tasks.require_current(conn, task)
                     await repo.operation_status(conn, task.subject_id, task.kind)
             elif task.kind == "ma.collect":
-                await collect_connection(task, services, client, connection, operation)
+                if await collect_connection(task, services, client, connection, operation) is None:
+                    return HandlerResult.defer("ma_collection_yielded", backoff_seconds=1)
             elif task.kind == "ma.prompt_publish":
                 from .prompt_publish import publish_prompt
 
@@ -111,6 +116,8 @@ async def _handle(task, services):
             # Validation errors are authored here and contain no upstream bodies.
             await _error(repo, services, task, str(exc)[:400], retryable=False)
             return HandlerResult.fail("ma_validation_failed")
+        except TaskAttemptStopped:
+            raise
         except Exception:
             # Do not propagate transport URLs/credentials through Worker logs.
             await _error(repo, services, task, "ma_operation_failed")
@@ -135,5 +142,4 @@ async def _error(repo, services, task, code, *, retryable=True):
 def register_handlers():
     from .prompt_evolution import KIND, handle_prompt
 
-    return {**{kind: handle for kind in ("ma.discover", "ma.collect", "ma.reconcile", "ma.skill", "ma.prompt_publish")},
-            KIND: handle_prompt}
+    return {**dict.fromkeys(CONNECTION_TASK_KINDS, handle), KIND: handle_prompt}

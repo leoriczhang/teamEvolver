@@ -8,6 +8,7 @@ from teamEvolver.storage.artifacts import ArtifactStore
 from teamEvolver.storage.json_snapshots import JsonSnapshots
 
 from ._util import stable_hash
+from .datasets.case_views import case_view_sql
 from .datasets.repository import DatasetConflict, DatasetError, DatasetNotFound, lock, safe_id, unpack
 from .policy import DISCLOSURE_POLICY
 
@@ -99,6 +100,19 @@ class ReplayRepository:
         )
         return await self.get(conn, domain, run_id), True
 
+    async def dataset_case_view(self, conn, dataset_id, run_id, case_id, *, view, index=None):
+        """Project one executed Case, without loading the other Cases or their materials."""
+        row = await conn.fetchrow(
+            f"SELECT r.tenant_id, {case_view_sql('item.payload', view, index_parameter='$4')} AS content"
+            f" FROM {self.table('dataset')} r CROSS JOIN LATERAL"
+            " jsonb_array_elements(r.input #> '{dataset,execution_document,cases}') AS item(payload)"
+            " WHERE r.run_id=$1 AND r.dataset_id=$2 AND item.payload->>'case_id'=$3 LIMIT 1",
+            safe_id(run_id), safe_id(dataset_id), case_id, *([index] if view == "material" else []),
+        )
+        if row is None:
+            raise DatasetNotFound("Saved Case not found")
+        return row["tenant_id"], unpack(row["content"])
+
     async def cases(self, conn, domain, run_id):
         rows = await conn.fetch(f"SELECT * FROM {self.table(domain, 'cases')} WHERE run_id=$1 ORDER BY case_id",
                                 safe_id(run_id))
@@ -186,15 +200,17 @@ class ReplayRepository:
 
     async def save_case(self, conn, *, tenant_id, domain, run_id, case, result):
         result = await ArtifactStore(self.tx, tenant_id).pack_result(conn, result)
+        table = self.table(domain, "cases")
+        resumable = "('assessment_pending','execution_incomplete')" if domain == "skill" else "('assessment_pending')"
         await conn.execute(
-            f"INSERT INTO {self.table(domain, 'cases')} "
+            f"INSERT INTO {table} "
             "(tenant_id,run_id,case_id,input_hash,result,result_hash) VALUES($1,$2,$3,$4,$5::jsonb,$6) "
             "ON CONFLICT (tenant_id,run_id,case_id) DO UPDATE SET "
             "result=EXCLUDED.result,result_hash=EXCLUDED.result_hash "
-            f"WHERE {self.table(domain, 'cases')}.input_hash=EXCLUDED.input_hash AND "
-            f"({self.table(domain, 'cases')}.result->>'status'='historical_waiting' OR "
-            f"{self.table(domain, 'cases')}.result #>> '{{cases,0,candidate,status}}'='assessment_pending' OR "
-            f"{self.table(domain, 'cases')}.result #>> '{{cases,0,baseline,status}}'='assessment_pending')",
+            f"WHERE {table}.input_hash=EXCLUDED.input_hash AND "
+            f"({table}.result->>'status'='historical_waiting' OR "
+            f"{table}.result #>> '{{cases,0,candidate,status}}' IN {resumable} OR "
+            f"{table}.result #>> '{{cases,0,baseline,status}}' IN {resumable})",
             tenant_id, run_id, safe_id(case["case_id"]), stable_hash(case), json.dumps(result), stable_hash(result),
         )
 

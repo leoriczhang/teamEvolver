@@ -11,6 +11,7 @@ from .repository import (
     TERMINAL_STATES,
     ClaimedTask,
     ResourceLeaseRepository,
+    TaskAttemptStopped,
     WorkerTaskRepository,
 )
 from .services import VALID_ROLES, RuntimeServices, build_services
@@ -44,6 +45,7 @@ __all__ = [
     "WorkerTaskRepository",
     "ResourceLeaseRepository",
     "ClaimedTask",
+    "TaskAttemptStopped",
     "TERMINAL_STATES",
     # leases
     "LeaseGuard",

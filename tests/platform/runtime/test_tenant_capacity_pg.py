@@ -62,15 +62,17 @@ def test_runtime_api_cas_validation_and_tenant_isolation(pg_env):
         assert initial.json()["config"] == asdict(TenantCapacity())
         changed = http.put(url, json={"expected_revision": 1, "config": {
             "analysis_concurrency": 40, "llm_max_concurrency": 64,
-            "llm_request_timeout_seconds": 3600,
+            "llm_request_timeout_seconds": 3600, "llm_rpm": 900, "llm_tpm": 2_000_000,
         }})
         assert changed.status_code == 200 and changed.json()["revision"] == 2
         assert changed.json()["config"]["analysis_concurrency"] == 40
         assert changed.json()["config"]["llm_max_concurrency"] == 64
         assert changed.json()["config"]["llm_request_timeout_seconds"] == 3600
+        assert changed.json()["config"]["llm_rpm"] == 900 and changed.json()["config"]["llm_tpm"] == 2_000_000
         assert http.put(url, json={"expected_revision": 1, "config": {"analysis_concurrency": 2}}).status_code == 409
         for invalid in ({"analysis_concurrency": 0}, {"llm_max_concurrency": True}, {"llm_request_timeout_seconds": -1},
-                        {"llm_max_concurrency": 8, "llm_queue_capacity": 2}, {"unknown": 1}):
+                        {"llm_max_concurrency": 8, "llm_queue_capacity": 2},
+                        {"llm_rpm": 0}, {"llm_tpm": True}, {"unknown": 1}):
             assert http.put(url, json={"expected_revision": 2, "config": invalid}).status_code == 400
         assert http.get("/api/tenants/beta/runtime-config").status_code == 403
         assert http.get(url).json()["config"]["analysis_concurrency"] == 40

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 
-from teamEvolver.runtime import HandlerResult
+from teamEvolver.runtime import HandlerResult, TaskAttemptStopped
 
 from .merge import compile_stage
 from .openviking import clients
@@ -90,6 +90,8 @@ async def aggregate(task, services):
         return HandlerResult.cancelled()
     except ValueError:
         return HandlerResult.fail("memory_pipeline_invalid")
+    except TaskAttemptStopped:
+        raise
     except Exception:
         async with services.tx.tenant_tx(task.tenant_id) as conn:
             active = await conn.fetchval(

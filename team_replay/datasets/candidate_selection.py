@@ -163,10 +163,10 @@ async def freeze_candidate_cases(conn, tx, *, tenant_id, candidate_id, skill_nam
     }
 
 
-async def freeze_source_evaluation(conn, tx, *, dataset_id, candidate, seed):
+async def freeze_source_evaluation(conn, tx, *, dataset_id, candidate, seed, dataset_revision=1):
     """Pin two separate pools without remaking the source Dataset."""
     repo = DatasetRepository(tx)
-    frozen = await repo.freeze(conn, dataset_id, revision=1)
+    frozen = await repo.freeze(conn, dataset_id, revision=dataset_revision)
     document = frozen["document"]
     source = document["source"]
     if source.get("kind") != CANDIDATE_SOURCE or any(source.get(key) != candidate[key]

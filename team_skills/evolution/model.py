@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import os
 
-from teamEvolver.llm import AsyncLLMClient, configure_tenant_model_capacity
+from teamEvolver.llm import AsyncLLMClient
 from teamEvolver.security import SecretBox, SecretRepository
 
 
@@ -32,9 +32,8 @@ async def model_settings(services, tenant, model=None):
 async def model_for(services, tenant, model=None):
     from teamEvolver.runtime.capacity import read_capacity
 
-    _, capacity = await read_capacity(services, tenant)
-    configure_tenant_model_capacity(tenant, capacity.llm_max_concurrency, capacity.llm_queue_capacity,
-                                    capacity.llm_request_timeout_seconds)
+    row, capacity = await read_capacity(services, tenant)
+    capacity.apply_model_admission(tenant, row.revision)
     settings = await model_settings(services, tenant, model)
     from team_skills.prompt_studio.context import settings as prompt_settings
     stage_settings = (prompt_settings() or {}).get("stage_settings", {})

@@ -20,6 +20,8 @@ The API and Worker read environment variables at startup. `TEAMEVOLVER_CONFIG_FI
 - Use **Evolution Settings** for run policy, the pipeline, stage models, Replay, and publication. Automatic evolution, validation, and publication are separate settings.
 - Use **Tenants and Users** for tenant members, concurrency, and quotas. Platform administrators can also manage platform accounts and tenants.
 
+Under **Tenants and Users → Tenant execution limits**, optionally set `llm_rpm` and `llm_tpm`. Each is a rolling 60-second budget for each model, endpoint, and credential combination within one tenant Worker process. Leaving a field blank applies no additional rate limit. TPM uses an estimate of text input plus the declared maximum output; media tokens are not included, so this is not the provider quota. An HTTP 429 pauses subsequent requests to the same combination according to `Retry-After`, without delaying other eligible models. Provider quotas shared by tenants or processes still need upstream enforcement or a shared limiter.
+
 Keep the encryption key when deploying or restoring data. Saved credentials cannot be decrypted with a changed key. Give the tenant key only to the corresponding Agent; model and service Root Keys serve different purposes.
 
 ## Frequently asked questions

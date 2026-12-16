@@ -118,6 +118,8 @@ export interface TenantRuntimeConfig {
   llm_max_concurrency: number | null;
   llm_queue_capacity: number | null;
   llm_request_timeout_seconds: number | null;
+  llm_rpm: number | null;
+  llm_tpm: number | null;
   evolution_parallel_groups: number | null;
   evolution_stage_timeout_seconds: number | null;
 }

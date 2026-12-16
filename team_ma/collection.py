@@ -6,6 +6,7 @@ import asyncio
 import base64
 import hashlib
 import mimetypes
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import PurePosixPath
 from urllib.parse import urlsplit
@@ -14,14 +15,25 @@ import httpx
 
 from session_ingestion.submission import SUBMISSION_REVISION, apply_submission, submission_metadata
 from teamEvolver.managed_agents import MAError
-from teamEvolver.managed_agents.events import child_threads, complete, metrics, stable_end, tag_values, turns
+from teamEvolver.managed_agents.events import (
+    child_threads,
+    complete,
+    metrics,
+    root_thread_id,
+    stable_end,
+    tag_values,
+    turns,
+)
+from teamEvolver.runtime import TaskAttemptStopped
 from teamEvolver.storage.postgres import PostgresObjectStore
 
+from .commands import connection_resource, enqueue
 from .discovery import agent_graph
 from .repository import MARepository
 from .schemas import canonical, digest
 
 PROJECTION_REVISION = "ma-session-inputs-v5"
+COLLECTION_SLICE_SECONDS = 15
 
 
 async def save_object(services, tenant_id, category, data):
@@ -130,6 +142,8 @@ async def materials(client, events, services, tenant_id, resources=()):
                                   if source.get("type") == "url" else {}),
                                **({"fps": source["fps"]} if "fps" in source else {}),
                                "original_file_id": ident})
+            except TaskAttemptStopped:
+                raise
             except (ValueError, KeyError, RuntimeError, httpx.HTTPError) as exc:
                 reason = exc.code if isinstance(exc, MAError) else (
                     "input_download_transport_failed" if isinstance(exc, httpx.HTTPError)
@@ -243,8 +257,9 @@ async def collect_one(task, services, client, connection, session_id, excluded):
                    if str(t).startswith(config["user_tag_prefix"])]
     if len(set(attribution)) > 1:
         raise ValueError("Conflicting MA user attribution tags")
+    root_thread = root_thread_id(main)
     submission = submission_metadata(
-        {"session_id": formal_session_id, "title": session.get("title"), "turns": turns(main)},
+        {"session_id": formal_session_id, "title": session.get("title"), "turns": turns(main, root_thread=root_thread)},
         tagged_user_id=attribution[0] if attribution else "", default_user_id=config["default_user_id"],
     )
     if (same_boundary and not migrating_legacy_ranges and not refresh_projection
@@ -293,10 +308,10 @@ async def collect_one(task, services, client, connection, session_id, excluded):
         for path in binding.get("paths") or []
         if working and binding.get("skill_name") and path.get("workspace_prefix")
     }
-    new_turns = turns(new_events, skill_names, skill_paths)
+    new_turns = turns(new_events, skill_names, skill_paths, root_thread=root_thread)
     if not new_turns or not any(t.get("response_text") or len(t["messages"]) > 1 for t in new_turns):
         return "empty"
-    projected = turns(accepted_events, skill_names, skill_paths)
+    projected = turns(accepted_events, skill_names, skill_paths, root_thread=root_thread)
     user_id = submission["user_id"]
     raw = await save_object(services, task.tenant_id, "events", canonical(accepted_events).encode())
     source_materials, missing = await materials(
@@ -320,6 +335,7 @@ async def collect_one(task, services, client, connection, session_id, excluded):
         "runtime_context": {"user_id": user_id, "account_id": task.tenant_id,
                             "source_session_id": session_id, "connection_id": task.subject_id,
                             "formal_session_id": formal_session_id,
+                            **({"root_thread_id": root_thread} if root_thread else {}),
                             "resources": session.get("resources") or [],
                             "user_attribution": submission["user_attribution"]},
         "turns": projected, "messages": [m for t in projected for m in t["messages"]],
@@ -348,31 +364,48 @@ async def collect_one(task, services, client, connection, session_id, excluded):
     return "duplicate" if job.dedupe else "accepted"
 
 
-async def collect_connection(task, services, client, connection, operation):
-    repo, checkpoint, request = MARepository(services.tx), operation["checkpoint"], operation["input"]["request"]
+async def _freeze_page(task, services, client, connection, request, checkpoint):
+    repo = MARepository(services.tx)
     explicit = request.get("session_ids")
     if explicit is not None and (not isinstance(explicit, list) or len(explicit) > 100):
         raise ValueError("session_ids must contain at most 100 Sessions")
-    async with services.tx.tenant_tx(task.tenant_id) as conn:
-        excluded = await repo.replay_session_ids(conn, task.subject_id)
-        known = await repo.cursors(conn, task.subject_id, after=checkpoint.get("known_after", ""), limit=51)
-    ids = list(explicit or [])
-    next_page = None
+    known, ids, next_page = [], list(explicit or []), None
     if explicit is None:
         checkpoint.setdefault("from_timestamp", request.get("from_timestamp") or
                               (datetime.now(timezone.utc) - timedelta(days=7)).isoformat())
-        if not checkpoint.get("remote_complete"):
-            page = await client.page("sessions", agent_id=connection["config"]["entry_agent_id"],
-                                     **({"page": checkpoint["page"]} if checkpoint.get("page") else {}), limit=50)
-            since, until = checkpoint["from_timestamp"], request.get("to_timestamp") or "\uffff"
-            ids.extend(s["id"] for s in page.get("data", []) if since <= str(s.get("created_at") or "") <= until)
-            next_page = page.get("next_page")
         if not checkpoint.get("known_complete"):
-            ids.extend(c["session_id"] for c in known[:50])
+            async with services.tx.tenant_tx(task.tenant_id) as conn:
+                known = await repo.cursors(conn, task.subject_id, after=checkpoint.get("known_after", ""), limit=51)
+        if not checkpoint.get("remote_complete"):
+            response = await client.page("sessions", agent_id=connection["config"]["entry_agent_id"],
+                                         **({"page": checkpoint["page"]} if checkpoint.get("page") else {}), limit=50)
+            since, until = checkpoint["from_timestamp"], request.get("to_timestamp") or "\uffff"
+            ids.extend(s["id"] for s in response.get("data", []) if since <= str(s.get("created_at") or "") <= until)
+            next_page = response.get("next_page")
+        ids.extend(c["session_id"] for c in known[:50])
+    return {"session_ids": list(dict.fromkeys(ids))[:100], "next_page": next_page,
+            "next_known_after": known[49]["session_id"] if len(known) > 50 else ""}
+
+
+async def collect_connection(task, services, client, connection, operation):
+    """Process one frozen page in resumable slices; yield only between Sessions."""
+    started = time.monotonic()
+    repo, checkpoint, request = MARepository(services.tx), operation["checkpoint"], operation["input"]["request"]
+    async with services.tx.tenant_tx(task.tenant_id) as conn:
+        await services.tasks.require_current(conn, task)
+        excluded = await repo.replay_session_ids(conn, task.subject_id)
+    page = checkpoint.get("session_page")
+    if page is None:
+        page = await _freeze_page(task, services, client, connection, request, checkpoint)
+        checkpoint["session_page"] = page
+        async with services.tx.tenant_tx(task.tenant_id) as conn:
+            await services.tasks.require_current(conn, task)
+            await repo.checkpoint(conn, task.task_id, checkpoint)
     counts = dict(checkpoint.get("counts") or {})
-    for ident in list(dict.fromkeys(ids))[:100]:
-        if ident in checkpoint.get("completed", []):
-            continue
+    done = set(checkpoint.get("completed") or [])
+    remaining = [sid for sid in page["session_ids"] if sid not in done]
+    resource_key = connection_resource(task.subject_id)
+    for index, ident in enumerate(remaining):
         status = await collect_one(task, services, client, connection, ident, excluded)
         counts[status] = counts.get(status, 0) + 1
         checkpoint.setdefault("completed", []).append(ident)
@@ -380,20 +413,20 @@ async def collect_connection(task, services, client, connection, operation):
         async with services.tx.tenant_tx(task.tenant_id) as conn:
             await services.tasks.require_current(conn, task)
             await repo.checkpoint(conn, task.task_id, checkpoint)
-    more_known = not checkpoint.get("known_complete") and len(known) > 50 and explicit is None
-    result = {"counts": counts, "next_page": next_page, "more_known": more_known}
+            if index + 1 < len(remaining) and (time.monotonic() - started >= COLLECTION_SLICE_SECONDS
+                    or await services.tasks.has_ready_resource_peer(conn, task, resource_key=resource_key)):
+                return None  # The page and all completed Sessions are durable before releasing the lease.
+    next_page, known_after = page["next_page"], page["next_known_after"]
+    result = {"counts": counts, "next_page": next_page, "more_known": bool(known_after)}
     async with services.tx.tenant_tx(task.tenant_id) as conn:
         await services.tasks.require_current(conn, task)
         await repo.checkpoint(conn, task.task_id, checkpoint, result)
         await repo.operation_status(conn, task.subject_id, "ma.collect")
-        if next_page or more_known:
-            from .commands import enqueue
-            progress = {"page": next_page, "remote_complete": not next_page,
-                        "known_after": known[49]["session_id"] if more_known else "",
-                        "known_complete": not more_known, "from_timestamp": checkpoint["from_timestamp"]}
+        if next_page or known_after:
+            progress = {"page": next_page, "remote_complete": not next_page, "known_after": known_after,
+                        "known_complete": not known_after, "from_timestamp": checkpoint["from_timestamp"]}
             follow = await enqueue(conn, services, tenant_id=task.tenant_id, connection_id=task.subject_id,
                                    kind="ma.collect", body={**request, "page": next_page},
                                    operation_id="ma-collect:" + digest([task.task_id, progress])[:40])
-            # Follow-up uses accepted pagination input and a bounded fresh task.
             await repo.checkpoint(conn, follow["job_id"], progress)
     return result

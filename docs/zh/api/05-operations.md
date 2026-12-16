@@ -52,6 +52,8 @@
 | 查看本轮产出 | `GET /api/skill-evolution/jobs/{job_id}/result`；`GET /api/skill-candidates` | 看 `result.evolutions`；从 `candidate_created` 项取 `candidate_id`，跳过项查 `rationale`。候选列表可按 `scope` 查询。 |
 | 从历史会话提炼经验（可选） | `POST /api/skill-evolution/experience`；`GET /api/skill-evolution/experience` | 提交同一连接的 1–10 个归档 `session_ids` 和 `target_skill`；MA 也可显式传 `connection_id`。用通用进化结果接口查看来源和是否生成候选；GET 可查近期任务。 |
 | 查候选差异 | `GET /api/skill-candidates/{candidate_id}/detail` | 查证据、文件差异、可选改动组 `change_groups` 和当前 `candidate_revision`。 |
+| 预览小批验收 | `GET /api/skill-candidates/release-batch?candidate_id=…&candidate_id=…` | 每批最多五个待审 MA 候选，各取一个真实来源数据集和一个独立历史回归数据集。预览列出固定修订和缺口，不启动回放或发布。 |
+| 执行小批验收 | `POST /api/skill-candidates/release-batch` | 传 `candidate_ids` 数组、预览的 `plan_hash` 和 MA 连接。清单齐全且未变才整批入队，每个候选固定执行所选的两个用例；仅评估。 |
 | 可选：只采纳部分改动 | `POST /api/skill-candidates/{candidate_id}/changes/preview` → `PUT /api/skill-candidates/{candidate_id}/changes` | 从 `change_groups` 取要保留的 ID。预览传 `candidate_revision` 和 `selected_change_ids`；应用时再传预览返回的 `bundle_diff.after_tree_sha256` 作为 `preview_tree_sha256`。返回同一个候选的新修订，不发布。 |
 | 评估当前修订 | `POST /api/skill-candidates/{candidate_id}/evaluate` | 可传 `{"validation_method":"auto"}`，或明确选择 `candidate_execution`、`full_ab`。等任务结束后重新读取详情和回放结论。评估本身不发布。 |
 | 发布或驳回 | `POST /api/skill-candidates/{candidate_id}/validate` 或 `POST /api/skill-candidates/{candidate_id}/reject` | 按验证结论发布时传 `{"mode":"auto","candidate_revision":2}`；人工确认传 `mode: "confirm"`、刚审查的 `candidate_revision`，可加 `confirmation_reason`。`2` 只作示例。人工确认保留实际回放结论。无需采纳时调用驳回。 |
@@ -65,6 +67,7 @@
 | 分开查看两类数据集 | `GET /api/datasets`；`GET /api/datasets/{dataset_id}` | 列表可指定 `purpose=candidate_source` 或 `purpose=historical_regression`。候选来源由 TE 准备；检查来源和缺失材料，在对应候选的 `evaluate` 入口发起验证。 |
 | 建立并运行历史回归 | `POST /api/datasets` → `POST /api/datasets/{dataset_id}/runs` | 创建时可传 `{"name":"历史回归","session_ids":["TE归档ID"]}`；确认有可用用例后，传 `{}` 用默认参数运行。保留返回的 `run_id`。 |
 | 补充或导出历史用例（可选） | `POST /api/datasets/{dataset_id}/cases`；`GET /api/datasets/{dataset_id}/export` | 追加时传 `session_ids`，可带数据集的 `expected_revision`；导出后可核对用例及来源。 |
+| 查看单条用例 | `GET /api/datasets/{dataset_id}/cases/{case_id}`；历史运行用 `GET /api/datasets/{dataset_id}/runs/{run_id}/cases/{case_id}` | 控制台用 `view=summary` 读取概要与附件清单，`view=material&index=...` 读取回放输入附件，`view=transcript` 只返回用户输入和 Agent 回复，按 `next_cursor` 传 `cursor` 续读。仅在原会话中记录且归档可用的附件用 `view=original_material&index=...` 读取。当前数据集可用 `revision` 固定版本。默认仍返回完整用例，`view=snapshot` 仅作为 API 保留。 |
 | 读取回归结果 | `GET /api/datasets/{dataset_id}/runs/{run_id}`；`GET /api/datasets/{dataset_id}/runs/{run_id}/results/{case_id}` | 前者查运行和用例状态，后者查单条结果。 |
 | 在工作台试跑未保存改动 | `POST /api/replay-lab/runs` → `GET /api/replay-lab/runs/{run_id}` | 提交 `skill_id`、`dataset_id`、`candidate_skill_md`；目标 Skill 必须已声明在数据集。可传 `expected_version` / `expected_tree_sha256` 核对基线。试跑不会发布。 |
 | 查候选回放历史和产物 | `GET /api/replays/skill?candidate_id=...` → `GET /api/replays/{domain}/{run_id}?view=history` | 候选历史的 `domain` 用 `skill`。核对来源、候选版本和 Checklist；需要下载证据时，以实际记录中的内容哈希请求 `GET /api/replay-artifacts/{content_hash}`。 |

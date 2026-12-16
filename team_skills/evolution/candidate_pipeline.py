@@ -7,6 +7,7 @@ from team_replay._util import stable_hash
 from team_replay.adapters.repository import ReplayAdapterRepository
 from team_replay.config import load_replay_config
 from team_replay.datasets.candidate_selection import freeze_candidate_cases
+from team_replay.datasets.repository import DatasetNotFound, DatasetRepository
 from team_replay.repository import ReplayRepository
 from team_skills.candidates.repository import CandidateRepository, CandidateStateError
 from team_skills.candidates.static_checks import validate_candidate_bundle
@@ -91,7 +92,7 @@ async def recover_failed_validations(services, tenant_id):
 async def submit_validation(conn, services, *, tenant_id: str, candidate_id: str,
                             command_id: str, config, actor: str, revision: int | None,
                             mode: str = "evaluate", validation_method: str = "auto",
-                            confirmation_reason: str = "") -> dict:
+                            confirmation_reason: str = "", release_inputs=None) -> dict:
     if mode not in {"evaluate", "auto", "confirm", "force"}:
         raise SkillLibraryError("mode must be evaluate, auto or confirm")
     confirmation = mode in {"confirm", "force"}
@@ -112,6 +113,10 @@ async def submit_validation(conn, services, *, tenant_id: str, candidate_id: str
         request["confirmation_reason"] = confirmation_reason
     if requested_method != "auto":
         request["validation_method"] = requested_method
+    if release_inputs:
+        if mode != "evaluate" or requested_method != "full_ab" or revision is None:
+            raise ValueError("A fixed release batch requires full A/B evaluation for an explicit revision")
+        request["release_plan_hash"] = release_inputs["replay_sampling"]["release_plan_hash"]
     await lock_key(conn, tenant_id, f"command:{command_id}")
     existing = await EvolutionRepository(services.tx).command(conn, command_id)
     if existing:
@@ -128,7 +133,7 @@ async def submit_validation(conn, services, *, tenant_id: str, candidate_id: str
             and (review.get("candidate_revision") != expected or review.get("status") != "evaluated")):
         raise CandidateStateError("所选改动尚未验证，请先验证当前候选再发布")
     if not current_baseline(item, head):
-        if mode != "evaluate":
+        if mode != "evaluate" or release_inputs:
             raise CandidateStateError("The Skill has a new version; re-evaluate to merge and review a new revision")
         item = await rebase_candidate(
             conn, services.tx, tenant_id=tenant_id, item=item, head=head, limits=config.bundle_limits,
@@ -148,7 +153,9 @@ async def submit_validation(conn, services, *, tenant_id: str, candidate_id: str
                         conn, item["skill_name"], item["base_version"], local=True,
                     ))
     lightweight = experience_only(baseline, bundle)
-    if mode == "evaluate" and not lightweight and (lookup := services.extras.get("ma_disabled_replay_connections")):
+    if mode == "evaluate" and (not lightweight or release_inputs) and (
+        lookup := services.extras.get("ma_disabled_replay_connections")
+    ):
         disabled = await lookup(conn)
         if blocked := sorted(validation_connections(item) & disabled.keys()):
             raise CandidateStateError("以下连接未开启 MA 回放：" + "、".join(disabled[k] for k in blocked))
@@ -178,7 +185,7 @@ async def submit_validation(conn, services, *, tenant_id: str, candidate_id: str
     if confirmation:
         payload["operator_decision"] = confirmation_reason or "Operator confirmed publication of this revision"
         return await enqueue_validation(conn, services, tenant_id, command_id, request, payload)
-    if lightweight:
+    if lightweight and not release_inputs:
         if mode != "evaluate":
             payload["experience_reviewed_revision"] = expected
         return await enqueue_validation(conn, services, tenant_id, command_id, request, payload)
@@ -205,9 +212,20 @@ async def submit_validation(conn, services, *, tenant_id: str, candidate_id: str
     active_connections = await active(tenant_id, conn=conn) if active else None
     fingerprints = services.extras.get("ma_automatic_fingerprints")
     current_execution = await fingerprints(tenant_id, conn=conn) if fingerprints else None
-    source_dataset_id = await request_source_dataset(conn, services, tenant_id, item)
-    if source_dataset_id:
+    source_dataset_id = None if release_inputs else await request_source_dataset(conn, services, tenant_id, item)
+    if release_inputs:
+        payload["release_inputs"] = True
+        payload["detail"] = {**item["detail"], **release_inputs}
+        payload["connection_id"] = release_inputs["replay_sampling"]["connection_id"]
+    elif source_dataset_id:
         payload["source_dataset_id"] = source_dataset_id
+        try:
+            source_head = await DatasetRepository(services.tx).head(conn, source_dataset_id)
+        except DatasetNotFound:
+            # A newly queued source Dataset will first be saved as revision 1.
+            payload["source_dataset_revision"] = 1
+        else:
+            payload["source_dataset_revision"] = source_head["revision"]
         payload["detail"] = {**item["detail"], "replay_cases": []}
     else:
         payload["detail"] = await freeze_candidate_cases(
@@ -215,7 +233,9 @@ async def submit_validation(conn, services, *, tenant_id: str, candidate_id: str
             detail=item["detail"], seed=command_id, active_ma_connections=active_connections,
             execution_fingerprints=current_execution,
         )
-    if not source_dataset_id and validation_method == "full_ab" and item["detail"].get("selected_methodology_ids"):
+    if not release_inputs and not source_dataset_id and validation_method == "full_ab" and (
+        item["detail"].get("selected_methodology_ids")
+    ):
         selected = {case["case_id"] for case in payload["detail"].get("replay_cases") or []}
         payload["detail"]["excluded_methodology_cases"] = sorted(
             {case["case_id"] for case in item["detail"].get("replay_cases") or []} - selected
@@ -223,7 +243,7 @@ async def submit_validation(conn, services, *, tenant_id: str, candidate_id: str
     freeze_ma = services.extras.get("ma_freeze_replay")
     if freeze_ma:
         payload["ma_records"], payload["ma_errors"] = {}, {}
-        for case in payload["detail"].get("replay_cases") or []:
+        for case in ([] if release_inputs else payload["detail"].get("replay_cases") or []):
             try:
                 payload["ma_records"].update(await freeze_ma(tenant_id, [case], item["skill_name"], conn=conn))
             except ValueError as exc:
@@ -328,7 +348,7 @@ async def _run_selected_validation(task, services, p):
     static = await asyncio.to_thread(validate_candidate_bundle, candidate)
     if errors := experience_review_errors(baseline, bundle):
         static = {**static, "passed": False, "errors": [*static["errors"], *errors]}
-    if lightweight or forced:
+    if (lightweight and not p.get("release_inputs")) or forced:
         await refresh_validation_head(services, p["skill_name"])
         async with services.tx.tenant_tx(task.tenant_id) as conn:
             await services.tasks.require_current(conn, task)
@@ -385,14 +405,16 @@ async def _run_selected_validation(task, services, p):
         "ma_records": p.get("ma_records") or {}, "required_targets": p.get("required_targets") or [],
         "ma_errors": p.get("ma_errors") or {},
     }
-    source_coverage = None
+    source_coverage = job["replay_sampling"] if p.get("release_inputs") else None
     if p.get("source_dataset_id"):
         inputs = await source_evaluation_inputs(task, services, p)
         if inputs is None:
             return HandlerResult.defer("candidate_source_dataset_pending", backoff_seconds=15)
         job.update(inputs)
         source_coverage = inputs["replay_sampling"]
-    if replay is None:
+    # Frozen source and regression datasets already passed synthesis. Switching
+    # their execution baseline to controlled A/B doesn't make them legacy cases.
+    if replay is None and source_coverage is None:
         from team_replay.datasets.historical import historical_case, is_historical
 
         legacy = [case for case in job.get("replay_cases") or []
@@ -495,10 +517,13 @@ async def _run_selected_validation(task, services, p):
         evaluation = await replay(job, SkillsModuleConfig(p["config_revision"], p["config"]))
     else:
         from team_replay.historical import POLL_SECONDS, HistoricalReplayPending
+        from team_replay.slots import ReplayCapacityUnavailable
 
         try:
             evaluation = {"assessment": assessment, "validation_scope": job["validation_scope"],
                           **await evaluate_fixed_job(job, task, services)}
+        except ReplayCapacityUnavailable as wait:
+            return wait.defer()
         except HistoricalReplayPending:
             return HandlerResult.defer("ma_replay_waiting", backoff_seconds=POLL_SECONDS)
     if source_coverage is not None:
@@ -518,7 +543,7 @@ async def _run_selected_validation(task, services, p):
     if p["detail"].get("selected_methodology_ids"):
         winner = (evaluation.get("comparison") or {}).get("winner")
         runtime_ok = runtime_ok and evaluation.get("validation_method") == "full_ab" and winner == "candidate"
-        if winner in {None, "inconclusive", "mixed"}:
+        if verdict != "reject" and winner in {None, "inconclusive", "mixed"}:
             verdict = "inconclusive"
     if not static["passed"] or (assessment and assessment["verdict"] == "reject"):
         verdict = "reject"
@@ -637,13 +662,8 @@ async def publish_candidate(conn, task, services, p, item, bundle, verdict, *, s
 
 async def evaluate_fixed_job(job, task, services):
     """Production validator uses the fixed adapter and common Engine."""
-    from team_replay.adapters.guard import GuardedFactory
     from team_replay.contracts import ReplayContractError
-    from team_replay.gateway import HostReplayGateway
-    from team_replay.integration import host_for
-    from team_replay.slots import acquire_replay_slot
-
-    from .validation import TrueReplayValidator
+    from team_replay.slots import execute_with_replay_lease, replay_slot
 
     if not job.get("replay_cases"):
         return {"verdict": "inconclusive", "reason": "No eligible Case for execution",
@@ -656,69 +676,50 @@ async def evaluate_fixed_job(job, task, services):
                 "validation_method": job.get("validation_method", "full_ab"),
                 "comparison": {"winner": "inconclusive", "basis": "case_preparation_blocked"},
                 "basic_validation": {"status": "blocked"}, "candidate_completed": 0}
-    slot = None
-    owner = f"{task.owner_id}:{task.task_id}:{task.fence}"
     try:
-        host = await host_for({
-            "config": job["replay_config"]["config"], "adapter": job["replay_adapter"],
-            "ma_records": job.get("ma_records") or {},
-        }, services, task.tenant_id, task=task)
-        factory = host.resolve_replay_factory("", {})
-        while slot is None:
-            async with services.tx.tenant_tx(task.tenant_id) as conn:
-                await services.tasks.require_current(conn, task)
-                slot = await acquire_replay_slot(conn, services, tenant_id=task.tenant_id, owner_id=owner)
-            if slot is None:
-                # Capacity waiting must not exhaust the transient-error retry cap.
-                await asyncio.sleep(5)
-        guarded = GuardedFactory(factory, task, services, slot, owner)
-        class ValidationHost:
-            def resolve_replay_factory(self, runtime_type, source_session):
-                return guarded
-            def judge_harness(self):
-                return host.judge_harness()
-        validator = TrueReplayValidator(HostReplayGateway(
-            ValidationHost(), services.extras.get("replay_judge"), services.extras.get("replay_feedback"),
-        ))
-        repo = ReplayRepository(services.tx)
-        async with services.tx.tenant_tx(task.tenant_id) as conn:
-            cached = await repo.cases(conn, "skill", task.task_id)
-            cached = {**(await repo.reusable_candidate_cases(conn, job)), **cached}
-
-        async def checkpoint(case, result):
-            async with services.tx.tenant_tx(task.tenant_id) as conn:
-                await services.tasks.require_current(conn, task)
-                await repo.save_case(
-                    conn, tenant_id=task.tenant_id, domain="skill", run_id=task.task_id,
-                    case=case, result=result,
-                )
-
-        work = asyncio.create_task(validator(
-            job, job["replay_config"]["config"], cached=cached, on_case=checkpoint, execution_id=task.task_id,
-        ))
-        try:
-            while not work.done():
-                await asyncio.wait({work}, timeout=15)
-                if work.done():
-                    break
-                async with services.tx.tenant_tx(task.tenant_id) as conn:
-                    await services.tasks.require_current(conn, task)
-                    if not await services.leases.heartbeat(
-                        conn, tenant_id=task.tenant_id, resource_key=slot[0],
-                        owner_id=owner, fence=slot[1], lease_seconds=60,
-                    ):
-                        raise RuntimeError("Candidate Replay resource lease lost")
-            return work.result()
-        finally:
-            if not work.done():
-                work.cancel()
-                await asyncio.gather(work, return_exceptions=True)
+        async with replay_slot(task, services) as (slot, owner):
+            return await execute_with_replay_lease(task, services, slot, owner, _execute_fixed_replay(
+                job, task, services, slot, owner,
+            ))
     except (ValueError, ReplayContractError):
         return {"verdict": "inconclusive", "accepted": False, "reason": "Replay input or adapter unavailable",
                 "runtime_gate": {"status": "inconclusive"}}
-    finally:
-        if slot is not None:
-            async with services.tx.tenant_tx(task.tenant_id) as conn:
-                await services.leases.release(
-                    conn, tenant_id=task.tenant_id, resource_key=slot[0], owner_id=owner, fence=slot[1],
-                )
+
+
+async def _execute_fixed_replay(job, task, services, slot, owner):
+    from team_replay.adapters.guard import GuardedFactory
+    from team_replay.gateway import HostReplayGateway
+    from team_replay.integration import host_for
+
+    from .validation import TrueReplayValidator
+
+    host = await host_for({
+        "config": job["replay_config"]["config"], "adapter": job["replay_adapter"],
+        "ma_records": job.get("ma_records") or {},
+    }, services, task.tenant_id, task=task)
+    factory = host.resolve_replay_factory("", {})
+    guarded = GuardedFactory(factory, task, services, slot, owner)
+    class ValidationHost:
+        def resolve_replay_factory(self, runtime_type, source_session):
+            return guarded
+        def judge_harness(self):
+            return host.judge_harness()
+    validator = TrueReplayValidator(HostReplayGateway(
+        ValidationHost(), services.extras.get("replay_judge"), services.extras.get("replay_feedback"),
+    ))
+    repo = ReplayRepository(services.tx)
+    async with services.tx.tenant_tx(task.tenant_id) as conn:
+        cached = await repo.cases(conn, "skill", task.task_id)
+        cached = {**(await repo.reusable_candidate_cases(conn, job)), **cached}
+
+    async def checkpoint(case, result):
+        async with services.tx.tenant_tx(task.tenant_id) as conn:
+            await services.tasks.require_current(conn, task)
+            await repo.save_case(
+                conn, tenant_id=task.tenant_id, domain="skill", run_id=task.task_id,
+                case=case, result=result,
+            )
+
+    return await validator(
+        job, job["replay_config"]["config"], cached=cached, on_case=checkpoint, execution_id=task.task_id,
+    )

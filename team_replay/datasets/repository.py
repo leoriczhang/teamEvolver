@@ -11,6 +11,7 @@ import uuid
 from teamEvolver.storage.json_snapshots import JsonSnapshots, canonical
 
 from .._util import normalize_artifact_rel_path, stable_hash
+from .case_views import MAX_MATERIAL_BYTES, case_view_sql
 from .schema import CANDIDATE_SOURCE, CANDIDATE_SOURCE_KINDS, HISTORICAL_REGRESSION, normalize_document
 
 MAX_DATASET_BYTES = 64 * 1024 * 1024
@@ -145,12 +146,25 @@ class DatasetRepository:
                 "case_count": row["case_count"], "ingested_at": row["created_at"], "total": page["total"],
                 "cases": unpack(page["cases"]), "archived_cases": archived, "archived_case_count": len(archived)}
 
-    async def get_case(self, conn, dataset_id, case_id):
+    async def case_view(self, conn, dataset_id, case_id, *, view, revision=None, index=None):
+        head = await self.head(conn, dataset_id)
+        version = head["revision"] if revision is None else revision
+        row = await conn.fetchrow(
+            f"SELECT {case_view_sql('payload', view, index_parameter='$5')} AS content"
+            f" FROM {self.schema}.dataset_cases"
+            " WHERE tenant_id=$1 AND dataset_id=$2 AND revision=$3 AND case_id=$4",
+            head["tenant_id"], dataset_id, version, case_id, *([index] if view == "material" else []),
+        )
+        if row is None:
+            raise DatasetNotFound("Case not found")
+        return head["tenant_id"], version, unpack(row["content"])
+
+    async def get_case(self, conn, dataset_id, case_id, *, revision=None):
         head = await self.head(conn, dataset_id)
         row = await conn.fetchrow(
             f"SELECT payload,case_hash FROM {self.schema}.dataset_cases"
             " WHERE tenant_id=$1 AND dataset_id=$2 AND revision=$3 AND case_id=$4",
-            head["tenant_id"], dataset_id, head["revision"], case_id,
+            head["tenant_id"], dataset_id, head["revision"] if revision is None else revision, case_id,
         )
         if row is None:
             raise DatasetNotFound("Case not found")
@@ -365,18 +379,22 @@ class DatasetRepository:
             )
         return await self.get(conn, dataset_id)
 
-    async def material(self, conn, record):
+    async def material_bytes(self, conn, record):
         normalize_artifact_rel_path(record["path"])
         sha = record.get("sha256", "")
         row = await conn.fetchrow(f"SELECT content,size FROM {self.schema}.dataset_materials WHERE sha256=$1", sha)
         if row is None:
-            raise DatasetError("Dataset material unavailable")
+            raise DatasetNotFound("Dataset material unavailable")
         data = bytes(row["content"])
         if hashlib.sha256(data).hexdigest() != sha or row["size"] != len(data):
             raise DatasetError("Dataset material hash mismatch")
-        if record.get("size", len(data)) != len(data):
-            raise DatasetError("Dataset material size mismatch")
-        return {**record, "sha256": sha, "size": len(data), "content_b64": base64.b64encode(data).decode()}
+        if len(data) > MAX_MATERIAL_BYTES or record.get("size", len(data)) != len(data):
+            raise DatasetError("Dataset material size mismatch or limit exceeded")
+        return data
+
+    async def material(self, conn, record):
+        data = await self.material_bytes(conn, record)
+        return {**record, "size": len(data), "content_b64": base64.b64encode(data).decode()}
 
     async def freeze(self, conn, dataset_id, revision=None):
         saved = await self.get(conn, dataset_id, revision)

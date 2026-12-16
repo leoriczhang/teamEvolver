@@ -121,15 +121,8 @@ function apiErrorMessage(detail: unknown): string {
 }
 
 export async function api<T = any>(path: string, opts?: RequestInit): Promise<T> {
-  // Every request must settle: the backend serves the SPA and the evolution
-  // cycle on one event loop, so under load a request can hang for minutes.
-  // A hung fetch wedges view polling (inflight guards never clear) — bound
-  // GETs (polls) to 20s and mutations to 120s so the UI always recovers.
-  const method = (opts?.method || "GET").toUpperCase();
-  // Auth checks should be fast, but the backend shares one event loop with
-  // the evolution cycle — under load even a trivial /api/auth/status can
-  // hang.  Give auth paths more headroom so a busy server doesn't log the
-  // user out with a scary timeout toast.
+  // Bound both response headers and body reads. Auth checks get extra headroom
+  // so a transient delay does not look like a lost console session.
   const isAuthPath = path.startsWith("/api/auth/");
   const timeoutMs = isAuthPath ? 60_000 : 20_000;
   const timeoutSignal = AbortSignal.timeout(timeoutMs);
@@ -137,19 +130,20 @@ export async function api<T = any>(path: string, opts?: RequestInit): Promise<T>
     ? AbortSignal.any([opts.signal, timeoutSignal])
     : timeoutSignal;
   let res: Response;
+  let text: string;
   try {
     // The server validates the selected tenant against current membership.
     // Covers every non-/v1/ endpoint so dashboard endpoints (/status,
     // /conversations, /storage/status, …) are also tenant-scoped.
     const headers = tenantHeaders(path, opts?.headers);
     res = await fetch(path, { ...opts, headers, signal });
-  } catch (err: any) {
-    if (err?.name === "TimeoutError" || err?.name === "AbortError") {
-      throw new ApiError(`请求超时（${timeoutMs / 1000}s），稍后自动重试`);
+    text = await res.text();
+  } catch (err) {
+    if (timeoutSignal.aborted && signal.reason === timeoutSignal.reason) {
+      throw new ApiError(`请求超时（${timeoutMs / 1000}s），请重试`);
     }
     throw err;
   }
-  const text = await res.text();
   let data: any;
   try {
     data = text ? JSON.parse(text) : {};

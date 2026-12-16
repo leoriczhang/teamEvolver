@@ -8,6 +8,7 @@ from itertools import count
 from typing import Any, Callable, Mapping
 
 from teamEvolver.prompts.replay.continuations import SERVICE_RECOVERY
+from teamEvolver.runtime import TaskAttemptStopped
 from teamEvolver.storage.artifacts import deduplicate_artifacts
 
 from ._util import stable_hash
@@ -188,6 +189,8 @@ def run_branch(
         result.update(ok=True)
         if result.get("status") not in {"external_blocked", "assessment_pending"}:
             result["status"] = "completed" if result["completed"] else "checklist_incomplete"
+    except TaskAttemptStopped:
+        raise
     except ReplayUnsupported as exc:
         result.update(status="unsupported", error_code="REPLAY_UNSUPPORTED", error=str(exc))
     except Exception as exc:

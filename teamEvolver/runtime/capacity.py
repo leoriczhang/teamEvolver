@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 
 from ..config_runtime import ConfigRepository
+from ..llm import configure_tenant_model_capacity
 
 
 @dataclass(frozen=True)
@@ -18,6 +19,8 @@ class TenantCapacity:
     llm_max_concurrency: int | None = None
     llm_queue_capacity: int | None = None
     llm_request_timeout_seconds: int | None = None
+    llm_rpm: int | None = None
+    llm_tpm: int | None = None
     evolution_parallel_groups: int | None = None
     evolution_stage_timeout_seconds: int | None = None
 
@@ -35,6 +38,11 @@ class TenantCapacity:
         if concurrency is not None and queue is not None and queue < concurrency:
             raise ValueError("llm_queue_capacity must be at least llm_max_concurrency")
         return cls(**values)
+
+    def apply_model_admission(self, tenant_id, revision):
+        configure_tenant_model_capacity(tenant_id, self.llm_max_concurrency, self.llm_queue_capacity,
+                                        self.llm_request_timeout_seconds, rpm=self.llm_rpm, tpm=self.llm_tpm,
+                                        revision=revision)
 
     def lanes(self, kinds) -> dict[str, tuple[tuple[str, ...], int | None]]:
         """Each ingestion stage reserves its own capacity."""

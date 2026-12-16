@@ -308,10 +308,20 @@ describe("candidate detail completeness", () => {
       recommended_publish: true,
       replay: { verdict: "accept", validation_method: "full_ab", ab_verdict: "accept", ab_completed: 1,
         runtime_gate: { status: "passed" }, checklist: { baseline: report, candidate: report },
-        decision_policy: { verdict: "accept", decision_basis: "interaction_turns_decreased" } },
+        decision_policy: { verdict: "accept", decision_basis: "current_improved_no_regression" } },
     });
+    expect(screen.getByText("当次来源用例有改善，历史回归用例无退化")).toBeTruthy();
     expect((screen.getByRole("button", { name: "按验证结论发布" }) as HTMLButtonElement).disabled).toBe(false);
     expect(screen.getAllByText("BASELINE CONTENT").length).toBeGreaterThan(0);
+  });
+
+  it("shows a confirmed regression even if the Checklist or MA target is incomplete", () => {
+    show(candidate, { recommended_publish: false, replay: {
+      verdict: "reject", validation_method: "full_ab", ab_verdict: "reject", ab_completed: 1,
+      runtime_gate: { status: "rejected" }, decision_policy: { verdict: "reject", decision_basis: "replay_case_regressed" },
+    } });
+    expect(screen.getByText("存在已确认退化的回放用例")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "按验证结论发布" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("requests full replay only on demand and preserves unavailable metrics", async () => {

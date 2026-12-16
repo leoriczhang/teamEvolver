@@ -387,8 +387,6 @@ def test_two_workers_execute_each_case_once(pg_env, tmp_path, monkeypatch):
 def test_waiting_replay_uses_new_live_capacity_without_changing_frozen_options(pg_env, tmp_path, monkeypatch):
     import asyncio
 
-    from team_replay import handlers
-
     save(pg_env)
     with _pod(pg_env, tmp_path, monkeypatch, pod="capacity") as client:
         _login(client, bootstrap=True)
@@ -397,17 +395,10 @@ def test_waiting_replay_uses_new_live_capacity_without_changing_frozen_options(p
     host = Host()
     services = build_services(role="worker", tx=pg_env.tx, handlers=register_handlers(),
                               extras={"replay_host_factory": lambda *_: host, "replay_judge": judge})
-    original_sleep = asyncio.sleep
-    waiting = asyncio.Event()
+    from teamEvolver.runtime import HandlerResult
 
-    async def fast_sleep(seconds):
-        if seconds == 5:
-            waiting.set()
-            await original_sleep(0.01)
-        else:
-            await original_sleep(seconds)
-
-    monkeypatch.setattr(handlers.asyncio, "sleep", fast_sleep)
+    async def adapter_check(task, services):
+        return HandlerResult.succeed()
 
     async def run():
         from teamEvolver.config_runtime import ConfigRepository
@@ -426,19 +417,26 @@ def test_waiting_replay_uses_new_live_capacity_without_changing_frozen_options(p
                     conn, tenant_id="default", resource_key=key, owner_id="other", lease_seconds=60,
                 )
                 assert occupied[key] is not None
-        work = asyncio.create_task(process_once(services, owner_id="waiting"))
-        await asyncio.wait_for(waiting.wait(), timeout=2)
-        await original_sleep(0.06)
-        assert not host.contexts and not work.done()
+        await asyncio.wait_for(process_once(services, owner_id="waiting"), timeout=1)
+        assert not host.contexts
+        # One Worker can process independent work while this replay is parked.
+        other = build_services(role="worker", tx=pg_env.tx, handlers={"replay.run": adapter_check})
+        async with pg_env.tx.tenant_tx("default") as conn:
+            await other.tasks.enqueue(conn, tenant_id="default", task_id="ready-peer", kind="replay.run")
+        claimed = await process_once(other, owner_id="waiting")
+        assert claimed and claimed.task_id == "ready-peer"
         async with pg_env.tx.tenant_tx("default") as conn:
             task = await services.tasks.get(conn, task_id=rid)
-            assert task["status"] == "running" and task["attempt"] == 1
+            assert (task["status"], task["attempt"], task["error_code"]) == (
+                "retry_wait", 0, "replay_capacity_unavailable",
+            )
             runtime = await configs.read_tenant_module(conn, "runtime")
             await configs.write_tenant_module(
                 conn, module="runtime", expected_revision=runtime.revision,
                 config={**runtime.config, "replay_concurrency": 4},
             )
-        await asyncio.wait_for(work, timeout=3)
+            await conn.execute(f"UPDATE {pg_env.schema}.worker_tasks SET available_at=now() WHERE task_id=$1", rid)
+        await process_once(services, owner_id="replacement")
         async with pg_env.tx.tenant_tx("default") as conn:
             # All three leases remained occupied, so the waiting job could only use slot four.
             for key, fence in occupied.items():
@@ -727,3 +725,128 @@ def test_root_adapter_source_test_is_async_and_never_runs_on_api(pg_env):
     pg_env.tx.pool.run(process_once(worker, owner_id="root-test"))
     result = _run(pg_env, "default", lambda conn: ReplayRepository(pg_env.tx).get(conn, "skill", rid))
     assert result["result"]["observation"]["response"] == "fixed-v1"
+
+
+@pytest.mark.postgres
+def test_cancelled_candidate_replay_does_not_open_another_case_or_publish(pg_env, tmp_path, monkeypatch):
+    import copy
+    import json
+    import threading
+
+    from team_skills.handlers import register_handlers as skill_handlers
+    from teamEvolver.config_runtime import ConfigRepository
+    from teamEvolver.observability.task_logs import TaskLogBuffer, TaskLogRepository
+    from teamEvolver.runtime import WorkerTaskRepository
+    from tests.support.candidates import candidate, seed_candidate
+
+    cid = seed_candidate(pg_env)
+    cases = []
+    for index in range(3):
+        case = copy.deepcopy(document()["cases"][0])
+        case.update(case_id=f"case-{index}", skill_ids=["demo"])
+        cases.append(case)
+    _run(pg_env, "default", lambda conn: conn.execute(
+        f"UPDATE {pg_env.schema}.skill_candidates SET detail=$1::jsonb WHERE candidate_id=$2",
+        json.dumps({"replay_cases": cases}), cid,
+    ))
+    own_tasks, logs = WorkerTaskRepository(pg_env.tx), TaskLogRepository(pg_env.tx)
+    writer = TaskLogBuffer(logs)
+    host, cancelled = Host(), threading.Event()
+
+    def cancel_after_first_answer(**kwargs):
+        if not cancelled.is_set():
+            _run(pg_env, "default", lambda conn: own_tasks.request_cancel(conn, task_id=run_id))
+            cancelled.set()
+        return judge(**kwargs)
+
+    async def configure(conn):
+        configs = ConfigRepository(pg_env.tx)
+        replay = await configs.read_tenant_module(conn, "replay")
+        await configs.write_tenant_module(conn, module="replay", expected_revision=replay.revision,
+                                          config={**replay.config, "concurrency": 1})
+
+    _run(pg_env, "default", configure)
+    with _pod(pg_env, tmp_path, monkeypatch, pod="candidate-cancel") as client:
+        _login(client, bootstrap=True)
+        response = client.post(f"/api/skill-candidates/{cid}/evaluate", headers=H,
+                               json={"validation_method": "full_ab"})
+        assert response.status_code == 202, response.text
+        run_id = response.json()["job_id"]
+    services = build_services(role="worker", tx=pg_env.tx, handlers=skill_handlers(), extras={
+        "replay_host_factory": lambda *_: host, "replay_judge": cancel_after_first_answer, "task_log_buffer": writer,
+    })
+
+    async def run():
+        writer.start()
+        try:
+            await process_once(services, owner_id="worker", task_ids=[run_id])
+        finally:
+            await writer.close()
+
+    pg_env.tx.pool.run(run())
+    row = _run(pg_env, "default", lambda conn: own_tasks.get(conn, task_id=run_id))
+    assert cancelled.is_set() and row["status"] == "cancelled" and row["error_code"] == ""
+    assert len(host.contexts) == 2 and set(host.closed) == {ctx.request_id for ctx in host.contexts}
+    assert _run(pg_env, "default", lambda conn: ReplayRepository(pg_env.tx).cases(conn, "skill", run_id)) == {}
+    assert candidate(pg_env, cid)["status"] != "published"
+    recorded = pg_env.tx.pool.run(logs.page("default", task_id=run_id, level=None, days=1, before_id=None, limit=10))
+    assert recorded["items"][0]["details"]["status"] == "cancelled"
+    assert all(event["level"] != "error" for event in recorded["items"])
+
+
+@pytest.mark.postgres
+def test_concurrent_cases_renew_one_replay_lease_instead_of_polling_each_case(pg_env, tmp_path, monkeypatch):
+    import asyncio
+    import copy
+    import threading
+
+    from teamEvolver.runtime.repository import ResourceLeaseRepository
+
+    value = document()
+    source = value["cases"][0]
+    value["cases"] = [{**copy.deepcopy(source), "case_id": f"case-{i}", "skill_ids": []} for i in range(4)]
+    value["skills"] = []
+    _run(pg_env, "default", lambda conn: DatasetRepository(pg_env.tx).save(
+        conn, tenant_id="default", document=value,
+    ))
+    with _pod(pg_env, tmp_path, monkeypatch, pod="heartbeat-scaling") as client:
+        _login(client, bootstrap=True)
+        response = client.post("/api/datasets/ds-test/runs", headers=H, json={})
+        assert response.status_code == 202, response.text
+    all_inside, release = threading.Event(), threading.Event()
+    count = 0
+    lock = threading.Lock()
+    pulses = []
+
+    def delayed_judge(**kwargs):
+        nonlocal count
+        with lock:
+            count += 1
+            if count == 4:
+                all_inside.set()
+        assert release.wait(timeout=5)
+        return judge(**kwargs)
+
+    original = ResourceLeaseRepository.heartbeat
+
+    async def record_pulse(self, conn, **values):
+        if values["resource_key"].startswith("replay:"):
+            pulses.append(values["resource_key"])
+        return await original(self, conn, **values)
+
+    monkeypatch.setattr(ResourceLeaseRepository, "heartbeat", record_pulse)
+    services = build_services(role="worker", tx=pg_env.tx, handlers=register_handlers(), extras={
+        "replay_host_factory": lambda *_: Host(), "replay_judge": delayed_judge,
+    })
+
+    async def run():
+        processing = asyncio.create_task(process_once(services, owner_id="heartbeat-worker"))
+        try:
+            assert await asyncio.to_thread(all_inside.wait, 3)
+            await asyncio.sleep(0.4)  # Old implementation renews the same lease once per Case before this.
+        finally:
+            release.set()
+            await asyncio.wait_for(processing, timeout=5)
+
+    pg_env.tx.pool.run(run())
+    assert count == 4 and pulses == []

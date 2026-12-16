@@ -5,7 +5,6 @@ import asyncio
 import contextlib
 import logging
 
-from ..llm import configure_tenant_model_capacity
 from ..tenants.registry import TenantContext, reset_current_tenant, set_current_tenant
 from .capacity import read_capacity
 from .leases import LeaseGuard
@@ -49,15 +48,14 @@ async def _owned_lanes(services, tenant, owner, stop, handle, guard, report, ref
             async with services.tx.tenant_tx(tenant) as conn:
                 if not await guard.heartbeat(conn, handle, lease_seconds=OWNER_LEASE_SECONDS):
                     raise RuntimeError("tenant worker ownership lease lost")
-            _, capacity = await read_capacity(services, tenant)
-            configure_tenant_model_capacity(tenant, capacity.llm_max_concurrency, capacity.llm_queue_capacity,
-                                            capacity.llm_request_timeout_seconds)
+            row, capacity = await read_capacity(services, tenant)
+            capacity.apply_model_admission(tenant, row.revision)
             desired = {} if stop.is_set() else capacity.lanes(services.registry.kinds())
             for key, (task, lane_stop, lane) in list(lanes.items()):
                 if key not in desired:
                     lane_stop.set()
                 else:
-                    lane.kinds, lane.limit = desired[key]
+                    lane.configure(*desired[key])
                 if task.done():
                     task.result()
                     lanes.pop(key)

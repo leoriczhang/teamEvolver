@@ -8,7 +8,7 @@ from team_replay.hooks import AgentObservation
 
 
 @pytest.mark.parametrize("options,expected", [
-    ({}, 0), ({"timeout_seconds": 0}, 0), ({"timeout_seconds": 30}, 30),
+    ({}, 0), ({"timeout_seconds": 0}, 0), ({"timeout_seconds": 1}, 1), ({"timeout_seconds": 30}, 30),
     ({"timeout_seconds": 600}, 600), ({"timeout_seconds": 7200}, 7200),
 ])
 def test_deadline_options_reach_adapter_context(options, expected):
@@ -17,7 +17,7 @@ def test_deadline_options_reach_adapter_context(options, expected):
     assert context.timeout_seconds == expected
 
 
-@pytest.mark.parametrize("value", [-1, 1, 29, True, None, 30.5, "0"])
+@pytest.mark.parametrize("value", [-1, 2**53, True, None, 30.5, "0"])
 def test_invalid_execution_deadlines_are_rejected(value):
     with pytest.raises(ValueError, match="timeout_seconds"):
         run_options({"timeout_seconds": value})

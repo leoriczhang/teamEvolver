@@ -10,6 +10,7 @@ from session_ingestion.schemas import session_payload_hash
 from teamEvolver.managed_agents import MAError
 from teamEvolver.runtime import HandlerResult
 
+from .delivery_admission import admit_delivery_session
 from .historical import HistoricalSourceExcluded, has_input_materials, historical_case
 from .historical_inputs import prepare_inputs
 from .repository import DatasetNotFound, DatasetRepository, lock
@@ -26,6 +27,9 @@ async def generate_source_case(llm, services, tenant_id, candidate, ref):
             or not ref["native_session_id"] or context.get("source_session_id") != ref["native_session_id"]):
         raise ValueError("Candidate Source archive is outside the frozen MA scope")
     source = {**snapshot, "session_id": ref["session_id"]}
+    delivery_evidence = await admit_delivery_session(llm, source)
+    if not delivery_evidence:
+        raise HistoricalSourceExcluded("three_real_deliveries_unverified")
     attachments = await prepare_inputs(services, tenant_id, source)
     if not attachments and has_input_materials(source):
         raise HistoricalSourceExcluded("original_attachments_unavailable")
@@ -34,7 +38,8 @@ async def generate_source_case(llm, services, tenant_id, candidate, ref):
         candidate_change={**ref["change"], "proposal": candidate.get("changes", {})},
         case_id="source-" + ref["session_id"],
     )
-    case["provenance"].update(candidate_source=ref["change"], source_content_hash=ref["content_hash"])
+    case["provenance"].update(candidate_source=ref["change"], source_content_hash=ref["content_hash"],
+                              delivery_admission=delivery_evidence)
     return case
 
 

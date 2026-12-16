@@ -63,6 +63,7 @@ const outcomes: Record<string, string> = {
 };
 const errors: Record<string, string> = {
   ma_replay_waiting: "等待 MA 回放返回",
+  replay_capacity_unavailable: "等待回放容量",
   topic_merge_deferred: "经验主题归并已推迟",
   experience_incomplete: "部分经验分组尚未完成，等待重试",
 };
@@ -262,7 +263,8 @@ function JobDetail({ job, pending, openProcess = false }: { job: Job; pending: b
   const full = quantitative && completed === job.total;
   const animated = !quantitative && ["running", "reconciling"].includes(job.status);
   const waitingForMA = job.error_code === "ma_replay_waiting" && !done;
-  const stageLabel = waitingForMA ? errors.ma_replay_waiting
+  const waitingForCapacity = job.error_code === "replay_capacity_unavailable" && !done;
+  const stageLabel = waitingForCapacity ? errors.replay_capacity_unavailable : waitingForMA ? errors.ma_replay_waiting
     : job.status === "running" ? runningStages[job.kind] || stage : stage;
   return <>
     <details className="running-progress" aria-label="任务进度" open={showProcess} onToggle={event => setShowProcess(event.currentTarget.open)}>
@@ -292,7 +294,7 @@ function JobDetail({ job, pending, openProcess = false }: { job: Job; pending: b
         {!!job.checkpoints && <div><dt>已记录处理检查点</dt><dd>{job.checkpoints} 个</dd></div>}
         {job.outcome && <div><dt>处理结果</dt><dd>{outcomes[job.outcome] || job.outcome}</dd></div>}
         {job.cancel_requested && !done && <div><dt>停止请求</dt><dd>等待执行器确认</dd></div>}
-        {job.error_code && !waitingForMA && <div><dt>运行提示</dt><dd>{errors[job.error_code] || job.error_code}</dd></div>}
+        {job.error_code && !waitingForMA && !waitingForCapacity && <div><dt>运行提示</dt><dd>{errors[job.error_code] || job.error_code}</dd></div>}
         <div className="running-id"><dt>任务编号</dt><dd>{job.job_id}</dd></div>
       </dl>
     </section>

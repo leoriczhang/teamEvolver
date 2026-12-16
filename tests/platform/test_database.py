@@ -65,7 +65,7 @@ class FakeConn:
     async def fetch(self, sql: str, *args):
         if "schema_versions" in sql and sql.strip().startswith("SELECT"):
             versions = self.catalog.get("versions", {})
-            return [{"version": v, "checksum": d["checksum"]} for v, d in sorted(versions.items())]
+            return [{"version": v, **d} for v, d in sorted(versions.items())]
         return []
 
     async def fetchval(self, sql: str, *args):
@@ -115,6 +115,46 @@ async def test_schema_runner_rejects_checksum_drift_on_recorded_version():
     await runner.apply(FakeConn(catalog))
     # Tamper with the recorded checksum to simulate an edited committed migration.
     catalog["versions"][1]["checksum"] = "deadbeef"
+    with pytest.raises(ValueError, match="checksum mismatch"):
+        await runner.apply(FakeConn(catalog))
+
+
+_LEGACY_MA = {"name": "managed_agents",
+              "checksum": "ad8aaf3d9abe8f737864cd8d6bada95b8914880a2445cdaecb90625ab18020cb"}
+_LEGACY_MINING = {"name": "skill_mining",
+                  "checksum": "ed47e0d7527f9347330aca3cf3a5f3a0a88dbb3e4b9551f8e65e08628126105f"}
+
+
+@pytest.mark.asyncio
+async def test_schema_runner_recognizes_original_ma_and_mining_order_without_rewriting_history():
+    runner, catalog = SchemaRunner(schema=DEFAULT_SCHEMA), {}
+    await runner.apply(FakeConn(catalog))
+    catalog["versions"].update({17: dict(_LEGACY_MA), 18: dict(_LEGACY_MINING)})
+    catalog["versions"].pop(36)
+    preview = await runner.apply(FakeConn(catalog), dry_run=True)
+    assert preview["pending"] == [36] and 36 not in catalog["versions"]
+    assert (await runner.apply(FakeConn(catalog)))["applied"] == [36]
+    assert catalog["versions"][17] == _LEGACY_MA
+    assert catalog["versions"][18] == _LEGACY_MINING
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["missing_peer", "wrong_name", "wrong_checksum", "edited_file"])
+async def test_original_ma_and_mining_order_requires_exact_names_and_full_checksums(change, tmp_path):
+    for m in discover_migrations():
+        (tmp_path / m.path.name).write_text(m.sql, encoding="utf-8")
+    runner, catalog = SchemaRunner(schema=DEFAULT_SCHEMA, schema_dir=tmp_path), {}
+    await runner.apply(FakeConn(catalog))
+    catalog["versions"].update({17: dict(_LEGACY_MA), 18: dict(_LEGACY_MINING)})
+    if change == "missing_peer":
+        catalog["versions"].pop(18)
+    elif change == "wrong_name":
+        catalog["versions"][18]["name"] = "other_mining"
+    elif change == "wrong_checksum":
+        catalog["versions"][18]["checksum"] = "wrong"
+    else:
+        path = tmp_path / "017_skill_mining.sql"
+        path.write_text(path.read_text(encoding="utf-8") + "\n-- changed\n", encoding="utf-8")
     with pytest.raises(ValueError, match="checksum mismatch"):
         await runner.apply(FakeConn(catalog))
 

@@ -10,6 +10,8 @@ from contextvars import copy_context
 from pathlib import Path
 from typing import Any, Mapping, Optional
 
+from teamEvolver.runtime import TaskAttemptStopped
+
 from .adapters.loader import AdapterError
 from .artifacts import skill_treatment_members, validate_skill_treatment
 from .config import DEFAULT_REPLAY_CONFIG
@@ -149,6 +151,8 @@ def execute_pair(
                 session.close()
             except Exception:
                 pass
+        if isinstance(exc, TaskAttemptStopped):
+            raise
         return {branch: {
             "branch": branch, "ok": False, "status": "unsupported", "error_code": "REPLAY_UNSUPPORTED",
             "error": str(exc), "checklist_report": {"judge": "unavailable", "all_satisfied": False},

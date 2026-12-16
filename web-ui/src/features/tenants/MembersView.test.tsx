@@ -57,12 +57,14 @@ it("imports the original legacy Key without rotation", async () => {
 it("lets tenant administrators save their own execution capacity", async () => {
   render(<MembersView active tenantId="alpha" />);
   fireEvent.change(await screen.findByLabelText(/Session 分析/), { target: { value: "4" } });
+  fireEvent.change(screen.getByLabelText(/模型请求预算/), { target: { value: "900" } });
+  fireEvent.change(screen.getByLabelText(/模型 Token 预算/), { target: { value: "2000000" } });
   fireEvent.click(screen.getByRole("button", { name: "保存执行容量" }));
   await waitFor(() => expect(vi.mocked(api).mock.calls.some(([path, request]) =>
     path === "/api/tenants/alpha/runtime-config" && request?.method === "PUT")).toBe(true));
   const write = vi.mocked(api).mock.calls.find(([path, request]) =>
     path === "/api/tenants/alpha/runtime-config" && request?.method === "PUT")!;
   expect(JSON.parse(String(write[1]?.body))).toMatchObject({
-    expected_revision: 3, config: { analysis_concurrency: 4 },
+    expected_revision: 3, config: { analysis_concurrency: 4, llm_rpm: 900, llm_tpm: 2_000_000 },
   });
 });

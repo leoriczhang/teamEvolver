@@ -6,12 +6,14 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import logging
 import math
 import os
 import re
 import sys
 import threading
 import time
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from functools import partial
@@ -23,11 +25,22 @@ from .config import (
     DEFAULT_LLM_MODEL_ID,
     DEFAULT_LLM_TEMPERATURE,
 )
+from .logging_runtime import event
+from .model_quota import (
+    AdmissionTicket,
+    ModelAdmissionTimeout,
+    ModelEndpoint,
+    ModelQuota,
+    ModelRequestExceedsTPM,
+    estimated_tokens,
+    throttle_delay,
+)
 from .observability import (
     langfuse_observation,
     update_langfuse_observation,
 )
 
+logger = logging.getLogger(__name__)
 _CCR_MODEL_OVERRIDE = "deepseek-v4-flash-ga-260731"
 
 
@@ -49,62 +62,190 @@ class _TenantLLMDispatcher:
         self._slots_lock = threading.Lock()
         self._pending_count = 0
         self._active_count = 0
+        self._waiters: OrderedDict[ModelEndpoint | None, OrderedDict[AdmissionTicket, None]] = OrderedDict()
+        self._quota = ModelQuota()
 
-    def configure(self, concurrency, queue_capacity, request_timeout) -> None:
+    def configure(self, concurrency, queue_capacity, request_timeout, *, rpm=None, tpm=None, revision=None) -> None:
         """Resize in place; running HTTP calls continue to consume this budget."""
         with self._slots_lock:
+            saved_revision = getattr(self, "_revision", 0)
+            if saved_revision and (revision is None or revision <= saved_revision):
+                return  # A stale read or new client cannot override live tenant settings.
+            if revision is not None or rpm is not None or tpm is not None:
+                self._revision = revision or 0
+                self._quota.rpm, self._quota.tpm = rpm, tpm
             self.concurrency = concurrency
             self.queue_capacity = queue_capacity
             self.request_timeout = request_timeout
+            self._grant_waiters()
 
-    async def acquire(self) -> None:
+    def _has_slot(self):
+        return self.concurrency is None or self._active_count < self.concurrency
+
+    def _remove(self, ticket):
+        queue = self._waiters.get(ticket.endpoint)
+        if queue is not None:
+            queue.pop(ticket, None)
+            if not queue:
+                del self._waiters[ticket.endpoint]
+
+    def _arm(self, ticket, ready_at):
+        with self._slots_lock:
+            if ticket.armed_at != ready_at or ticket not in self._waiters.get(ticket.endpoint, ()):
+                return
+            if ticket.timer is not None:
+                ticket.timer.cancel()
+            ticket.timer = ticket.loop.call_later(max(0, ready_at - time.monotonic()), self._on_due, ticket)
+
+    def _on_due(self, ticket):
+        with self._slots_lock:
+            ticket.armed_at = None
+            self._grant_waiters()
+
+    def _notify(self, ticket, callback, *args):
+        try:
+            ticket.loop.call_soon_threadsafe(callback, *args)
+            return True
+        except RuntimeError:  # The caller's loop has already closed.
+            self._remove(ticket)
+            if ticket.granted:
+                self._active_count -= 1
+                self._quota.refund(ticket.endpoint, ticket.charge)
+            if not ticket.rejected:
+                self._pending_count -= 1
+            return False
+
+    def _grant_waiters(self):
+        now = time.monotonic()
+        # Inspect only queue heads. Rotate ready endpoints without bypassing a peer in its own queue.
+        gated = set()
+        while self._waiters and self._has_slot():
+            if len(gated) == len(self._waiters):
+                break
+            endpoint, queue = next(iter(self._waiters.items()))
+            if endpoint in gated:
+                self._waiters.move_to_end(endpoint)
+                continue
+            ticket = next(iter(queue))
+            if endpoint is not None and self._quota.tpm and ticket.tokens > self._quota.tpm:
+                self._remove(ticket)
+                ticket.rejected = True
+                self._pending_count -= 1
+                self._notify(ticket, ticket.wake)
+            elif (ready_at := self._quota.ready_at(endpoint, ticket.tokens, now)) > now:
+                if ticket.armed_at != ready_at:
+                    ticket.armed_at = ready_at
+                    if not self._notify(ticket, self._arm, ticket, ready_at):
+                        continue  # Retry the endpoint's next waiter after dropping a dead loop.
+                gated.add(endpoint)
+                self._waiters.move_to_end(endpoint)
+            else:
+                self._remove(ticket)
+                ticket.granted = True
+                ticket.charge = self._quota.charge(endpoint, ticket.tokens, now)
+                self._active_count += 1
+                self._notify(ticket, ticket.wake)
+                if endpoint in self._waiters:
+                    self._waiters.move_to_end(endpoint)
+
+    async def acquire(self, endpoint=None, tokens=0):
         with self._slots_lock:
             if self.queue_capacity is not None and self._pending_count >= self.queue_capacity:
-                raise LLMOverloadedError(
-                    f"LLM queue full for tenant {self.tenant_id!r}; retry later"
-                )
+                raise LLMOverloadedError(f"LLM queue full for tenant {self.tenant_id!r}; retry later")
+            if endpoint is not None and self._quota.tpm and tokens > self._quota.tpm:
+                raise ModelRequestExceedsTPM("Model request estimate exceeds configured TE TPM")
             self._pending_count += 1
+            now = time.monotonic()
+            if not self._waiters and self._has_slot() and self._quota.ready_at(endpoint, tokens, now) <= now:
+                self._active_count += 1
+                return self._quota.charge(endpoint, tokens, now)
+            loop = asyncio.get_running_loop()
+            ticket = AdmissionTicket(loop, loop.create_future(), endpoint, tokens)
+            self._waiters.setdefault(endpoint, OrderedDict())[ticket] = None
+            self._grant_waiters()
         try:
-            while True:
-                with self._slots_lock:
-                    if self.concurrency is None or self._active_count < self.concurrency:
-                        self._active_count += 1
-                        return
-                await asyncio.sleep(0.01)
+            await ticket.future
+            return ticket.charge
         except BaseException:
             with self._slots_lock:
-                self._pending_count -= 1
+                if ticket.granted:
+                    self._active_count -= 1
+                    self._quota.refund(endpoint, ticket.charge)
+                else:
+                    self._remove(ticket)
+                if not ticket.rejected:
+                    self._pending_count -= 1
+                self._grant_waiters()
+            if ticket.timer is not None:
+                ticket.timer.cancel()
             raise
 
-    def release(self) -> None:
+    def release(self, *, endpoint=None, refund=None, throttle=0):
         with self._slots_lock:
+            self._quota.refund(endpoint, refund)
+            self._quota.cooldown(endpoint, throttle)
             self._active_count -= 1
             self._pending_count -= 1
+            self._grant_waiters()
 
-    async def call(self, func, *, deadline=None, **kwargs):
-        await self.acquire()
+    async def call(self, func, *, deadline=None, endpoint=None, request_tokens=0, **kwargs):
+        queued_at = time.monotonic()
+        trace_timing = logger.isEnabledFor(logging.DEBUG)
+        try:
+            if deadline is not None and deadline <= queued_at:
+                raise TimeoutError("LLM deadline expired before HTTP dispatch")
+            async with asyncio.timeout(None if deadline is None else deadline - time.monotonic()):
+                if endpoint is None:
+                    charge = await self.acquire()
+                else:
+                    charge = await self.acquire(endpoint, request_tokens)
+        except (TimeoutError, LLMOverloadedError, ModelRequestExceedsTPM) as exc:
+            if trace_timing:
+                self._timing(endpoint, queued_at, time.monotonic(), outcome="not_admitted",
+                             error_type=type(exc).__name__)
+            if isinstance(exc, TimeoutError):
+                raise ModelAdmissionTimeout("LLM deadline expired while waiting for admission") from exc
+            raise
+        admitted_at = time.monotonic()
         loop = asyncio.get_running_loop()
         try:
             context = contextvars.copy_context()
             # Release in the thread even if the caller's event loop has closed.
             def invoke():
+                refund, delay = charge, 0
+                started_at = time.monotonic()
+                error_type = http_status = None
                 try:
                     if deadline is not None:
                         import httpx
 
                         remaining = deadline - time.monotonic()
                         if remaining <= 0:
-                            raise TimeoutError("LLM request budget exhausted before HTTP dispatch")
+                            raise ModelAdmissionTimeout("LLM request budget exhausted before HTTP dispatch")
                         # Queue time and previous attempts have already consumed
                         # this budget. Never start a fresh 600s request here.
                         kwargs["timeout"] = httpx.Timeout(remaining, connect=min(30.0, remaining))
+                    refund = None
                     return context.run(partial(func, **kwargs))
+                except Exception as exc:
+                    error_type = type(exc).__name__
+                    response = getattr(exc, "response", None)
+                    http_status = getattr(response, "status_code", None)
+                    if endpoint is not None:
+                        delay = throttle_delay(response)
+                    raise
                 finally:
-                    self.release()
+                    finished_at = time.monotonic()
+                    self.release(endpoint=endpoint, refund=refund, throttle=delay)
+                    if trace_timing:
+                        self._timing(endpoint, queued_at, admitted_at, outcome="error" if error_type else "ok",
+                                     executor_wait_ms=round((started_at - admitted_at) * 1000, 1),
+                                     request_execution_ms=round((finished_at - started_at) * 1000, 1),
+                                     error_type=error_type, http_status=http_status)
 
             future = loop.run_in_executor(self._executor, invoke)
         except BaseException:
-            self.release()
+            self.release(endpoint=endpoint, refund=charge)
             raise
         # Cancellation cannot free a slot while the synchronous HTTP call is alive.
         try:
@@ -113,6 +254,11 @@ class _TenantLLMDispatcher:
             # Observe a late HTTP failure without releasing its occupied slot.
             future.add_done_callback(lambda done: None if done.cancelled() else done.exception())
             raise
+
+    def _timing(self, endpoint, queued_at, admitted_at, **details):
+        event(logger, "model.attempt_timing", logging.DEBUG, tenant=self.tenant_id,
+              model=endpoint.model if endpoint else None,
+              admission_wait_ms=round((admitted_at - queued_at) * 1000, 1), **details)
 
     def shutdown(self) -> None:
         self._executor.shutdown(wait=True, cancel_futures=False)
@@ -142,9 +288,11 @@ def _dispatcher_for(tenant_id: str) -> _TenantLLMDispatcher:
         return dispatcher
 
 
-def configure_tenant_model_capacity(tenant_id: str, concurrency, queue_capacity, request_timeout=None) -> None:
+def configure_tenant_model_capacity(tenant_id: str, concurrency, queue_capacity, request_timeout=None,
+                                    *, rpm=None, tpm=None, revision=None) -> None:
     """Apply live limits to existing clients, including long-running jobs."""
-    _dispatcher_for(tenant_id).configure(concurrency, queue_capacity, request_timeout)
+    _dispatcher_for(tenant_id).configure(concurrency, queue_capacity, request_timeout,
+                                       rpm=rpm, tpm=tpm, revision=revision)
 
 
 async def _call_in_pool(func, *, dispatcher=None, **kwargs):
@@ -282,7 +430,8 @@ class AsyncLLMClient:
                 max_retries=0,
                 timeout=self._http_timeout,
                 http_client=DefaultHttpxClient(
-                    timeout=self._http_timeout, limits=httpx.Limits(max_keepalive_connections=100),
+                    timeout=self._http_timeout,
+                    limits=httpx.Limits(max_connections=None, max_keepalive_connections=100),
                 ),
             )
             self._client_cache[cache_key] = client
@@ -316,6 +465,8 @@ class AsyncLLMClient:
             try:
                 async with asyncio.timeout(seconds):
                     return await self._chat(messages, deadline=deadline, model=model, **kwargs)
+            except ModelAdmissionTimeout:
+                raise  # A saturated local queue is not a failing upstream model.
             except TimeoutError as exc:
                 failure = exc
         raise failure or TimeoutError("LLM request budget exhausted")
@@ -344,6 +495,8 @@ class AsyncLLMClient:
         requested_model = _resolve_alias_model(
             str(kwargs.pop("model", self.model) or self.model)
         )
+        endpoint = ModelEndpoint.resolve(base_url=requested_base_url or self._base_url, api_key=requested_api_key,
+                                         model=requested_model)
         if receipt is not None:
             receipt.model = requested_model
         merged = {
@@ -406,7 +559,8 @@ class AsyncLLMClient:
                 try:
                     resp = await _call_in_pool(
                         client.chat.completions.create,
-                        dispatcher=self._dispatcher,
+                        dispatcher=self._dispatcher, endpoint=endpoint,
+                        request_tokens=estimated_tokens(merged),
                         **({"deadline": deadline} if deadline is not None else {}),
                         **merged,
                     )
@@ -447,7 +601,7 @@ class AsyncLLMClient:
                         receipt.output_tokens = usage.get("output_tokens")
                     return content
                 except Exception as exc:
-                    if isinstance(exc, LLMOverloadedError):
+                    if isinstance(exc, (LLMOverloadedError, ModelAdmissionTimeout, ModelRequestExceedsTPM)):
                         raise
                     body_text = (
                         getattr(getattr(exc, "response", None), "text", "")
@@ -483,7 +637,9 @@ class AsyncLLMClient:
                         status_code == 400
                         and "Stream must be set to true" in body_text
                     ):
-                        content, streamed = await self._chat_via_stream(client, merged, deadline=deadline)
+                        content, streamed = await self._chat_via_stream(
+                            client, merged, deadline=deadline, endpoint=endpoint,
+                        )
                         streamed_usage = streamed.pop("usage")
                         update_langfuse_observation(
                             observation,
@@ -502,7 +658,8 @@ class AsyncLLMClient:
                     if attempt < self.max_retries - 1:
                         import random
 
-                        wait = min(2**attempt + random.uniform(0, 1), 30)
+                        wait = (throttle_delay(getattr(exc, "response", None)) if status_code == 429
+                                else min(2**attempt + random.uniform(0, 1), 30))
                         update_langfuse_observation(
                             observation,
                             level="WARNING",
@@ -511,12 +668,14 @@ class AsyncLLMClient:
                                 f"{wait:.1f}s"
                             ),
                         )
-                        await asyncio.sleep(wait)
+                        if status_code != 429:
+                            await asyncio.sleep(wait)
+                        # Admission owns the 429 cooldown and parks only this endpoint.
                         continue
                     raise
         raise RuntimeError("LLM response remained invalid after retry budget")
 
-    async def _chat_via_stream(self, client: Any, body: dict[str, Any], *, deadline=None):
+    async def _chat_via_stream(self, client: Any, body: dict[str, Any], *, deadline=None, endpoint=None):
         request_body = dict(body)
         request_body["stream"] = True
 
@@ -538,5 +697,6 @@ class AsyncLLMClient:
                             parts.append(text)
             return "".join(parts), metadata
 
-        return await _call_in_pool(stream, dispatcher=self._dispatcher,
+        return await _call_in_pool(stream, dispatcher=self._dispatcher, endpoint=endpoint,
+                                   request_tokens=estimated_tokens(request_body),
                                    **({"deadline": deadline} if deadline is not None else {}))

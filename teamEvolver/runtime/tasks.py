@@ -108,7 +108,7 @@ class HandlerResult:
 
     @classmethod
     def defer(cls, error_code: str, backoff_seconds: float = 5.0) -> "HandlerResult":
-        """Wait for a prerequisite before execution, without consuming an attempt."""
+        """Yield for capacity or a prerequisite without consuming an attempt."""
         return cls(HandlerOutcome.DEFER, error_code=error_code, backoff_seconds=backoff_seconds)
 
     @classmethod

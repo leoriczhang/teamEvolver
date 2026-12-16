@@ -75,10 +75,16 @@ def stable_end(events):
     return None
 
 
+def root_thread_id(main):
+    """The first thread-running event in the MA Session history is the root."""
+    return next((e["session_thread_id"] for e in main if isinstance(e, dict)
+                 and e.get("type") == "session.thread_status_running"
+                 and isinstance(e.get("session_thread_id"), str) and e["session_thread_id"]), "")
+
+
 def child_threads(main, threads):
-    """MA lists the root thread too; its first running event precedes delegation."""
-    root = next((e.get("session_thread_id") for e in main
-                 if e.get("type") == "session.thread_status_running"), None)
+    """MA lists the root thread too; it is not a delegated Agent."""
+    root = root_thread_id(main)
     return [t for t in threads if t["id"] != root]
 
 
@@ -124,23 +130,27 @@ def _used_skill_names(arguments, names, paths, tool_name=""):
     return sorted(found)
 
 
-def turns(events, skill_names=None, skill_paths=None):
+def turns(events, skill_names=None, skill_paths=None, *, root_thread=""):
     """Project protocol structure; semantic Skill recognition remains LLM-owned."""
     result, current = [], None
     names = skill_names or {}
     for event in complete(events):
         kind = event.get("type")
         thread_id = event.get("session_thread_id") or ""
-        if kind == "user.message" and not event.get("session_thread_id"):
+        if kind == "user.message" and thread_id in ("", root_thread):
+            content = event.get("content")
+            attachments = [b for b in content if isinstance(b, dict) and b.get("type") != "text"] if (
+                isinstance(content, list)
+            ) else []
             current = {**_new_turn(text(event), event.get("processed_at")),
                        "turn_num": len(result) + 1, "trace_id": event["id"], "agent_threads": [],
-                       "attachments": [b for b in event.get("content", []) if b.get("type") != "text"]}
+                       "attachments": attachments}
             current["messages"].append({"role": "user", "content": text(event), "event_id": event["id"]})
             current["event_ids"].append(event["id"])
             result.append(current)
         elif current is not None:
             thread = None
-            if thread_id:
+            if thread_id and thread_id != root_thread:
                 thread = next((t for t in current["agent_threads"] if t["session_thread_id"] == thread_id), None)
                 if thread is None:
                     thread = {**_new_turn(timestamp=event.get("processed_at")),

@@ -55,6 +55,12 @@ def test_only_one_side_meeting_all_checks_can_win_after_executing_both_branches(
     assert compare(pair)["winner"] == "candidate"
 
 
+def test_unassessed_checklist_cannot_turn_other_branch_completion_into_a_win(pair):
+    pair[0]["candidate"].update(status="checklist_incomplete", total_tokens="unavailable")
+    pair[1]["candidate"].update(all_satisfied=False, satisfied_count=1, unassessed_count=1)
+    assert compare(pair)["basis"] == "checklist_evidence_unavailable"
+
+
 def test_new_isolated_sessions_and_exact_materials_are_required(pair):
     a, b = (pair[0][branch]["execution_snapshot"] for branch in ("baseline", "candidate"))
     b["session_id"] = a["session_id"]

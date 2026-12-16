@@ -82,3 +82,30 @@ it("does not turn a failed cloud Skill command into save success", async () => {
     }))));
   await expect(api("/api/skills", { method: "POST" })).rejects.toThrow("Cloud Skill changed after acceptance");
 });
+
+it("reports a timeout while reading the response body, even after HTTP headers arrived", async () => {
+  const timeout = new AbortController();
+  const clock = vi.spyOn(AbortSignal, "timeout").mockReturnValue(timeout.signal);
+  const response = { text: vi.fn(async () => {
+    timeout.abort(new DOMException("signal timed out", "TimeoutError"));
+    throw timeout.signal.reason;
+  }) };
+  vi.stubGlobal("fetch", vi.fn(async () => response));
+  try {
+    const err = await api("/api/datasets/ds/cases/c").catch(error => error);
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err.message).toBe("请求超时（20s），请重试");
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it("keeps a caller cancellation distinct from a network timeout", async () => {
+  const controller = new AbortController();
+  vi.stubGlobal("fetch", vi.fn(async () => {
+    controller.abort();
+    throw controller.signal.reason;
+  }));
+  await expect(api("/api/datasets/ds/cases/c", { signal: controller.signal }))
+    .rejects.toMatchObject({ name: "AbortError" });
+});

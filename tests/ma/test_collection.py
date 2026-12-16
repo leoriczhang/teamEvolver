@@ -65,3 +65,17 @@ def test_configuration_readiness_discloses_custom_executor_gaps_across_members()
     }}
     result = replay_capability({"replay_enabled": True}, graph, {"id": "replay", "config": {"type": "cloud"}})
     assert result == {"supported": True, "assessment": "configuration_only", "custom_tool_names": ["render", "review"]}
+
+
+def test_root_thread_replies_remain_top_level_and_child_dialogue_stays_separate():
+    events = [
+        {"id": "r", "type": "session.thread_status_running", "session_thread_id": "root"},
+        {"id": "u", "type": "user.message", "content": "Build it"},
+        {"id": "p", "type": "agent.message", "session_thread_id": "root", "content": "Here is the delivery"},
+        {"id": "c", "type": "agent.message", "session_thread_id": "helper", "content": "Internal draft"},
+    ]
+    [turn] = turns(events, root_thread="root")
+    assert turn["response_text"] == "Here is the delivery"
+    assert [thread["session_thread_id"] for thread in turn["agent_threads"]] == ["helper"]
+    assert turn["agent_threads"][0]["response_text"] == "Internal draft"
+    assert turn["messages"][1]["session_thread_id"] == "root"

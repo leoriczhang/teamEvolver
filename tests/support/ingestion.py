@@ -126,6 +126,14 @@ class _Conn:
                     "cancel_requested",
                 )
             }
+        if op == "require_current":
+            task_id, tenant, fence, attempt, owner = a
+            row = self._db.tasks.get((t, task_id))
+            if (row and tenant == t and row["owner_id"] == owner and row["fence"] == fence
+                    and row["attempt"] == attempt and row["status"] in {"running", "reconciling"}
+                    and row["lease_until"] is not None and row["lease_until"] > self._db.now):
+                return {"cancel_requested": row["cancel_requested"]}
+            return None
         if op == "get":
             (task_id,) = a
             row = self._db.tasks.get((t, task_id))
@@ -274,6 +282,7 @@ class _Conn:
                 adapter_revision,
                 trace_id,
                 avail,
+                _exclusive_resource,
             ) = a
             self._db.tasks[(tenant_id, task_id)] = dict(
                 tenant_id=tenant_id,

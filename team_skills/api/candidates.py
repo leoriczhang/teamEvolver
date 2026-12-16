@@ -31,8 +31,9 @@ from team_skills.evolution.experience.staging import published_experience_batch,
 from team_skills.evolution.history import candidate_baseline_bundle, candidate_payload, feedback
 from team_skills.evolution.kernel.enums import SLUG_RE
 from team_skills.evolution.rebase import candidate_on_head, current_baseline, same_identity
-from team_skills.evolution.repository import EvolutionRepository, digest
+from team_skills.evolution.repository import EvolutionRepository, digest, lock_key
 from team_skills.evolution.schedule import active_cycle
+from team_skills.evolution.source_datasets import frozen_release_pair, release_batch_preview
 from team_skills.library import frontmatter
 from team_skills.library.bundle import diff_skill_bundles
 from team_skills.library.publication_policy import (
@@ -145,6 +146,72 @@ def create_router(services, **kwargs):
             raise error(exc) from exc
         return {"candidates": page, "total": total, "limit": min(200, max(1, limit)),
                 "offset": max(0, offset), "has_more": max(0, offset) + len(page) < total}
+
+    @router.get(
+        "/api/skill-candidates/release-batch",
+        summary="预览本批候选的小规模验收数据集",
+        description="重复传入 candidate_id，最多五个。只预览有真实交付证据的来源和独立回归数据集，不启动回放。",
+    )
+    async def preview_release_batch(request: Request):
+        actor(request)
+        try:
+            async with tx.tenant_tx(current_tenant_id()) as conn:
+                return await release_batch_preview(
+                    conn, tx, request.query_params.getlist("candidate_id"),
+                    connection_id=selected_connection(request),
+                )
+        except SkillLibraryError as exc:
+            raise error(exc) from exc
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @router.post(
+        "/api/skill-candidates/release-batch",
+        summary="按已核对的数据集清单执行候选回放",
+        description="提交预览的 candidate_ids、plan_hash 和 MA 连接，只有整批用例齐全且清单未变时才启动回放。",
+    )
+    async def run_release_batch(request: Request):
+        reviewer = actor(request)
+        body = await read_json(request)
+        ids, plan_hash = body.get("candidate_ids"), body.get("plan_hash")
+        connection = selected_connection(request)
+        if (set(body) != {"candidate_ids", "plan_hash"} or not connection
+                or not isinstance(ids, list) or not 1 <= len(ids) <= 5
+                or any(not isinstance(i, str) or not 1 <= len(i) <= 200 for i in ids)
+                or len(ids) != len(set(ids)) or not isinstance(plan_hash, str) or len(plan_hash) != 64):
+            raise HTTPException(400, "Expected an MA connection, one to five candidate IDs and a preview plan hash")
+        tenant = current_tenant_id()
+        batch = command_id(request, "validate-batch")
+        command_ids = {cid: f"{batch}:{index}" for index, cid in enumerate(sorted(ids))}
+        try:
+            async with tx.tenant_tx(tenant) as conn:
+                repo = EvolutionRepository(tx)
+                await lock_key(conn, tenant, f"command:{batch}")
+                prior = [await repo.command(conn, command_ids[cid]) for cid in sorted(ids)]
+                if any(prior):
+                    if not all(command and command["payload"].get("release_plan_hash") == plan_hash
+                               and command["payload"].get("candidate_id") == cid
+                               and command["payload"].get("connection_id") == connection
+                               for cid, command in zip(sorted(ids), prior)):
+                        raise ValueError("Idempotency-Key was used for a different release batch")
+                else:
+                    plan = await release_batch_preview(conn, tx, ids, connection_id=connection)
+                    if not plan["ready"]:
+                        raise ValueError("Release batch is missing verified source or independent regression Cases")
+                    if plan["plan_hash"] != plan_hash:
+                        raise ValueError("Release batch changed; refresh its preview")
+                    config = await load_skills_config(config_repo, conn)
+                    for cid in sorted(ids):
+                        await submit_validation(
+                            conn, services, tenant_id=tenant, candidate_id=cid, command_id=command_ids[cid],
+                            config=config, actor=reviewer, revision=plan["candidates"][cid]["revision"],
+                            validation_method="full_ab", release_inputs=await frozen_release_pair(conn, tx, plan, cid),
+                        )
+        except (SkillLibraryError, TenantConfigMissing) as exc:
+            raise error(exc) from exc
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return JSONResponse(status_code=202, content={"plan_hash": plan_hash, "job_ids": command_ids})
 
     @router.get(
         "/api/skill-candidates/{candidate_id}/detail",

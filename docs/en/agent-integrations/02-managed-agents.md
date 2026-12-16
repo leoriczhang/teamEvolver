@@ -16,6 +16,8 @@ The default endpoints are `https://ark.cn-beijing.volces.com/api/v3` for Volceng
 
 Under **Evolution → System Prompt**, select an entry Agent. Edit its existing Prompt or generate suggestions from Sessions or the normalization template. Suggestions for identical Prompt text appear in one review even if the Agent version changed only due to a Skill binding. Expand the diff, select changes, and verify the combined text. Publishing creates one MA Agent version and reads its Prompt and version back. An older draft cannot overwrite a newer live Agent version.
 
+Collection, discovery, reconciliation and publication remain mutually exclusive on the same connection. While the connection is held, Workers skip pending jobs for it instead of repeatedly claiming them. Long collection batches can save progress and yield between Sessions, then resume the same page. This is TE scheduling, not cloud rate limiting. An individual Session is not forcibly interrupted.
+
 ## Use isolated Replay
 
 New connections enable **Isolated MA True Replay** by default. Adjust it per connection under **Evolution Settings → Replay and Publication**. TE reads source runtime configuration and Vault references. Each case still needs the relevant materials and working tools. Cases that called a custom tool without an executor may be blocked. Check the Candidate's execution record for the outcome.

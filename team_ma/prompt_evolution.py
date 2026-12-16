@@ -13,7 +13,7 @@ from teamEvolver.prompts.ma.evolution import (
     SYSTEM_PROMPT_NORMALIZATION,
     SYSTEM_PROMPT_NORMALIZATION_REVIEW,
 )
-from teamEvolver.runtime import HandlerResult
+from teamEvolver.runtime import HandlerResult, TaskAttemptStopped
 
 from .commands import enqueue
 from .prompt_context import agent_prompt, client_for
@@ -289,6 +289,8 @@ async def handle_prompt(task, services):
         return HandlerResult.retry(f"ma_prompt_model_http_{exc.status_code}")
     except (ValueError, TypeError):
         return HandlerResult.retry("ma_prompt_invalid_evidence_or_proposal")
+    except TaskAttemptStopped:
+        raise
     except Exception:
         # Model/transport errors can contain request or response bodies.
         return HandlerResult.retry("ma_prompt_generation_failed")

@@ -3,7 +3,7 @@ import { ExternalLink, type LucideIcon } from "lucide-react";
 import { api, ApiError } from "@/api/client";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import type { DatasetCase, DatasetDetail } from "@/features/replay/api/datasets";
+import { caseViewPath, type CaseSummary, type DatasetDetail } from "@/features/replay/api/datasets";
 import type { Candidate, SkillDetail } from "@/features/skills/api/client";
 
 export type EntityReference = {
@@ -72,8 +72,8 @@ async function getPreview(reference: EntityReference, signal: AbortSignal): Prom
         excerptLabel: "数据集说明", excerpt: item.description };
     }
     case "case": {
-      const item = await api<DatasetCase>(
-        `/api/datasets/${id}/cases/${encodeURIComponent(reference.caseId!)}`, options,
+      const item = await api<CaseSummary>(
+        caseViewPath(`/api/datasets/${id}/cases/${encodeURIComponent(reference.caseId!)}`, "summary"), options,
       );
       return { title: item.metadata?.title, facts: [["检查项", item.checks?.length], ["来源会话", item.provenance?.session_id]],
         excerptLabel: "回放输入", excerpt: item.query };

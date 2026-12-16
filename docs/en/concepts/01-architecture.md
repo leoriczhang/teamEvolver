@@ -17,3 +17,5 @@ teamEvolver derives evidence from Agent Sessions, proposes and validates changes
 Console users access tenants through membership. A custom Agent uses a tenant key and `user_id`; keep the key on the Agent server because it can act on behalf of users in that tenant. Analysis model credentials, MA keys and the service Root Key serve distinct purposes.
 
 Run the API and Worker together locally. In production, run separate roles as described in [Production Deployment](../guides/02-deployment.md). Check the Worker result and the resulting record to confirm completion.
+
+Workers schedule each tenant and work type independently; collection, analysis, evolution, validation, and publishing do not share one serial queue. PostgreSQL notifies Workers after job commits or exclusive resource releases, and delayed jobs wake at their scheduled time. Notifications are hints; database scans recover missed notifications. Jobs waiting for Replay capacity return to the queue without holding a Worker execution slot.

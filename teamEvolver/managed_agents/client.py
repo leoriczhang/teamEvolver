@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from ..observability.task_logs import record_task_log
 from .events import parse_sse
 
 MAX_UPLOAD_BYTES = 30 * 1024 * 1024
@@ -63,6 +64,15 @@ class MAClient:
                 code = "MARequestFailed"
             raise MAError(response.status_code, str(code))
 
+    @staticmethod
+    async def _record_http_failure(response, origin):
+        if response.status_code >= 400:
+            await record_task_log(
+                "ma.request_failed", "warning", failure_origin=origin,
+                http_status=response.status_code, reason="rate_limited" if response.status_code == 429
+                else "upstream_http_error", request_id=response.headers.get("x-request-id"),
+            )
+
     async def request(self, method, path, **kwargs):
         # Relative URL preserves /api/v3 even when callers use leading slash.
         if "://" in path or ".." in path.split("/"):
@@ -70,7 +80,10 @@ class MAClient:
         try:
             response = await self.http.request(method, path.lstrip("/"), **kwargs)
         except httpx.HTTPError as exc:
+            await record_task_log("ma.request_failed", "warning", failure_origin="transport",
+                                  reason="ma_transport_failed", error_type=type(exc).__name__)
             raise MAError(502, "TransportOutcomeUnknown" if method == "POST" else "TransportFailed") from exc
+        await self._record_http_failure(response, "ma_service")
         self.check(response)
         result = response.json() if response.content else {}
         # The real Files endpoint returns JSON null while no output exists.
@@ -99,6 +112,7 @@ class MAClient:
                 location = response.headers.get("location", "")
             else:
                 if response.is_error:
+                    await self._record_http_failure(response, "ma_service")
                     await response.aread()
                 self.check(response)
                 return await _bounded(response, max_bytes)
@@ -110,6 +124,7 @@ class MAClient:
                     location = str(response.url.join(response.headers.get("location", "")))
                     continue
                 if response.is_error:
+                    await self._record_http_failure(response, "artifact_service")
                     raise MAError(response.status_code, "DownloadFailed")
                 return await _bounded(response, max_bytes)
         raise MAError(502, "DownloadRedirectLimit")
@@ -129,6 +144,7 @@ class MAClient:
         async with self.http.stream("GET", f"sessions/{session_id}/events/stream",
                                     headers={"Accept": "text/event-stream"}) as response:
             if response.is_error:
+                await self._record_http_failure(response, "ma_service")
                 await response.aread()
                 self.check(response)
             async for event in parse_sse(response.aiter_lines()):

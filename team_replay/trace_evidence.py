@@ -5,6 +5,7 @@ import hashlib
 import json
 from bisect import bisect_right
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 
 from teamEvolver.prompt_runtime import selected
 from teamEvolver.prompts.replay.templates import (
@@ -29,6 +30,14 @@ EXTRACT_SCHEMA = {
 }
 
 
+class InvalidTraceSelection(ValueError):
+    """The returned evidence selections cannot be matched to the source."""
+
+
+class TraceCapacityExceeded(ValueError):
+    """The locally prepared evidence exceeds the configured bounds."""
+
+
 def prepare_judge_payload(payload, harness, completion):
     """Keep artifacts visual; compact only messages, with every character read."""
     source = json.dumps(payload["messages"], ensure_ascii=False)
@@ -37,7 +46,7 @@ def prepare_judge_payload(payload, harness, completion):
     else:
         parts = [source[offset:offset + MAX_TRACE_CHARS] for offset in range(0, len(source), MAX_TRACE_CHARS)]
         if len(parts) > MAX_CHUNKS:
-            raise ValueError("Replay trace exceeds bounded evidence extraction capacity")
+            raise TraceCapacityExceeded("Replay trace exceeds bounded evidence extraction capacity")
         expected = {item["id"] for item in payload["checklist"]}
         starts, offset = [], 1
         for message in payload["messages"]:
@@ -63,14 +72,14 @@ def prepare_judge_payload(payload, harness, completion):
             def verify(raw):
                 quotes = raw.get("selections")
                 if not isinstance(quotes, list):
-                    raise ValueError("Invalid trace evidence selections")
+                    raise InvalidTraceSelection("Invalid trace evidence selections")
                 verified = {}
                 for quote in quotes:
                     if (not isinstance(quote, dict) or not isinstance(quote.get("requirement_id"), str)
                             or quote["requirement_id"] not in expected
                             or type(quote.get("segment_id")) is not int
                             or not 0 <= quote["segment_id"] < len(segments)):
-                        raise ValueError("Trace evidence selection is not verifiable in source")
+                        raise InvalidTraceSelection("Trace evidence selection is not verifiable in source")
                     requirement_id, segment_id = quote["requirement_id"], quote["segment_id"]
                     verified[requirement_id, segment_id] = {
                         "requirement_id": requirement_id, "quote": segments[segment_id]["text"],
@@ -80,7 +89,7 @@ def prepare_judge_payload(payload, harness, completion):
                 # JSON mode does not enforce maxItems. Keep modest overflow
                 # only when every quotation maps to the exact source.
                 if len(verified) > MAX_VERIFIED_SELECTIONS:
-                    raise ValueError("Too many distinct trace evidence selections")
+                    raise InvalidTraceSelection("Too many distinct trace evidence selections")
                 return list(verified.values())
 
             request = {"checklist": payload["checklist"], "segments": segments, "chunk_index": index}
@@ -97,7 +106,8 @@ def prepare_judge_payload(payload, harness, completion):
             return {"chunk_index": index, "sha256": hashlib.sha256(text.encode()).hexdigest(), "quotes": verified}
 
         with ThreadPoolExecutor(max_workers=len(parts), thread_name_prefix="replay-evidence") as executor:
-            chunks = list(executor.map(extract, enumerate(parts)))
+            futures = [executor.submit(copy_context().run, extract, item) for item in enumerate(parts)]
+            chunks = [future.result() for future in futures]
         result = {**payload, "messages": {
             "representation": "source_verified_quotes", "source_chars": len(source),
             "source_sha256": hashlib.sha256(source.encode()).hexdigest(),
@@ -107,6 +117,6 @@ def prepare_judge_payload(payload, harness, completion):
         }}
     chars = len(json.dumps(result, ensure_ascii=False))
     if chars > MAX_JUDGE_CHARS:
-        raise ValueError(f"Replay judge evidence exceeds text context budget ({chars} > {MAX_JUDGE_CHARS}); "
-                         "no evidence silently omitted")
+        raise TraceCapacityExceeded(f"Replay judge evidence exceeds text context budget ({chars} > {MAX_JUDGE_CHARS}); "
+                                    "no evidence silently omitted")
     return result

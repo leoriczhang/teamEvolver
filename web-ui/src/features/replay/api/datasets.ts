@@ -41,6 +41,35 @@ export interface DatasetCase {
     judge?: { overall_score?: number };
   };
 }
+export interface CaseAttachment {
+  index: number | null;
+  name: string | null;
+  kind: "image" | "video" | "audio" | "file";
+  available: boolean;
+  source_turn?: number;
+  size?: number;
+  sha256?: string;
+}
+export interface CaseSummary extends Pick<DatasetCase, "case_id" | "query" | "checks" | "skill_ids" | "metadata"> {
+  provenance: Pick<DatasetCase["provenance"], "session_id" | "trace_id">;
+  dataset_revision?: number;
+  has_session_snapshot: boolean;
+  attachments: CaseAttachment[];
+}
+export interface CaseTurn { turn: number; prompt_text: string; response_text: string }
+export interface CaseTranscript {
+  turns: CaseTurn[];
+  next_cursor: string | null;
+  original_attachments?: CaseAttachment[];
+}
+export function caseViewPath(path: string, view: "summary" | "transcript" | "material" | "original_material",
+  revision?: number, detail?: { cursor: string } | { index: number }) {
+  const query = new URLSearchParams({ view });
+  if (revision != null) query.set("revision", String(revision));
+  if (detail && "cursor" in detail) query.set("cursor", detail.cursor);
+  if (detail && "index" in detail) query.set("index", String(detail.index));
+  return `${path}?${query}`;
+}
 export interface DatasetDetail extends SessionDataset {
   archived_cases?: Array<{ case_id: string; reason: string; archived_at: string }>;
   cases: DatasetCase[];
@@ -123,10 +152,25 @@ export async function downloadDataset(dataset: SessionDataset) {
     const data = await response.json().catch(() => ({}));
     throw new Error(data.detail || `导出失败（${response.status}）`);
   }
-  const url = URL.createObjectURL(await response.blob());
+  saveBlob(await response.blob(), `${dataset.name.replace(/[\\/:*?"<>|]/g, "_")}.zip`);
+}
+export async function fetchCaseAttachment(path: string, signal: AbortSignal) {
+  const timeout = AbortSignal.timeout(60_000);
+  const combined = AbortSignal.any([signal, timeout]);
+  try {
+    const response = await fetch(path, { headers: tenantHeaders(path), signal: combined });
+    if (!response.ok) throw new Error(response.status === 404 ? "附件内容不可用。" : `附件加载失败（${response.status}）。`);
+    return await response.blob();
+  } catch (error) {
+    if (timeout.aborted && combined.reason === timeout.reason) throw new Error("附件加载超时，请重试。");
+    throw error;
+  }
+}
+function saveBlob(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
-  link.download = `${dataset.name.replace(/[\\/:*?"<>|]/g, "_")}.zip`;
+  link.download = filename;
   document.body.append(link);
   link.click();
   link.remove();

@@ -14,6 +14,8 @@ const fields: [keyof TenantRuntimeConfig, string, string][] = [
   ["llm_max_concurrency", "模型并发", "本租户同时进行的模型请求"],
   ["llm_queue_capacity", "模型队列容量", "含正在执行的请求，队列满时返回重试"],
   ["llm_request_timeout_seconds", "模型请求时限（秒）", "每个模型含排队、响应和重试"],
+  ["llm_rpm", "模型请求预算（RPM）", "当前 Worker 中，按模型、端点与凭据分别计算每分钟请求"],
+  ["llm_tpm", "模型 Token 预算（TPM）", "文本输入估算加请求的最大输出，不等于供应商计费"],
 ];
 
 export function validRuntimeCapacity(value: TenantRuntimeConfig) {

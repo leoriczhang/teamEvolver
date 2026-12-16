@@ -222,6 +222,22 @@ class DatabasePool:
             await conn.execute("SELECT set_config('search_path', $1, false)", self._schema)
             yield conn
 
+    @asynccontextmanager
+    async def notification_conn(self) -> AsyncIterator[Any]:
+        """A single session for LISTEN, independent of transactional pool checkouts."""
+        if self._closed:
+            raise RuntimeError("DatabasePool is closed")
+        import asyncpg
+
+        conn = await asyncpg.connect(dsn=self._dsn, ssl=self._ssl, timeout=self._command_timeout,
+                                     command_timeout=self._command_timeout)
+        try:
+            await self._verify_role(conn)
+            yield conn
+        finally:
+            if not conn.is_closed():
+                await conn.close(timeout=min(3, self._command_timeout))
+
     # -- health ----------------------------------------------------------- #
 
     async def _probe(self) -> tuple[int, int, float]:

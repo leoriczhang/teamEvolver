@@ -11,7 +11,16 @@ import time
 from typing import Any, Callable, Mapping
 from urllib.parse import urlsplit
 
-from teamEvolver.llm import _dispatcher_for
+from openai import APIConnectionError, APIError, APIStatusError, APITimeoutError
+
+from teamEvolver.llm import LLMOverloadedError, _dispatcher_for
+from teamEvolver.model_quota import (
+    ModelAdmissionTimeout,
+    ModelEndpoint,
+    ModelRequestExceedsTPM,
+    estimated_tokens,
+)
+from teamEvolver.observability.task_logs import record_task_log_from_thread
 from teamEvolver.prompt_runtime import selected
 from teamEvolver.prompts.replay.continuations import FEEDBACK_RETRY, JSON_SCHEMA_HEADER, JUDGE_RETRY
 from teamEvolver.prompts.replay.templates import (
@@ -24,7 +33,7 @@ from teamEvolver.prompts.replay.templates import (
 from .datasets.historical_inputs import archived_user_text, first_request
 from .media_judge import AV_MODEL, MEDIA_MODES, prepare_media
 from .policy import normalize_checklist_report, pending_disclosure_items
-from .trace_evidence import prepare_judge_payload
+from .trace_evidence import InvalidTraceSelection, TraceCapacityExceeded, prepare_judge_payload
 from .visual_prompt import judge_content
 
 JUDGE_SCHEMA = {
@@ -89,55 +98,117 @@ def _model_loop() -> asyncio.AbstractEventLoop:
     return _loop
 
 
+class _JudgeFailure(ValueError):
+    def __init__(self, origin, reason, **details):
+        super().__init__(reason)
+        self.origin, self.reason, self.details = origin, reason, details
+
+
+def _record_judge_failure(exc, settings, *, stage):
+    details = {}
+    if isinstance(exc, _JudgeFailure):
+        origin, reason, details = exc.origin, exc.reason, exc.details
+    elif isinstance(exc, InvalidTraceSelection):
+        origin, reason = "model_output", "invalid_trace_selection"
+    elif isinstance(exc, TraceCapacityExceeded):
+        origin, reason = "engineering", "judge_input_too_large"
+    elif isinstance(exc, LLMOverloadedError):
+        origin, reason = "engineering", "model_queue_full"
+    elif isinstance(exc, ModelAdmissionTimeout):
+        origin, reason = "engineering", "model_queue_timeout"
+    elif isinstance(exc, ModelRequestExceedsTPM):
+        origin, reason = "engineering", "model_request_exceeds_tpm"
+    elif isinstance(exc, APIStatusError):
+        origin, reason = "model_service", "rate_limited" if exc.status_code == 429 else "upstream_http_error"
+        details = {"http_status": exc.status_code, "request_id": exc.request_id}
+    elif isinstance(exc, APITimeoutError):
+        origin, reason = "transport", "model_transport_timeout"
+    elif isinstance(exc, APIConnectionError):
+        origin, reason = "transport", "model_transport_failed"
+    elif isinstance(exc, TimeoutError):
+        origin, reason = "unknown", "model_request_timeout"
+    else:
+        origin, reason = "unknown", "judge_unavailable"
+    events = {"model_output": "model.output_invalid", "evidence": "replay.evidence_unavailable"}
+    record_task_log_from_thread(
+        events.get(origin, "model.request_failed"), "warning", stage=stage,
+        failure_origin=origin, reason=reason, model=settings.get("model"),
+        error_type=type(exc.__cause__ or exc).__name__, **details,
+    )
+    # Raw exception strings may contain an upstream body, input or signed URL.
+    return reason
+
+
 def complete_json(
     *, harness: Mapping[str, Any], system: str, payload: dict[str, Any],
     schema: dict[str, Any], temperature: float,
 ) -> dict[str, Any]:
     """Schedule synchronous callers through the tenant's live model policy."""
+    if not harness.get("model") or not harness.get("base_url"):
+        raise _JudgeFailure("engineering", "model_config_missing")
     dispatcher = _dispatcher_for(str(harness.get("tenant_id") or "default"))
     limits = [float(value) for value in (harness.get("timeout_seconds"), dispatcher.request_timeout) if value]
     seconds = min(limits) if limits else None
+    endpoint = ModelEndpoint.resolve(base_url=harness["base_url"], api_key=harness.get("api_key"),
+                                     model=harness["model"])
 
-    def call(*, timeout=None):
+    def call(*, timeout=None, body):
         import httpx
         from openai import OpenAI
 
-        if not harness.get("model") or not harness.get("base_url"):
-            raise ValueError("Replay model and base URL must be configured")
         with OpenAI(
             api_key=str(harness.get("api_key") or "not-configured"),
             base_url=str(harness["base_url"]), timeout=timeout or httpx.Timeout(None, connect=30), max_retries=0,
         ) as client:
-            content = judge_content(payload, harness)
-            if media := harness.get("media_content"):
-                content = ([{"type": "text", "text": content}] if isinstance(content, str) else content) + media
             # Ark's default hidden reasoning can spend the whole bounded judge
             # deadline on long tool trajectories. This only affects the judge.
             extra = ({"extra_body": {"thinking": {"type": "disabled"}}}
                      if (urlsplit(str(harness["base_url"])).hostname or "").endswith(".volces.com")
                      and str(harness["model"]).startswith("doubao-") else {})
-            result = client.chat.completions.create(
-                model=str(harness["model"]),
-                messages=[
-                    {"role": "system", "content": system + JSON_SCHEMA_HEADER + json.dumps(schema)},
-                    {"role": "user", "content": content},
-                ],
-                temperature=temperature,
-                max_tokens=max(1, int(harness.get("max_tokens") or 8192)),
-                response_format={"type": "json_object"},
-                **extra,
-            )
-            value = json.loads(result.choices[0].message.content or "{}")
+            result = client.chat.completions.create(**body, **extra)
+            choice = result.choices[0] if result.choices else None
+            raw = choice.message.content if choice else None
+            finish = choice.finish_reason if choice else None
+            details = {"finish_reason": finish, "request_id": getattr(result, "_request_id", None)}
+            try:
+                value = json.loads(raw or "{}")
+            except json.JSONDecodeError as exc:
+                reason = "output_truncated" if finish == "length" else "invalid_json"
+                raise _JudgeFailure("model_output", reason, **details) from exc
             if not isinstance(value, dict):
-                raise ValueError("model must return a JSON object")
+                raise _JudgeFailure("model_output", "invalid_model_object", **details)
             return value
 
-    async def run():
-        deadline = time.monotonic() + seconds if seconds is not None else None
-        async with asyncio.timeout(seconds):
-            return await dispatcher.call(call, deadline=deadline)
+    # Preparing artifacts can block, but this bridge already runs off the Worker loop.
+    # Do it before asking for a model slot so media I/O cannot consume that scarce slot.
+    try:
+        content = judge_content(payload, harness)
+    except Exception as exc:
+        raise _JudgeFailure("engineering", "judge_input_preparation_failed") from exc
+    if media := harness.get("media_content"):
+        content = ([{"type": "text", "text": content}] if isinstance(content, str) else content) + media
+    body = {
+        "model": harness["model"],
+        "messages": [
+            {"role": "system", "content": system + JSON_SCHEMA_HEADER + json.dumps(schema)},
+            {"role": "user", "content": content},
+        ],
+        "temperature": temperature,
+        "max_tokens": max(1, int(harness.get("max_tokens") or 8192)),
+        "response_format": {"type": "json_object"},
+    }
 
-    loop = _model_loop()
+    async def run():
+        # Leave time for the dispatcher to report an admission deadline before the outer HTTP deadline.
+        deadline = time.monotonic() + seconds - min(5.0, seconds * 0.1) if seconds is not None else None
+        async with asyncio.timeout(seconds):
+            return await dispatcher.call(call, deadline=deadline, endpoint=endpoint,
+                                         request_tokens=estimated_tokens(body), body=body)
+
+    try:
+        loop = _model_loop()
+    except RuntimeError as exc:
+        raise _JudgeFailure("engineering", "judge_scheduler_unavailable") from exc
     return asyncio.run_coroutine_threadsafe(run(), loop).result()
 
 
@@ -169,12 +240,12 @@ def judge_checklist(
             ):
                 return raw
             system += JUDGE_RETRY
-        raise ValueError("invalid Checklist judge output")
+        raise _JudgeFailure("model_output", "invalid_checklist_output")
 
     try:
         expected = {item["id"] for item in checklist}
         if not expected or len(expected) != len(checklist):
-            raise ValueError("Checklist must contain unique nonempty requirements")
+            raise _JudgeFailure("engineering", "invalid_judge_input")
         system = str(harness.get("system_prompt") or selected("replay_checklist", JUDGE_SYSTEM))
         regular = [item for item in checklist if item.get("evidence_mode") not in MEDIA_MODES]
         media = [item for item in checklist if item.get("evidence_mode") in MEDIA_MODES]
@@ -188,22 +259,24 @@ def judge_checklist(
             payload = prepare_judge_payload({**evidence, "checklist": regular}, harness, completion)
             raw = ask(regular, payload, harness, system)
         if media:
-            from openai import APIError
-
+            media_settings = {**harness, "model": harness.get("media_model") or AV_MODEL}
             try:
-                proof, attachments = prepare_media(
-                    artifacts, evidence["interactions"][-1]["agent"] if interactions else "", harness, media,
-                )
-                media_model = harness.get("media_model") or AV_MODEL
+                try:
+                    proof, attachments = prepare_media(
+                        artifacts, evidence["interactions"][-1]["agent"] if interactions else "", harness, media,
+                    )
+                except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+                    raise _JudgeFailure("evidence", "media_evidence_unavailable") from exc
                 av = ask(media, {"checklist": media, "verified_media": proof},
-                         {**harness, "model": media_model, "media_content": attachments},
+                         {**media_settings, "media_content": attachments},
                          system + MEDIA_JUDGE_INSTRUCTIONS)
-                raw["media_evidence"] = {**proof, "model": media_model, "check_ids": [item["id"] for item in media]}
+                raw["media_evidence"] = {**proof, "model": media_settings["model"],
+                                         "check_ids": [item["id"] for item in media]}
                 raw["items"].extend(av["items"])
                 raw["positive_observations"].extend(av["positive_observations"])
                 raw["rule_violations"] = [*raw.get("rule_violations", []), *av.get("rule_violations", [])]
             except (APIError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
-                reason = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
+                reason = _record_judge_failure(exc, media_settings, stage="replay.judge.media")
                 raw["items"].extend({"id": item["id"], "status": "unassessed", "satisfied": False,
                                      "evidence": f"成片媒体未能送达裁判：{reason}"} for item in media)
         report = normalize_checklist_report({"checklist_report": raw}, expected_checklist=checklist)
@@ -212,7 +285,7 @@ def judge_checklist(
             not isinstance(raw.get(k, []), list) or any(not isinstance(v, str) for v in raw[k])
             for k in ("blocking_conditions", "rule_violations") if k in raw
         ):
-            raise ValueError("Invalid blocking conditions")
+            raise _JudgeFailure("model_output", "invalid_checklist_output")
         # A downstream issue can be evidence for a passed item, but cannot
         # block this run once every required item is evidenced as complete.
         blocked = raw.get("external_blocked", False) and not report["all_satisfied"]
@@ -226,7 +299,8 @@ def judge_checklist(
         return report
     except Exception as exc:
         report = normalize_checklist_report({"checklist_report": {}}, expected_checklist=checklist)
-        report.update(all_satisfied=False, judge="unavailable", error=str(exc), positive_observations=[])
+        reason = _record_judge_failure(exc, harness, stage="replay.judge.checklist")
+        report.update(all_satisfied=False, judge="unavailable", error=reason, positive_observations=[])
         return report
 
 

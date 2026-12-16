@@ -10,6 +10,7 @@ from team_replay.hooks import AgentObservation
 from team_replay.repository import reusable_execution
 from team_replay.runner import evaluate_spec
 from team_skills.evolution.validation import TrueReplayValidator
+from team_skills.library.publication_policy import full_ab_passed
 from tests.support.replay import Host, judge, spec
 
 
@@ -113,12 +114,99 @@ async def test_judge_retry_uses_archived_result_without_new_agent_session():
     job = light_job()
     first = await TrueReplayValidator(HostReplayGateway(host, unavailable))(job, {})
     assert first["cases"][0]["candidate"]["status"] == "assessment_pending"
+    assert len(host.contexts) == len(job["replay_cases"])  # No retry opens a new Agent Session during the outage.
     host.contexts.clear()
     result = await TrueReplayValidator(HostReplayGateway(host, judge))(
         job, {}, cached={"case-0": first["window_results"]["recent:case-0"]},
     )
     assert result["candidate_completed"] == 1 and result["verdict"] == "accept"
     assert not host.contexts
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recovery", ["fresh", "checkpoint", "flaky"])
+async def test_recovered_judge_continues_unfinished_case_in_fresh_ab_sessions(recovery):
+    attempts = {}
+
+    class FollowupHost(Host):
+        def resolve_replay_factory(self, *_):
+            host = self
+
+            class Session:
+                def __init__(self, context):
+                    self.context = context
+                    self.prompts = []
+
+                def send(self, message):
+                    self.prompts.append(message)
+                    complete = self.context.treatment.branch == "candidate" or len(self.prompts) == 2
+                    return AgentObservation("Delivered" if complete else "Working",
+                                            metrics={"tool_call_count": 1, "total_tokens": 10})
+
+                def close(self):
+                    host.closed.append(self.context.request_id)
+
+            class Factory:
+                def open(self, context):
+                    session = Session(context)
+                    host.contexts.append(session)
+                    return session
+
+            return Factory()
+
+    host = FollowupHost()
+
+    def recovered(**kwargs):
+        response = kwargs["interactions"][-1]["response"]
+        attempts[response] = attempts.get(response, 0) + 1
+        if response == "Delivered":
+            return judge(**kwargs)
+        outage_attempts = {"fresh": {1, 2}, "checkpoint": set(), "flaky": {1, 2, 4, 5}}
+        if attempts[response] in outage_attempts[recovery]:
+            return {"judge": "unavailable"}
+        return {"judge": "model", "items": [{**item, "satisfied": False, "evidence": "No delivery yet"}
+                                           for item in kwargs["checklist"]]}
+
+    job = skill_job_from_spec(spec())
+    checkpoints = {}
+
+    async def checkpoint(case, result):
+        checkpoints[case["case_id"]] = result
+
+    if recovery == "checkpoint":
+        def unavailable(**kwargs):
+            if kwargs["interactions"][-1]["response"] == "Working":
+                return {"judge": "unavailable"}
+            return judge(**kwargs)
+
+        await TrueReplayValidator(HostReplayGateway(host, unavailable))(
+            job, {"max_interactions": 3}, on_case=checkpoint, execution_id="previous-attempt",
+        )
+        assert next(iter(checkpoints.values()))["cases"][0]["baseline"]["status"] == "assessment_pending"
+
+    validator = TrueReplayValidator(HostReplayGateway(host, recovered, lambda **_: "Please finish"))
+    result = await validator(
+        job, {"max_interactions": 3}, cached=checkpoints, on_case=checkpoint, execution_id="current-attempt",
+    )
+    assert len(host.contexts) == len(set(host.closed)) == 4
+    if recovery == "flaky":
+        assert result["cases"][0]["baseline"]["status"] == "assessment_pending"
+        resumed = await validator(
+            job, {"max_interactions": 3}, cached=checkpoints, on_case=checkpoint, execution_id="current-attempt",
+        )
+        assert resumed["cases"][0]["baseline"]["status"] == "execution_incomplete"
+        assert len(host.contexts) == 4 and not full_ab_passed(resumed)
+        return
+    assert full_ab_passed(result)
+    assert {s.context.treatment.branch for s in host.contexts[:2]} == {"baseline", "candidate"}
+    assert {s.context.treatment.branch for s in host.contexts[2:]} == {"baseline", "candidate"}
+    pair = next(iter(checkpoints.values()))["cases"][0]
+    assert [turn["prompt"] for turn in pair["baseline"]["interactions"]] == [
+        job["replay_cases"][0]["query"], "Please finish",
+    ]
+    assert {pair[b]["request_id"] for b in ("baseline", "candidate")} == {
+        session.context.request_id for session in host.contexts[2:]
+    }
 
 
 @pytest.mark.parametrize("limit", [1, 4])
@@ -163,6 +251,7 @@ def test_recovered_judge_does_not_count_interrupted_baseline_as_finished(limit, 
         assert not reusable_execution(reassessed, full_ab=True)
     else:
         assert baseline["status"] == "checklist_incomplete"
+        assert baseline["stop_reason"] == "interaction_limit"
         assert reassessed["comparison"]["winner"] == "candidate"
 
 
@@ -192,3 +281,31 @@ def test_unavailable_rejudge_retains_last_evidenced_blocker():
     assert baseline["assessment_retry"]["error_code"] == "REPLAY_JUDGE_UNAVAILABLE"
     assert attempted["comparison"]["basis"] == "execution_externally_blocked"
     assert not attempted["accepted"] and not host.contexts
+
+
+def test_rejudge_final_delivery_only_uses_the_latest_round_and_prior_report():
+    original = spec()
+    case = copy.deepcopy(original.cases[0])
+    case["provenance"]["evaluation_scope"] = "final_delivery"
+    pinned = replace(original, cases=(case,), metadata={"validation_method": "candidate_execution"})
+    assessments = []
+
+    def interrupted(**kwargs):
+        assessments.append(kwargs)
+        if len(assessments) == 1:
+            return {"judge": "model", "items": [{**item, "satisfied": False, "evidence": "Not yet delivered"}
+                                               for item in kwargs["checklist"]]}
+        return {"judge": "unavailable"}
+
+    host = Host()
+    result = HostReplayGateway(host, interrupted, lambda **_: "Please finish").evaluate(pinned, max_interactions=3)
+    assert result["cases"][0]["candidate"]["status"] == "assessment_pending"
+
+    def recover(**kwargs):
+        assert [interaction["prompt"] for interaction in kwargs["interactions"]] == ["Please finish"]
+        assert kwargs["messages"] == []
+        assert kwargs["harness"]["previous_checklist_report"]["rounds"] == 1
+        return judge(**kwargs)
+
+    archived = HostReplayGateway(host, recover).rejudge(pinned, case_index=0, result=result)
+    assert archived["cases"][0]["candidate"]["completed"] and len(host.contexts) == 1

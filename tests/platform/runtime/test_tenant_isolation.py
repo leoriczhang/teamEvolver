@@ -185,7 +185,7 @@ async def test_shrink_drains_and_disabled_tenant_stops_claiming(tx, db):
         return HandlerResult.succeed()
 
     async def read(*args):
-        return SimpleNamespace(config=dict(slots), revision=1)
+        return SimpleNamespace(config=dict(slots), revision=2 if slots["llm_max_concurrency"] == 1 else 1)
 
     services = build_services(role="worker", tx=tx, handlers={"session.analyze": analyze},
                               extras={"config_repo": SimpleNamespace(read_tenant_module=read)})

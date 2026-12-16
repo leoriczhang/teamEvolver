@@ -16,14 +16,39 @@ const events: Record<string, string> = {
   "worker.task_transition": "Worker 更新任务状态",
   "worker.task_handler_error": "Worker 执行异常",
   "worker.task_result_write_failed": "任务状态写入失败",
-  "worker.task_lease_lost": "Worker 失去任务所有权",
+  "worker.task_lease_lost": "Worker 不再持有任务租约",
+  "worker.task_heartbeat_failed": "Worker 无法确认任务租约",
   "skill.evolution_partial": "部分进化分组未完成",
   "skill.group_failed": "进化分组未完成",
   "model.output_invalid": "模型输出未通过校验",
-  "model.request_failed": "模型请求失败",
+  "model.request_failed": "模型请求未完成",
+  "ma.request_failed": "MA 请求异常",
+  "replay.evidence_unavailable": "回放证据不可用",
 };
 const values: Record<string, string> = {
   empty_response: "模型返回为空",
+  rate_limited: "上游返回 HTTP 429（限流）",
+  upstream_http_error: "上游返回 HTTP 错误",
+  model_queue_full: "本地模型队列已满，未发起模型请求",
+  model_request_exceeds_tpm: "单次请求的估算 Token 超过本地 TPM 预算",
+  replay_capacity_unavailable: "等待回放容量，已让出 Worker 执行位置",
+  model_queue_timeout: "本地模型队列等待超时，未发起模型请求",
+  model_config_missing: "Judge 模型或端点未配置",
+  model_transport_timeout: "模型请求未及时收到响应，尚不能判断是网络还是上游缓慢",
+  model_transport_failed: "未收到模型服务的 HTTP 错误响应，请检查网络或网关",
+  model_request_timeout: "请求超时，尚无法确定耗时发生在本地还是上游",
+  invalid_model_object: "模型未返回 JSON 对象",
+  judge_scheduler_unavailable: "本地 Judge 调度不可用",
+  judge_unavailable: "Judge 暂不可用，原因待确认",
+  invalid_checklist_output: "Judge 返回的 Checklist 结构不合规",
+  invalid_trace_selection: "模型返回的证据引用无法核对",
+  invalid_judge_input: "Judge 输入的 Checklist 不合规",
+  judge_input_preparation_failed: "Judge 证据准备失败",
+  judge_input_too_large: "Judge 证据超过本地处理上限",
+  media_evidence_unavailable: "成片媒体证据无法提交给 Judge",
+  ma_connection_busy: "等待同一 MA 连接上的其他任务（未发起 MA 请求）",
+  ma_collection_yielded: "采集进度已保存，让出连接后自动续跑",
+  ma_transport_failed: "MA 请求连接异常，未确认云端响应",
   output_truncated: "模型输出达到长度上限",
   invalid_json: "JSON 无法解析",
   missing_array: "缺少预期数组字段",
@@ -33,11 +58,14 @@ const values: Record<string, string> = {
   failed: "失败",
   partial: "部分完成",
   retry_wait: "等待重试",
+  defer: "自动延期，不消耗执行重试次数",
   waiting_external: "等待外部结果",
   reconciling: "正在对账",
   cancelled: "已取消",
   __no_skill__: "未关联 Skill 的会话组",
   evidence_extraction: "证据提取",
+  "replay.judge.checklist": "回放 Checklist 判定",
+  "replay.judge.media": "回放成片判定",
   candidate_planning: "候选规划",
   CandidateChangedDuringPlanning: "规划期间候选已更新，只重试这一组",
   dataset_requires_self_contained_text_session: "来源会话未通过数据集合成准入",
@@ -59,8 +87,21 @@ const fields: Record<string, string> = {
   input_tokens: "输入 Token", output_tokens: "输出 Token", max_output_tokens: "输出 Token 上限",
   output_chars: "输出字符数", parse_position: "JSON 失败位置", http_status: "HTTP 状态码",
   status: "状态", error_code: "错误码", error_type: "异常类型", retry_task_id: "重试任务 ID",
+  failure_origin: "来源分类",
   group_count: "分组数", failed_group_count: "失败分组数", skill_group: "Skill 分组", session_count: "涉及会话",
 };
+const origins: Record<string, { label: string; tone: "gray" | "amber" | "blue" }> = {
+  local_wait: { label: "工程 · 本地等待", tone: "gray" },
+  engineering: { label: "工程", tone: "blue" },
+  model_output: { label: "模型输出", tone: "amber" },
+  model_service: { label: "模型服务", tone: "amber" },
+  ma_service: { label: "MA 服务", tone: "amber" },
+  artifact_service: { label: "文件服务", tone: "amber" },
+  evidence: { label: "回放证据", tone: "gray" },
+  transport: { label: "网络 / 网关", tone: "gray" },
+  unknown: { label: "来源待确认", tone: "gray" },
+};
+
 type LogLevel = keyof typeof levels;
 type Filters = { taskId: string; level: LogLevel | ""; days: number };
 type Entry = {
@@ -68,6 +109,25 @@ type Entry = {
   level: LogLevel; event: string; details: Record<string, string | number>;
 };
 type Page = { items: Entry[]; next_cursor: string | null };
+
+function originFor({ event, details }: Entry) {
+  if (details.error_code === "ma_connection_busy" || details.error_code === "ma_collection_yielded") {
+    return origins.local_wait;
+  }
+  const explicit = typeof details.failure_origin === "string" && Object.prototype.hasOwnProperty.call(origins, details.failure_origin)
+    ? origins[details.failure_origin] : undefined;
+  if (explicit) return explicit;
+  if (event === "model.output_invalid") return origins.model_output;
+  if (event === "model.request_failed") {
+    if (details.error_type === "LLMOverloadedError") return origins.engineering;
+    return typeof details.http_status === "number" ? origins.model_service : origins.unknown;
+  }
+  if (["worker.task_result_write_failed", "worker.task_lease_lost", "worker.task_heartbeat_failed"].includes(event)) {
+    return origins.engineering;
+  }
+  if (event === "worker.task_handler_error" || details.status === "failed") return origins.unknown;
+  return undefined;
+}
 
 export default function TaskLogsView({ initialTaskId = "" }: { initialTaskId?: string }) {
   const [filters, setFilters] = useState<Filters>({ taskId: initialTaskId, level: "", days: initialTaskId ? 14 : 1 });
@@ -138,14 +198,21 @@ export default function TaskLogsView({ initialTaskId = "" }: { initialTaskId?: s
         : <div className="divide-y divide-border">
           {page.items.map(row => {
             const detail = row.details;
-            const summary = displayValue(detail.error_code ?? detail.status ?? detail.reason ?? detail.error_type);
+            const origin = originFor(row);
+            const deferred = row.event === "worker.task_transition" && detail.reason === "defer";
+            const severity = levels[deferred || detail.error_code === "ma_connection_busy" ? "info" : row.level];
+            const summary = displayValue(detail.http_status === 429 ? "rate_limited"
+              : detail.failure_origin && detail.reason ? detail.reason
+              : detail.error_code ?? detail.status ?? detail.reason ?? detail.error_type);
             const title = row.event === "worker.task_transition" && detail.status === "failed"
-              ? "任务未完成" : events[row.event] ?? row.event;
+              ? "任务未完成" : deferred ? "任务延期" : detail.failure_origin === "artifact_service"
+                ? "文件下载请求异常" : events[row.event] ?? row.event;
             return <details key={row.id} className="group px-4 py-3 open:bg-muted/40">
               <summary className="grid cursor-pointer list-none items-start gap-2 sm:grid-cols-[140px_1fr_minmax(0,0.95fr)_24px]">
                 <time dateTime={row.occurred_at} className="font-mono text-xs text-muted-foreground tabular-nums">{fmtTime(row.occurred_at)}</time>
                 <span className="flex min-w-0 flex-wrap items-center gap-2 text-sm font-semibold">
-                  <Pill tone={levels[row.level].tone}>{levels[row.level].label}</Pill>{title}
+                  <Pill tone={severity.tone}>{severity.label}</Pill>
+                  {origin && <Pill tone={origin.tone}>{origin.label}</Pill>}{title}
                   {summary && <span className="text-xs font-normal text-muted-foreground">{summary}</span>}
                 </span>
                 <span className="min-w-0 break-all font-mono text-xs text-muted-foreground">{row.task_id}</span>
@@ -159,7 +226,8 @@ export default function TaskLogsView({ initialTaskId = "" }: { initialTaskId?: s
                 <dl className="grid gap-x-5 gap-y-2 pt-2 sm:grid-cols-2">
                   {Object.entries(detail).map(([key, value]) => <div key={key} className="min-w-0">
                     <dt className="text-muted-foreground">{fields[key] ?? key}</dt>
-                    <dd className="break-all font-mono">{displayValue(value)}
+                    <dd className="break-all font-mono">{key === "failure_origin" ? origin?.label || value : displayValue(value)}
+                      {key === "error_code" && detail.error_code === "ma_connection_busy" && <code> ({value})</code>}
                       {key === "retry_task_id" && typeof value === "string" && <Button variant="link" size="sm"
                         onClick={() => focusTask(value)}>查看重试</Button>}
                     </dd>

@@ -27,6 +27,7 @@ class RuntimeLifecycle:
     ) -> None:
         self._services = services
         self._worker_main = worker_main
+        self._task_log_buffer = services.extras.get("task_log_buffer")
         self._drain_timeout = float(drain_timeout)
         self._on_close = on_close
         self._ready = False
@@ -57,6 +58,8 @@ class RuntimeLifecycle:
     async def startup(self) -> None:
         """Start the worker loop (worker roles) and flip readiness on."""
         if self._services.runs_worker and self._worker_main is not None:
+            if self._task_log_buffer is not None:
+                self._task_log_buffer.start()
             self._worker_task = asyncio.create_task(self._worker_main(self._stop_event), name="te-worker")
         self._ready = True
         logger.info("runtime.started", extra={"role": self._services.role})
@@ -81,7 +84,13 @@ class RuntimeLifecycle:
             except Exception:  # noqa: BLE001
                 logger.exception("runtime.worker_task_error")
             self._worker_task = None
-        # 4. close external clients and the pool.
+        # 4. drain the best-effort console copy before closing PostgreSQL.
+        if self._task_log_buffer is not None:
+            try:
+                await self._task_log_buffer.close()
+            except Exception:
+                logger.exception("runtime.task_log_close_error")
+        # 5. close external clients and the pool.
         if self._on_close is not None:
             try:
                 await self._on_close()

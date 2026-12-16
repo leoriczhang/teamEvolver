@@ -30,6 +30,8 @@ CAPACITY = {
         "llm_max_concurrency": "模型请求并发数",
         "llm_queue_capacity": "模型请求队列容量",
         "llm_request_timeout_seconds": "模型调用超时秒数",
+        "llm_rpm": "当前 Worker 中按模型、端点与凭据分别执行的每分钟请求预算",
+        "llm_tpm": "当前 Worker 中按模型、端点与凭据分别执行的每分钟估算 Token 预算",
         "evolution_parallel_groups": "一次进化内并行分组数",
         "evolution_stage_timeout_seconds": "进化阶段超时秒数",
     }.items()

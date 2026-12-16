@@ -39,7 +39,7 @@ beforeEach(() => {
     return {};
   });
 });
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe("dataset console", () => {
   it("separates historical regression from automatic candidate source datasets and shows missing evidence", async () => {
@@ -126,6 +126,77 @@ describe("dataset console", () => {
     expect(screen.getByText("Checklist 未通过")).toBeInTheDocument();
     expect(new URLSearchParams(window.location.search).get("dataset")).toBe("ds_test");
   });
+  it("opens a large Case with image and video attachments and only the visible conversation", async () => {
+    const original = vi.mocked(api).getMockImplementation()!;
+    const casePath = "/api/datasets/ds_test/cases/case_test";
+    const createBlobUrl = vi.fn().mockReturnValueOnce("blob:floor-plan").mockReturnValueOnce("blob:video");
+    const revokeBlobUrl = vi.fn();
+    vi.stubGlobal("URL", class extends URL {
+      static createObjectURL = createBlobUrl;
+      static revokeObjectURL = revokeBlobUrl;
+    });
+    const fetchAttachment = vi.fn(async () => new Response("mock media bytes"));
+    vi.stubGlobal("fetch", fetchAttachment);
+    const attachments = [
+      { index: 0, name: "户型图.jpg", kind: "image", source_turn: 1, available: true, sha256: "same" },
+      { index: 1, name: "参考视频.mp4", kind: "video", source_turn: 1, available: true },
+    ];
+    vi.mocked(api).mockImplementation(async (path, options) => {
+      if (path === `${casePath}?view=summary`) return {
+        ...datasetCase, has_session_snapshot: true, dataset_revision: 7, attachments,
+      };
+      if (path === `${casePath}?view=transcript&revision=7`) return {
+        turns: [{ turn: 1, prompt_text: "原始对话输入", response_text: "原始对话" }], next_cursor: "0:8",
+        original_attachments: [attachments[0], { index: null, name: "缺失图.png", kind: "image", available: false }],
+      };
+      if (path === `${casePath}?view=transcript&revision=7&cursor=0%3A8`) return {
+        turns: [{ turn: 1, prompt_text: "", response_text: "回复续文" },
+          { turn: 2, prompt_text: "下一轮输入", response_text: "第二轮回答" }], next_cursor: null,
+      };
+      return original(path, options);
+    });
+    render(<DatasetsView active />);
+    fireEvent.click(await screen.findByRole("button", { name: "查看 Case session_test" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(await dialog.findByDisplayValue("整理客户报告")).toBeVisible();
+    expect(dialog.getByDisplayValue("生成报告")).toBeVisible();
+    expect(await dialog.findByRole("img", { name: "户型图.jpg" })).toHaveAttribute("src", "blob:floor-plan");
+    expect(dialog.getAllByText("户型图.jpg")).toHaveLength(1);
+    expect(await dialog.findByText("只有附件记录，原文件不可预览。")).toBeVisible();
+    expect(await dialog.findByText("原始对话输入")).toBeVisible();
+    expect(dialog.queryByText(/完整 JSON|原始 Session 快照/)).not.toBeInTheDocument();
+    expect(fetchAttachment).toHaveBeenCalledTimes(1);
+    fireEvent.click(dialog.getByRole("button", { name: "加载 参考视频.mp4" }));
+    expect(await dialog.findByLabelText("参考视频.mp4", { selector: "video" })).toHaveAttribute("controls");
+    expect(fetchAttachment).toHaveBeenNthCalledWith(2, `${casePath}?view=material&revision=7&index=1`, expect.anything());
+    fireEvent.click(dialog.getByRole("button", { name: "加载后续对话" }));
+    expect(await dialog.findByText("原始对话回复续文")).toBeVisible();
+    expect(dialog.getByText("第二轮回答")).toBeVisible();
+    expect(dialog.getAllByRole("heading", { name: "第 1 轮" })).toHaveLength(1);
+    expect(vi.mocked(api).mock.calls.map(([path]) => path)).not.toContain(casePath);
+    fireEvent.click(dialog.getByRole("button", { name: /^关闭$/ }));
+    expect(revokeBlobUrl).toHaveBeenCalledWith("blob:floor-plan");
+    expect(revokeBlobUrl).toHaveBeenCalledWith("blob:video");
+  });
+
+  it("keeps the Case dialog open and allows retry when loading its summary fails", async () => {
+    const original = vi.mocked(api).getMockImplementation()!;
+    let attempts = 0;
+    vi.mocked(api).mockImplementation(async (path, options) => {
+      if (path === "/api/datasets/ds_test/cases/case_test?view=summary") {
+        if (++attempts === 1) throw new Error("暂时无法加载");
+        return { ...datasetCase, has_session_snapshot: false, dataset_revision: 2 };
+      }
+      return original(path, options);
+    });
+    render(<DatasetsView active />);
+    fireEvent.click(await screen.findByRole("button", { name: "查看 Case session_test" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(await dialog.findByRole("alert")).toHaveTextContent("暂时无法加载");
+    fireEvent.click(dialog.getByRole("button", { name: "重试" }));
+    expect(await dialog.findByDisplayValue("整理客户报告")).toBeVisible();
+  });
+
   it("switches collections next to their detail without losing the directory", async () => {
     const other = { ...dataset, name: "另一个数据集", dataset_id: "ds_other", case_count: 0 };
     const original = vi.mocked(api).getMockImplementation()!;

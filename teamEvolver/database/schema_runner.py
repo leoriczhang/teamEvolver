@@ -5,7 +5,8 @@ an explicit ``teamEvolver schema apply`` command. Each file is applied once,
 inside its own transaction, and recorded in ``schema_versions`` with its
 SHA-256 checksum and apply time. Re-running is idempotent: already-applied
 versions are skipped, and a checksum mismatch on a recorded version aborts
-(a committed migration must never be edited in place).
+(a committed migration must never be edited in place). The earlier, inverse
+order of the exact 017/018 migrations is also valid and kept in the ledger.
 
 The runner never creates tables implicitly on import or app start; it is the
 only sanctioned path for schema change.
@@ -21,6 +22,15 @@ from typing import Any
 
 SCHEMA_DIR = Path(__file__).resolve().parent / "schema"
 _FILENAME_RE = re.compile(r"^(\d+)_[a-z0-9_]+\.sql$")
+
+# MA first shipped as 017 (da3280f). The merge with Skill mining (7044251)
+# put mining at 017 and moved the identical MA SQL to 018. Some databases
+# already applied both in the inverse order. Accept only the complete known
+# pair, on disk and in the ledger; neither script is re-executed or re-recorded.
+_RENUMBERED_MIGRATIONS = {
+    17: ("skill_mining", "ed47e0d7527f9347330aca3cf3a5f3a0a88dbb3e4b9551f8e65e08628126105f"),
+    18: ("managed_agents", "ad8aaf3d9abe8f737864cd8d6bada95b8914880a2445cdaecb90625ab18020cb"),
+}
 
 # schema_versions is the runner's own ledger. It is bootstrapped before any
 # migration so the very first apply can record itself.
@@ -76,11 +86,11 @@ class SchemaRunner:
     async def _ensure_ledger(self, conn: Any) -> None:
         await conn.execute(_SCHEMA_VERSIONS_DDL.format(schema=self._schema))
 
-    async def _applied(self, conn: Any) -> dict[int, str]:
+    async def _applied(self, conn: Any) -> dict[int, tuple[str, str]]:
         rows = await conn.fetch(
-            f"SELECT version, checksum FROM {self._schema}.schema_versions ORDER BY version"
+            f"SELECT version, name, checksum FROM {self._schema}.schema_versions ORDER BY version"
         )
-        return {int(r["version"]): str(r["checksum"]) for r in rows}
+        return {int(r["version"]): (str(r["name"]), str(r["checksum"])) for r in rows}
 
     async def apply(self, conn: Any, *, dry_run: bool = False) -> dict[str, Any]:
         """Apply all pending migrations on *conn* (a platform/admin connection).
@@ -92,17 +102,28 @@ class SchemaRunner:
         migrations = discover_migrations(self._schema_dir)
         await self._ensure_ledger(conn)
         applied = await self._applied(conn)
+        expected = {m.version: (m.name, m.checksum) for m in migrations}
+        legacy_ma_order = (
+            all(expected.get(v) == entry for v, entry in _RENUMBERED_MIGRATIONS.items())
+            and applied.get(17) == _RENUMBERED_MIGRATIONS[18]
+            and applied.get(18) == _RENUMBERED_MIGRATIONS[17]
+        )
+        if legacy_ma_order:
+            applied.update(_RENUMBERED_MIGRATIONS)  # Align only the validation view, not the database.
+
+        # Validate all recorded entries before executing any pending migration.
+        for mig in migrations:
+            recorded = applied.get(mig.version)
+            if recorded is not None and recorded[1] != expected[mig.version][1]:
+                raise ValueError(
+                    f"schema version {mig.version} ({mig.name}) checksum mismatch: "
+                    f"recorded {recorded[1][:12]}…, file {expected[mig.version][1][:12]}…; "
+                    "committed migrations must not be edited"
+                )
 
         result: dict[str, Any] = {"applied": [], "skipped": [], "pending": []}
         for mig in migrations:
-            recorded = applied.get(mig.version)
-            if recorded is not None:
-                if recorded != mig.checksum:
-                    raise ValueError(
-                        f"schema version {mig.version} ({mig.name}) checksum mismatch: "
-                        f"recorded {recorded[:12]}…, file {mig.checksum[:12]}…; "
-                        "committed migrations must not be edited"
-                    )
+            if mig.version in applied:
                 result["skipped"].append(mig.version)
                 continue
             if dry_run:
@@ -115,7 +136,7 @@ class SchemaRunner:
                     "VALUES ($1, $2, $3)",
                     mig.version,
                     mig.name,
-                    mig.checksum,
+                    expected[mig.version][1],
                 )
             result["applied"].append(mig.version)
         return result

@@ -1,13 +1,16 @@
 """Historical sampling freezes unique inputs and retains per-Dataset evidence."""
 import copy
 import os
+from types import SimpleNamespace
 
 import pytest
 
 from team_replay.datasets.candidate_selection import sample_history
 from team_replay.gateway import HostReplayGateway
 from team_replay.hooks import AgentObservation
+from team_skills.evolution.history import skill_payload
 from team_skills.evolution.validation import TrueReplayValidator
+from team_skills.library.publication_policy import full_ab_passed
 from tests.support.replay import bundle, document
 
 
@@ -95,23 +98,38 @@ def test_acceptance_pins_history_and_excludes_experiments_and_other_skills(pg_en
 
 
 @pytest.mark.asyncio
-async def test_complete_engine_covers_current_and_history_with_all_metrics_improved():
-    cases = [case(n) for n in range(9)]
+@pytest.mark.parametrize(("outcomes", "verdict", "dataset_verdicts", "target_problem"), [
+    (("win", "win", "win"), "accept", ("accept", "accept", "accept"), None),
+    (("win", "tie", "tie"), "accept", ("accept", "accept", "accept"), None),
+    (("tie", "win", "tie"), "inconclusive", ("inconclusive", "accept", "accept"), None),
+    (("win", "loss", "missing"), "reject", ("accept", "reject", "inconclusive"), None),
+    (("win", "missing", "tie"), "inconclusive", ("accept", "inconclusive", "accept"), None),
+    (("win", "unfinished", "tie"), "reject", ("accept", "reject", "accept"), None),
+    (("win", "unfinished_no_tokens", "tie"), "reject", ("accept", "reject", "accept"), None),
+    (("win", "tie", "tie"), "accept", ("accept", "accept", "accept"), "stale_history"),
+    (("win", "tie", "tie"), "inconclusive", ("accept", "inconclusive", "accept"), "snapshot"),
+])
+async def test_full_ab_needs_source_improvement_and_every_regression_case_to_hold(
+    outcomes, verdict, dataset_verdicts, target_problem,
+):
+    target = {"connection_id": "studio", "connection_revision": 7, "runtime_hash": "runtime",
+              "binding_hash": "binding", "config_hash": "config"}
+    cases = [case(n) for n in range(len(outcomes))]
     for index, item in enumerate(cases):
+        item["materials"] = [{"path": "input.txt", "sha256": "sha", "size": 3}]
         item["provenance"].update(
-            dataset_id="current" if index < 6 else f"history-{index}",
+            source_runtime={"type": "managed-agents", "connection_id": "studio"},
+            dataset_id="current" if index == 0 else f"history-{index}",
             dataset_name=f"Dataset {index}", dataset_revision=1,
-            replay_selection="current" if index < 6 else "historical",
+            replay_selection="current" if index == 0 else "historical",
         )
     job = {
         "job_id": "candidate", "skill_name": "demo",
-        "candidate_skill": {"name": "demo", "bundle": {
-            "format": "skill-bundle", "files": [],
-        }}, "replay_cases": cases,
-        "replay_sampling": {"historical_requested": 3, "historical_selected": 3},
+        "candidate_skill": skill_payload("demo", bundle("demo")), "replay_cases": cases,
+        "replay_sampling": {"historical_requested": 2, "historical_selected": 2},
+        "runtime_validation_policy": {"required_runtimes": ["managed-agents"], "required_targets": [target]},
+        "ma_records": {item["case_id"]: target for item in cases},
     }
-    from team_skills.evolution.history import skill_payload
-    job["candidate_skill"] = skill_payload("demo", bundle("demo"))
 
     class FixtureHost:
         def resolve_replay_factory(self, runtime_type, source_session):
@@ -122,15 +140,22 @@ async def test_complete_engine_covers_current_and_history_with_all_metrics_impro
                 def send(self, message):
                     self.turn += 1
                     candidate = self.context.treatment.branch == "candidate"
-                    complete = candidate or self.turn == 3
+                    if self.turn == 1:
+                        self.index = int(message.split()[-1])
+                    outcome = outcomes[self.index]
+                    slower = (outcome == "win" and not candidate) or (outcome == "loss" and candidate)
+                    incomplete = outcome.startswith("unfinished") and candidate
+                    complete = self.turn >= (3 if slower else 1) and not incomplete
                     response = "Completed with evidence" if complete else "Working on the task"
-                    calls = 2 if candidate else 3
-                    return AgentObservation(
-                        response, messages=({"role": "assistant", "content": response, "tool_calls": [
-                            {"id": str(index), "function": {"name": "verify", "arguments": "{}"}}
-                            for index in range(calls)
-                        ]},), metrics={"tool_call_count": calls, "total_tokens": 800 if candidate else 1200},
-                    )
+                    metrics = {"tool_call_count": 1}
+                    if not candidate or outcome not in {"missing", "unfinished_no_tokens"}:
+                        metrics["total_tokens"] = 10
+                    bad_snapshot = target_problem == "snapshot" and candidate and self.index == 1
+                    snapshot = {"session_id": self.context.request_id, "agent_id": "agent", "agent_version": "5",
+                                "environment_id": "env", "environment_config_sha256": "env-hash",
+                                "agent_execution_config_sha256": "different-agent-config" if bad_snapshot else "same",
+                                "materials": list(self.context.materials)}
+                    return AgentObservation(response, metrics=metrics, execution_snapshot=snapshot)
 
                 def close(self):
                     pass
@@ -159,18 +184,44 @@ async def test_complete_engine_covers_current_and_history_with_all_metrics_impro
     validator = TrueReplayValidator(HostReplayGateway(
         FixtureHost(), judge, lambda **kwargs: "Please continue",
     ))
-    result = await validator(job, {"concurrency": 2, "max_interactions": 4})
-    assert result["verdict"] == "accept" and result["runtime_gate"]["status"] == "passed"
-    assert result["succeeded"] == result["completed"] == result["total"] == 9
-    assert len(result["datasets"]) == 4
-    for dataset in result["datasets"]:
-        assert dataset["result"]["verdict"] == "accept"
+    config = {"concurrency": 2, "max_interactions": 4}
+    result = await validator(job, config)
+    if target_problem == "snapshot":
+        assert result["datasets"][1]["result"]["comparison"]["cases"][0]["basis"] == "execution_target_unverified"
+    assert result["verdict"] == verdict
+    assert full_ab_passed(result) == (verdict == "accept")
+    assert result["completed"] == result["total"] == len(cases)
+    assert [dataset["result"]["verdict"] for dataset in result["datasets"]] == list(dataset_verdicts)
+    for index, (dataset, outcome) in enumerate(zip(result["datasets"], outcomes, strict=True)):
         assert len(dataset["result"]["cases"]) == dataset["total"]
-        for metric in ("interaction_turns", "tool_call_count", "total_tokens"):
-            assert dataset["result"]["efficiency"]["dimensions"][metric]["winner"] == "candidate"
-    for pair in result["cases"]:
-        assert len(pair["baseline"]["interactions"]) == 3
-        assert len(pair["candidate"]["interactions"]) == 1
-        for branch in ("baseline", "candidate"):
-            report = pair[branch]["checklist_report"]
-            assert report["all_satisfied"] and all(item["evidence"] for item in report["items"])
+        expected_winner = {
+            "win": "candidate", "loss": "baseline", "tie": "tie", "missing": "inconclusive",
+            "unfinished": "baseline", "unfinished_no_tokens": "baseline",
+        }[outcome]
+        if target_problem == "snapshot" and index == 1:
+            expected_winner = "inconclusive"
+        assert dataset["result"]["comparison"]["winner"] == expected_winner
+        if outcome == "tie":
+            for metric in ("interaction_turns", "tool_call_count", "total_tokens"):
+                assert dataset["result"]["efficiency"]["dimensions"][metric]["winner"] == "tie"
+    if verdict == "accept":
+        assert result["runtime_gate"]["status"] == "passed"
+        assert result["runtime_gate"]["target_matrix"]["studio"] == {
+            "status": "accepted", "accepted": True, **{k: v for k, v in target.items() if k != "connection_id"},
+        }
+    if verdict == "accept" and outcomes == ("win", "tie", "tie"):
+        cached = {value["case_id"]: value for value in result["window_results"].values()}
+        if target_problem == "stale_history":
+            cached["case-1"]["target_validation"]["studio"]["runtime_hash"] = "stale"
+        cache_only = TrueReplayValidator(SimpleNamespace(evaluate=lambda *_: pytest.fail("Already executed")))
+        cached_result = await cache_only(job, config, cached=cached)
+        assert full_ab_passed(cached_result) == (target_problem != "stale_history")
+        if target_problem == "stale_history":
+            assert cached["case-1"]["target_validation"]["studio"]["runtime_hash"] == "stale"
+    for pair, outcome in zip(result["cases"], outcomes, strict=True):
+        baseline, candidate = pair["baseline"], pair["candidate"]
+        assert len(baseline["interactions"]) == (3 if outcome == "win" else 1)
+        candidate_turns = 4 if outcome.startswith("unfinished") else 3 if outcome == "loss" else 1
+        assert len(candidate["interactions"]) == candidate_turns
+        assert baseline["checklist_report"]["all_satisfied"]
+        assert candidate["checklist_report"]["all_satisfied"] == (not outcome.startswith("unfinished"))

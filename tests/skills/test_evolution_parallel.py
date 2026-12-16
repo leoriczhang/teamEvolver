@@ -13,6 +13,8 @@ import pytest
 from team_skills.config import SkillsModuleConfig
 from team_skills.evolution import candidate_pipeline, cycle, rebase
 from team_skills.evolution.experience import staging, workflow
+from team_skills.evolution.kernel.enums import NO_SKILL_KEY
+from team_skills.evolution.planner import LLMSkillPlanner
 from team_skills.evolution.stages import execute
 from team_skills.prompt_studio.catalog import pipeline_graph
 
@@ -71,7 +73,7 @@ def branch(monkeypatch):
     monkeypatch.setattr(workflow, "load_sessions", AsyncMock(return_value=sessions))
     monkeypatch.setattr(cycle, "_inputs", AsyncMock(return_value=sessions))
     monkeypatch.setattr(cycle, "load_sessions", AsyncMock(return_value=sessions))
-    monkeypatch.setattr(cycle, "groups", lambda value: {cycle.NO_SKILL_KEY: value})
+    monkeypatch.setattr(cycle, "groups", lambda value: {NO_SKILL_KEY: value})
     services = SimpleNamespace(
         tx=SimpleNamespace(tenant_tx=tenant_tx),
         tasks=SimpleNamespace(require_current=AsyncMock()),
@@ -165,7 +167,7 @@ async def test_candidate_updated_during_planning_retries_only_its_group(branch, 
     result = branch.repo.finish.await_args.args[-1]
     assert result["status"] == "partial"
     assert result["evolutions"][0]["action"] == "planning_deferred"
-    assert enqueue.await_args.kwargs["payload"]["retry_groups"] == {cycle.NO_SKILL_KEY: ["s1", "s2"]}
+    assert enqueue.await_args.kwargs["payload"]["retry_groups"] == {NO_SKILL_KEY: ["s1", "s2"]}
     branch.candidates.create.assert_not_awaited()
     assert branch.repo.consume.await_args.kwargs["sessions"] == []
 
@@ -233,7 +235,7 @@ async def test_agent_and_worker_use_same_bundle_edit_policy(branch, monkeypatch,
         json.dumps({"type": "final", "decision": decision}),
         '{"type":"final","decision":{"action":"skip","rationale":"Deletion is unavailable"}}',
     ])
-    await branch.run(cycle.LLMSkillPlanner(SimpleNamespace(chat=chat)), AsyncMock(return_value=[]),
+    await branch.run(LLMSkillPlanner(SimpleNamespace(chat=chat)), AsyncMock(return_value=[]),
                      config_overrides={"bundle_allow_delete": allow_delete})
 
     if allow_delete:
@@ -411,7 +413,7 @@ async def test_bad_evidence_preserves_other_candidates_and_leaves_inputs_unconsu
 
     branch.services.extras = {"skill_methodology_miner": mine}
     monkeypatch.setattr(cycle, "groups", lambda sessions: {
-        "existing": sessions, cycle.NO_SKILL_KEY: sessions,
+        "existing": sessions, NO_SKILL_KEY: sessions,
     })
     enqueue = AsyncMock(return_value=({}, True))
     monkeypatch.setattr(cycle, "enqueue_command", enqueue)
@@ -951,7 +953,7 @@ async def test_worker_routes_anonymous_delivery_evidence(branch, monkeypatch, mo
             raise cycle.CrossSessionCaseSynthesisError("Incomplete held-out Dataset")
         return []
 
-    await branch.run(cycle.LLMSkillPlanner(model), synthesize,
+    await branch.run(LLMSkillPlanner(model), synthesize,
                      config_overrides={"auto_evaluate": True, "publish_mode": "automatic"})
     discover.assert_awaited_once()
     model.chat.assert_awaited_once()
