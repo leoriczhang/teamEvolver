@@ -39,6 +39,18 @@ docker compose ps
 
 Alternatively, run `teamEvolver start --role api` and `teamEvolver start --role worker` separately under a process manager. Check `/readyz` for each role, then open the console through its public address and verify that a background job runs.
 
+### Expose HTTPS for Agents
+
+The default product deployment exposes only the API port `52010`. A trusted internal network can run HTTP-only on that single port (do not set `TEAMEVOLVER_API_TLS_*`); browsers mark it insecure and remote HTTP is not a secure context, so the console falls back for clipboard copy. For browser-trusted TLS or a secure context, set both `TEAMEVOLVER_API_TLS_CERT_FILE` and `TEAMEVOLVER_API_TLS_KEY_FILE` in the API process, then restart; `52010` then serves HTTPS directly. Alternatively, use an HTTPS reverse proxy on a trusted hostname and forward to an API bound to loopback, preserving the original Host and setting `X-Forwarded-Proto: https`. Do not expose Worker health or PostgreSQL as Agent endpoints.
+
+After switching to HTTPS, existing `http://...:52010` clients and health probes must switch to HTTPS as well. For an IP-based HTTPS URL, the certificate must identify that IP in its SAN. If using private TLS, share the public certificate or CA PEM over a trusted channel and keep the private key on the server. Worker health ports such as `52011` (and extra Worker health ports) are internal probes only, not console or business endpoints.
+
+Set `TEAMEVOLVER_AGENT_HTTPS_URL` in the API process to the HTTPS address reachable by Agents, for example `https://te.example.com:52010`, then restart the API. This advertises the address through `GET /api/agent-connect`; it does not create a TLS listener or return certificates or credentials. For private HTTPS, the operator can run `openssl x509 -in /path/to/server.crt -noout -fingerprint -sha256` on the deployment host and share the public fingerprint by a trusted channel, without distributing PEM files. Normally trusted HTTPS needs no fingerprint. If the HTTPS endpoint uses a different host, give users that URL directly by a trusted channel. Finally, verify `/readyz` from the Agent execution host.
+
+For trials with self-signed TLS on a trusted private network only, an operator may also set `TEAMEVOLVER_AGENT_TRUST_ON_FIRST_USE=1`. It is off by default and offers human confirmation only for same-host private IP addresses, not a way to distribute self-signed certificates to public users. Confirmation happens in the user's terminal, the certificate is saved only to the current client profile, and replacements are not trusted automatically. Where impersonation is a concern, use a trusted CA or verify the fingerprint over a trusted channel.
+
+The console shows plaintext connection information (TE address, tenant ID, and current tenant Key) with copy controls. For self-signed HTTPS, set the leaf certificate SHA-256 fingerprint in `TEAMEVOLVER_AGENT_CERTIFICATE_SHA256` (colon-separated or 64 hexadecimal characters) and update it when rotating the certificate. Connection information shown in the trusted HTTPS console includes this fingerprint. An HTTP discovery hint does not establish trust in a fingerprint.
+
 ## Upgrades and backups
 
 Back up PostgreSQL before upgrading and preserve its encryption key. If you use OpenViking, back up its knowledge data separately. Verify schema changes in staging, apply them, then replace the API and Worker instances in a rolling update. Roll back only to a release compatible with the current schema.

@@ -1,12 +1,12 @@
 # Agent Context API
 
-Agent Context gives runtimes retrieval and reading of personal and team Memory, Skills and Resources, writes personal Memory, and writes Agent conversation events into OpenViking Sessions. All endpoints use a tenant key + `user_id` under the prefix `/internal/agents/context`.
+Agent Context gives runtimes retrieval and reading of personal and team Memory, Skills and Resources, writes personal Memory, and writes Agent conversation events into OpenViking Sessions. The endpoint prefix is `/internal/agents/context`.
 
 ## Identity and Scopes
 
 Identity comes from the tenant key, tenant configuration and the user ID in the request:
 
-- `Authorization: Bearer tevt_...` is required, otherwise `401 TENANT_TOKEN_REQUIRED`.
+- Use `Authorization: Bearer tevt_...` or a user-bound client credential as described in the [protocol](../agent-integrations/01-protocol-v2.md). Client credentials cannot call OpenViking Session start, append, or commit.
 - `user_id` is a query parameter in GET requests and a body field in POST requests.
 - The OpenViking Account comes from the tenant's effective configuration `sharing_viking_account`; when missing the response is `503 TENANT_ACCOUNT_REQUIRED`.
 

@@ -13,6 +13,36 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+it("confirms enabling the blacklist feature without changing the selected prompt version", async () => {
+  const settings = "/api/skill-evolution/settings";
+  vi.mocked(api).mockImplementation(async (path, init) => {
+    if (path === "/api/skill-evolution/pipeline") return { nodes: [], edges: [] };
+    if (path === "/api/skill-evolution/session-samples?limit=50") return { sessions: [] };
+    if (path === "/api/skill-evolution/prompts") return { prompts: [{ id: "evolution_blacklist", label: "进化黑名单" }] };
+    if (path === settings) return {
+      revision: init?.method === "PUT" ? 5 : 4,
+      evolve: { evolution_blacklist_enabled: init?.method === "PUT" },
+      validation: {},
+    };
+    if (path === "/api/skill-evolution/prompts/evolution_blacklist" && !init) return {
+      id: "evolution_blacklist", label: "进化黑名单", revision: 4, text_only: true,
+      active_version: 1, versions: [{ version: 1, name: "团队规则", body: "当前正文" }],
+      default_prompt: "默认正文", effective_prompt: "当前正文",
+    };
+    throw Error(String(path));
+  });
+  render(<PromptStudioView active centralizedSettings user={{ id: "admin", role: "admin" }} />);
+  fireEvent.click(await screen.findByRole("button", { name: "启用功能" }));
+  const dialog = screen.getByRole("dialog", { name: "确认启用进化黑名单功能" });
+  expect(vi.mocked(api).mock.calls.every(([, init]) => init?.method !== "PUT")).toBe(true);
+  fireEvent.click(within(dialog).getByRole("button", { name: "确认启用" }));
+  expect(await screen.findByText("已开启")).toBeVisible();
+  expect(screen.getByDisplayValue("当前正文")).toBeVisible();
+  expect(vi.mocked(api).mock.calls.filter(([, init]) => init?.method === "PUT")).toEqual([
+    [settings, expect.objectContaining({ body: JSON.stringify({ revision: 4, evolve: { evolution_blacklist_enabled: true } }) })],
+  ]);
+});
+
 it("previews a historical version without changing the editor and explicitly activates it", async () => {
   const url = "/api/skill-evolution/prompts/experience_manual";
   const versions = [{version: 2, name: "新版", body: "第二版正文"}, {version: 1, name: "首版", body: "第一版正文"}];

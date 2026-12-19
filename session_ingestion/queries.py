@@ -128,7 +128,8 @@ class SessionQueries:
         """Select archived evidence, including prior low-value decisions on request."""
         extra = (",decision,jsonb_build_object('ma_connection_id',meta->'ma_connection_id',"
                  "'ma_parent_session_id',meta->'ma_parent_session_id','user_attribution',meta->'user_attribution',"
-                 "'used_skills',meta->'used_skills','used_skill_versions',meta->'used_skill_versions') AS meta"
+                 "'client_source_id',meta->'client_source_id','used_skills',meta->'used_skills',"
+                 "'used_skill_versions',meta->'used_skill_versions') AS meta"
                  if with_scope_meta else "")
         rows = await conn.fetch(
             f"SELECT session_id,user_id,content_ref,content_hash,business_time,ingested_at{extra} "

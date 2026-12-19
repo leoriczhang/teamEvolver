@@ -12,7 +12,7 @@ Select your tenant after signing in. Platform administrators manage users and te
 | Evolve or normalize the entry Agent's System Prompt | **Evolution → System Prompt**. Review the before and after text, publish, and verify the live version. |
 | Inspect Skills, experience and context | **Agent Context → Skill Versions, Experience Library, Memory Library, Resource Library** |
 | Build datasets and test Skill changes | **Experiments and Datasets → Datasets, Experiment Workbench** |
-| Connect Sessions | **Settings → Session Intake** for MA Collection, Data Source Pull, and Runtime Push |
+| Connect Sessions | **Settings → Integration Center** for MA Collection, Data Source Pull, and Runtime Push |
 | Configure evolution | **Settings → Evolution Settings** for run policy, pipeline, models, Replay, and publication |
 | Manage tenants and users | **Settings → Tenants and Users** for membership and capacity, with platform accounts and tenants shown according to permissions |
 | Check jobs and skip reasons | **Operations and Audit → Runtime Status, Evolution Audit, Filter Audit**. Administrators can use **Task Logs** for failures and retries in the selected tenant. Platform administrators can also view Permission Audit and Tracing. |

@@ -50,6 +50,7 @@ dev = [
 
 [project.scripts]
 teamEvolver = "teamEvolver.cli:main"
+te = "teamEvolver.client.__main__:main"
 
 [tool.setuptools.packages.find]
 where = ["."]
@@ -57,6 +58,7 @@ include = ["teamEvolver*", "team_skills*", "session_ingestion*", "team_memory*",
 exclude = ["tests*", "team_miner.*.frontend*", "team_skills.frontend*"]
 
 [tool.setuptools.package-data]
+"teamEvolver.client" = ["skill/SKILL.md", "skill/references/*.md"]
 team_memory = ["README.md"]
 team_replay = ["README.md"]
 "teamEvolver.prompts" = ["README.md"]

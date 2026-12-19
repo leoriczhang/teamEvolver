@@ -28,7 +28,7 @@ export default function SettingsWorkspace({ workspace, tab, onTab, user, tenantI
     session: [
       { id: "ma", label: "MA 自动采集", content: () => <ManagedAgentsView active canManage onboardingUser={user} /> },
       { id: "sources", label: "数据源拉取", content: () => <DataSourcesView active user={user} /> },
-      { id: "runtime", label: "Runtime 主动上报", content: () => <RuntimeIntake tenantId={tenantId} /> },
+      { id: "runtime", label: "Runtime 主动上报", content: () => <RuntimeIntake tenantId={tenantId} currentUserId={user?.id} /> },
     ],
     evolution: [
       { id: "policy", label: "运行策略", content: () => <EvolutionPolicy /> },

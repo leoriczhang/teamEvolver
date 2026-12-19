@@ -1,0 +1,9 @@
+[Unit]
+Description=Renew te-connect signed update metadata
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/team-evolver-oss/runtime/te-client-updates/ops
+ExecStart=%h/.local/state/te-connect-channel/venv/bin/python -m scripts.te_client_tuf --repository %h/team-evolver-oss/runtime/te-client-updates/repository --keys %h/.local/state/te-connect-channel/signing refresh
+UMask=0077
+NoNewPrivileges=yes

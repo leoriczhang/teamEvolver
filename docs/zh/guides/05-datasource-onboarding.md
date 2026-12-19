@@ -5,7 +5,7 @@
 ## 绑定和验证
 
 1. 在目标租户配置并测试分析模型。上游数据源凭证由运维注入 Worker 环境；Langfuse 拉取使用 `LANGFUSE_PULL_*`，与 TE 向 Langfuse 上报链路的配置分开。变量见 [环境变量模板](../../../.env.example)。
-2. 在「设置 → 会话接入 → 数据源拉取」选择已保存的 Adapter 版本并绑定。首次使用时，可从 [Doris 模板](../../../session_ingestion/adapters/example-doris.py) 或 [Langfuse 模板](../../../session_ingestion/adapters/example-langfuse.py) 开始。填好上游连接参数，在 `SOURCE` 中启用 Adapter，再按下表保存版本。
+2. 在「设置 → 接入中心 → 数据源拉取」选择已保存的 Adapter 版本并绑定。首次使用时，可从 [Doris 模板](../../../session_ingestion/adapters/example-doris.py) 或 [Langfuse 模板](../../../session_ingestion/adapters/example-langfuse.py) 开始。填好上游连接参数，在 `SOURCE` 中启用 Adapter，再按下表保存版本。
 3. 先测试连接，再用小时间窗口预览。核对会话、用户、工具调用和 Skill 后再拉取。
 4. 等 Worker 完成处理，在「进化 → 会话」确认实际归档。确认后可在数据源页面设置每天的拉取时间与时区。
 

@@ -12,7 +12,10 @@ from starlette.exceptions import HTTPException
 from session_ingestion.queries import SessionQueries
 from teamEvolver.tenants.registry import current_tenant_id
 
+from ..candidates.repository import CandidateRepository
 from ..commands import enqueue_command
+from ..evolution.repository import EvolutionRepository, digest, lock_key
+from ..prompt_studio import blacklist
 from ..prompt_studio import catalog as studio
 from ..prompt_studio.context import prompt_context
 from ..prompt_studio.versions import PromptVersions
@@ -110,6 +113,10 @@ def create_router(services):
             settings = value.setdefault("stage_settings", {})
             if "prompt" in raw and (not isinstance(raw["prompt"], str) or not raw["prompt"].strip()):
                 raise HTTPException(400, "prompt is empty")
+            if stage_id == blacklist.STAGE and "prompt" in raw and (
+                len(raw["prompt"]) > blacklist.MAX_PROMPT_CHARS or "\0" in raw["prompt"]
+            ):
+                raise HTTPException(400, "invalid evolution blacklist prompt")
             try:
                 await versions.change(conn, current_tenant_id(), stage_id, value, studio._default_prompt(stage_id),
                                       body=raw.get("prompt"), use=0 if reset else use, name=name and name.strip())
@@ -169,6 +176,7 @@ def create_router(services):
             "ma_evidence_ranges",
             "evolution_max_sessions", "min_group_sessions", "min_group_users",
             "evolution_trigger_mode", "evolution_interval_seconds", "bundle_allow_delete",
+            blacklist.ENABLED,
             "experience_trigger_mode", "experience_interval_seconds",
             "bundle_prompt_max_bytes", "bundle_edit_max_bytes", "bundle_text_extensions",
         )
@@ -197,6 +205,7 @@ def create_router(services):
                 "ma_evidence_ranges",
                 "evolution_max_sessions", "min_group_sessions", "min_group_users",
                 "evolution_trigger_mode", "evolution_interval_seconds", "bundle_allow_delete",
+                blacklist.ENABLED,
                 "experience_trigger_mode", "experience_interval_seconds",
                 "bundle_prompt_max_bytes", "bundle_edit_max_bytes", "bundle_text_extensions",
             }
@@ -210,6 +219,10 @@ def create_router(services):
                 raise HTTPException(400, "unsupported process parameter")
             if evolve.get("evolution_trigger_mode", "manual") not in {"manual", "automatic"}:
                 raise HTTPException(400, "evolution_trigger_mode must be manual or automatic")
+            if blacklist.ENABLED in evolve and (
+                type(evolve[blacklist.ENABLED]) is not bool or type(raw.get("revision")) is not int
+            ):
+                raise HTTPException(400, "blacklist setting requires a boolean value and settings revision")
             if "ma_evidence_ranges" in evolve:
                 from ..evolution.evidence_range import validate_ranges
                 if type(raw.get("revision")) is not int:
@@ -252,6 +265,42 @@ def create_router(services):
                 config={**row.config, **evolve, **validation},
             )
         return await process()
+
+    @router.post(
+        "/api/skill-evolution/blacklist/draft", status_code=202,
+        summary="从候选驳回反馈生成进化黑名单提示词草稿",
+        description="使用当前版本及本租户最近的驳回反馈生成草稿，不修改已选用版本或功能开关。",
+    )
+    async def draft_blacklist(request: Request):
+        reviewer = actor(request)
+        raw = await read_json(request)
+        if set(raw) != {"expected_revision"} or type(raw["expected_revision"]) is not int:
+            raise HTTPException(400, "blacklist draft requires the current settings revision")
+        tenant = current_tenant_id()
+        job_id = command_id(request, "blacklist-draft")
+        async with tx.tenant_tx(tenant) as conn:
+            if request.headers.get("idempotency-key"):
+                await lock_key(conn, tenant, f"command:{job_id}")
+                existing = await EvolutionRepository(tx).command(conn, job_id)
+                if existing:
+                    if existing["request_hash"] != digest(raw):
+                        raise HTTPException(409, "Idempotency-Key was used for a different command")
+                    return accepted(existing)
+            row = await configs.read_tenant_module(conn, "skills")
+            if raw["expected_revision"] != row.revision:
+                raise HTTPException(409, "配置已更新，请刷新提示词后再生成草稿")
+            sources = await CandidateRepository(tx).rejection_sources(conn, tenant)
+            if not sources:
+                raise HTTPException(409, "暂无可用于生成草稿的驳回反馈")
+            command, _ = await enqueue_command(
+                conn, services, tenant_id=tenant, command_id=job_id,
+                kind="skill.evolve", request=raw, payload={
+                    "operation": blacklist.DRAFT_OPERATION, "config_revision": row.revision,
+                    "config": studio.pin_prompts(row.config, (blacklist.STAGE,)),
+                    "rejections": sources, "actor": reviewer,
+                },
+            )
+        return accepted(command)
 
     @router.get(
         "/api/skill-evolution/session-samples",

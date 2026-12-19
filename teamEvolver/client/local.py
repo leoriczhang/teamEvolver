@@ -1,0 +1,156 @@
+"""Local client configuration, private operational files, and project allowlist."""
+
+import hashlib
+import json
+import os
+import re
+import tempfile
+import time
+from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
+
+
+class ClientError(ValueError):
+    """An actionable client error, safe to display without a traceback."""
+
+
+def home():
+    return Path(os.environ.get("TEAMEVOLVER_CLIENT_HOME") or Path.home() / ".teamevolver-client").expanduser().resolve()
+
+
+def atomic_json(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd, tmp = tempfile.mkstemp(prefix=".te-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(value, stream, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp, path)
+    finally:
+        Path(tmp).unlink(missing_ok=True)
+
+
+def read_json(path, default=None):
+    try:
+        with path.open(encoding="utf-8") as stream:
+            return json.load(stream)
+    except FileNotFoundError:
+        return default
+    except (ValueError, OSError) as exc:
+        raise ClientError(f"Cannot read {path.name}; check its format and permissions") from exc
+
+
+def fingerprint(*parts):
+    return hashlib.sha256(json.dumps(parts, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
+
+
+def normalized_url(value):
+    try:
+        url = urlsplit(value)
+        if (not url.hostname or url.username is not None or url.password is not None or url.fragment or url.query
+                or "?" in value or "#" in value or "\\" in value
+                or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in value)
+                or url.scheme not in {"http", "https"}):
+            raise ValueError
+        _ = url.port
+    except ValueError as exc:
+        raise ClientError("Use an HTTP or HTTPS TE URL without credentials, query or fragment") from exc
+    return urlunsplit((url.scheme, url.netloc, url.path.rstrip("/"), "", ""))
+
+
+def profile_key(name):
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,40}", name):
+        raise ClientError("Invalid profile name")
+    return home() / "profiles" / name
+
+
+def config(name):
+    value = read_json(profile_key(name) / "config.json")
+    if not isinstance(value, dict) or not value.get("user_id"):
+        raise ClientError(f"Profile {name!r} not connected; run te connect")
+    return value
+
+
+def runtime_capture_policy(name):
+    return read_json(profile_key(name) / "capture-by-runtime.json", {})
+
+
+def capture_global_policy(name):
+    return read_json(profile_key(name) / "capture-global.json", {})
+
+
+def capture_policy(name, *, runtime=None):
+    # Existing manually authorized scopes remain valid for all installed collectors.
+    shared = read_json(profile_key(name) / "capture.json", {})
+    if runtime is None:
+        return shared
+    scoped = runtime_capture_policy(name).get(runtime, {})
+    return {**shared, **{root: min(since, shared.get(root, since)) for root, since in scoped.items()}}
+
+
+def set_runtime_capture_scope(name, runtime, *, scope, project=None, preserve_existing=False):
+    """Replace one runtime's automatic capture scope without touching other runtimes."""
+    base = profile_key(name)
+    scoped = runtime_capture_policy(name)
+    global_rules = capture_global_policy(name)
+    old_projects = scoped.pop(runtime, {})
+    old_global = global_rules.pop(runtime, None)
+    now = time.time()
+    if scope == "project":
+        if project is None:
+            raise ClientError("Select a project directory for project-scoped capture")
+        root = str(project_path(project))
+        scoped[runtime] = {root: old_projects.get(root, now) if preserve_existing else now}
+    elif scope == "global":
+        global_rules[runtime] = old_global if preserve_existing and old_global is not None else now
+    elif scope != "off":
+        raise ClientError("Unknown capture scope")
+    atomic_json(base / "capture-by-runtime.json", scoped)
+    atomic_json(base / "capture-global.json", global_rules)
+    return capture_policy(name, runtime=runtime)
+
+
+def project_path(project):
+    project = project.expanduser().resolve(strict=True)
+    home_dir = Path.home().resolve()
+    if not project.is_dir() or home_dir.is_relative_to(project):
+        raise ClientError("Select a project directory, not a home or filesystem root")
+    return project
+
+
+def authorize_project(name, project, enabled, *, runtime=None):
+    root = str(project_path(project))
+    base = profile_key(name)
+    rules = capture_policy(name)
+    if enabled and runtime:
+        if root not in rules:
+            scoped = runtime_capture_policy(name)
+            scoped.setdefault(runtime, {}).setdefault(root, time.time())
+            atomic_json(base / "capture-by-runtime.json", scoped)
+        return capture_policy(name, runtime=runtime)
+    if enabled:
+        rules.setdefault(root, time.time())
+    else:
+        scoped = runtime_capture_policy(name)
+        remaining = {key: {path: since for path, since in paths.items() if path != root}
+                     for key, paths in scoped.items()}
+        if remaining != scoped:
+            atomic_json(base / "capture-by-runtime.json", {key: paths for key, paths in remaining.items() if paths})
+        rules.pop(root, None)
+    atomic_json(base / "capture.json", rules)
+    return rules
+
+
+def project_rule(name, cwd, *, runtime):
+    if not isinstance(cwd, str) or not Path(cwd).is_absolute():
+        return None
+    path = Path(cwd).resolve()
+    rules = capture_policy(name, runtime=runtime)
+    for root, since in sorted(rules.items(), key=lambda pair: len(pair[0]), reverse=True):
+        if path.is_relative_to(root):
+            return root, since
+    global_rules = capture_global_policy(name)
+    if runtime in global_rules:
+        return str(path), global_rules[runtime]
+    return None

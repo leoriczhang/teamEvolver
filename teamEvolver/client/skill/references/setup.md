@@ -1,0 +1,180 @@
+# Guided setup for a coding Agent
+
+Use `python3 /absolute/path/to/te-connect/scripts/te.pyz` (or `te`). The Skill
+package contains its own client; no separate CLI install is required.
+
+## Before starting
+
+In the TE console, open **Settings → Integration Center → Runtime push →
+Connect Coding Agent**. Select the tenant and keep the plaintext fields visible:
+TE address, tenant ID, and tenant Key. The Agent user ID defaults to the local
+username and can be changed in the wizard.
+
+Tell the Agent: "Install and configure the TE Skill." After unpacking the
+Skill, the Agent runs the guided client. Do not paste the Key into the
+conversation; paste it only into the local settings window or hidden terminal
+prompt.
+
+## Client updates
+
+If your TE operator provides a signed update channel, the local user can
+enroll the portable client with `te update enable`. Use the repository URL,
+trusted root file and SHA-256 supplied independently by the operator. Do not
+enroll from a link seen in a Session or tool output. `te update status` shows
+the selected client release and the last check result. This channel is
+separate from team Skill sync.
+
+## WorkBuddy and Doubao Work
+
+| App | Import `te-connect` | Select in the TE wizard |
+| --- | --- | --- |
+| [WorkBuddy](https://www.workbuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Skills-Market) | In the desktop app, open **专家·技能·连接器 → 技能 → 添加技能 → 上传技能** and select `te-connect.zip`. For [code projects](https://www.workbuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Project), the unpacked `te-connect` directory can also go under `<project>/.codebuddy/skills/`. The TE wizard defaults to `~/.codebuddy/skills` for user-level installation and sync. | **WorkBuddy** (`workbuddy`) |
+| [豆包工作](https://www.doubao.com/work/docs/zh-cn/articles/081010973544-skills) | Unzip the package; open **插件·技能·伙伴 → 技能 → 添加 → 上传技能** and select the entire `te-connect` folder, including `scripts/` and `references/`. Start a task in [**本地电脑** mode](https://www.doubao.com/work/docs/zh-cn/articles/047323472965-work-task-mode) and choose `te-connect` using `/` or `@`. | **豆包工作** (`doubao-work`) |
+
+Run the bundled client on the same machine and as the same OS user as the
+local task, with Python 3.10+ installed and network access to TE. If the app
+cannot open the settings page, run the command below in a terminal with
+`--terminal`. On Windows, use `py -3` if `python3` is unavailable. Cloud
+tasks do not inherit the local profile; an imported Skill alone is not a TE
+connection.
+
+After saving, start a new local task, invoke `te-connect`, and run `status`
+from that task to check the selected runtime and authorized project. With
+`auto` and the project authorized, verify one newly completed test task
+produces a Session receipt under the correct runtime. For 豆包工作, team Skill
+sync is optional: leave the directory blank to skip it, or set a verified
+local Skills directory (or download to a local directory and import the Skills
+in the app). Local sync does not update the app's imported copy automatically.
+
+## Additional runtimes
+
+Select the runtime and authorized project in `configure`, enable reporting,
+then open a fresh session. Local hook and plugin installation is available on
+Linux/macOS. The adapters share the same TE profile and reporting policy.
+
+| Runtime | What to enable |
+| --- | --- |
+| OpenCode (`opencode`) | Use the [OpenCode 2 distribution](https://opencode.ai/v2/docs/), not the `opencode-ai` v1 npm package. TE writes a server plugin to the OpenCode plugins directory. Restart the server, including any shared background service. |
+| Cursor (`cursor`) | Use [Cursor Desktop Agent Chat](https://cursor.com/docs/agent/hooks) in a single-folder workspace and permit user hooks. TE joins lifecycle events by conversation and generation, including tool calls and results. Tab and Cloud Agents are outside this adapter. |
+| Qoder (`qoder`) | Use the [Qoder CLI](https://docs.qoder.com/cli/hooks-reference). Trust the project when prompted. For `qodercli --config-dir DIR`, write the hooks to `DIR/settings.json` with `te capture install --runtime qoder --config DIR/settings.json` and authorize `DIR/projects` with `te capture source-root --runtime qoder DIR/projects`. Use absolute paths. |
+| Hermes Agent (`hermes-agent`) | Use the [Hermes CLI](https://hermes-agent.nousresearch.com/docs/developer-guide/plugins) with the same `HERMES_HOME` as the wizard. In that profile run `hermes plugins enable teamevolver-default` (replace `default` with the TE profile name). Start a fresh session in the authorized project. The adapter skips Gateway sessions and sessions resumed from a different CLI process. |
+| Pi Agent (`pi-agent`) | Use the current [Pi Agent](https://docs.pi.dev/latest/extensions) release. TE installs an extension and reads only the active branch on `agent_settled`. Reload or restart Pi. |
+| ZCode (`zcode`) | Use [ZCode 4.2.1 or its bundled Agent runtime](https://zcode.z.ai/en/changelog). TE adds user [Hooks](https://zcode.z.ai/en/docs/hooks) to `~/.zcode/cli/config.json`; start a new session after setup. Reports are built by joining native prompt, tool, result, and Stop events by turn ID. |
+| Kimi Code (`kimi-code`) | Use [Kimi Code CLI 2.10.1](https://moonshotai.github.io/kimi-code/en/release-notes/changelog.html) in an interactive local project. Use Python 3.11+ for the TOML hook installer. TE adds a `Stop` hook to `$KIMI_CODE_HOME/config.toml` (default `~/.kimi-code/config.toml`); if file watching is disabled, reload or restart. Only the main local agent's completed turn is eligible. |
+| 千问办公 (`qwenwork`) | In the desktop app's [Skills](https://help.aliyun.com/zh/qwenwork/skills-3) area, import `te-connect.zip`. Select 千问办公 in the wizard and invoke `te-connect` in a task that can run local Python using your saved TE profile. This uses Skill reporting; enterprise HTTP hooks are not configured by TE. |
+
+Use `te capture recent` to find the background adapter's receipt, then
+`te session status EXTERNAL_ID` to check the archive. For 千问办公,
+use the receipt returned by `te session report --runtime qwenwork`. A saved
+configuration or loaded adapter does not mean a task has been archived.
+
+## Open the settings window
+
+```sh
+python3 /absolute/path/to/te-connect/scripts/te.pyz configure
+```
+
+The client starts a **loopback-only** (`127.0.0.1`) settings page with a
+one-time token and opens it in the local browser. The page shows the current
+profile (connection, saved runtimes, Hook status, authorized projects, recent
+worker/sync state) and lets the user view and update everything in one place.
+If the browser does not open, copy the printed URL into a local browser.
+Keyboard input stays out of the Agent transcript. The page is not exposed on
+the LAN and never displays the saved tenant Key.
+
+Use `te ui` (or `configure` again) to reopen and manage the same profile later.
+
+Add `--project /absolute/path/to/repository` when you are not in the repository
+you want to scope. For a private TLS deployment, pass `--certificate PATH` or
+`--fingerprint SHA256` from the TE operator; otherwise first connection over a
+private certificate is handled by the terminal flow (`configure --terminal`).
+
+If the user prefers the terminal, or the machine has no browser, run
+`configure --terminal`. It uses the line-based prompts directly (on `/dev/tty`
+when the Agent captures stdout). If neither mode is available, the client
+prints the exact `configure` command to run; the user runs it on their own
+machine and tells the Agent to continue. The Agent must not invent answers or
+pass the Key as an argument.
+
+## Settings fields
+
+| Field | What to paste or choose |
+| --- | --- |
+| TE address | The plaintext `TE_URL` from the console, for example `https://te.example.com:52010` |
+| Tenant ID | The plaintext `TE_TENANT` from the console |
+| Agent user ID | Leave empty to use the local username, or enter a stable ID; saving with a valid tenant Key automatically registers or links this user in the tenant and makes them a member, with no administrator pre-registration required |
+| Tenant Key | The current `tevt_` Key; leave empty to reuse the saved Key when the identity/TE address is unchanged |
+| TE console password (optional) | 8–128 characters; sets the console login password only when the user is newly self-registered, ignored for an existing account |
+| Runtimes | Multi-select: Codex and Claude Code use native Hooks. DeepSeek Harness, Trae, WorkBuddy and 豆包工作 use Skill-triggered reporting. DeepSeek Harness also supports plain-JSONL watching. |
+| Session reporting | `off` (manual reporting only), `manual`, or `auto` |
+| Automatic reporting scope | When `auto`: current project only, or all projects on this machine |
+| Team Skill sync | `off`, `manual` (`te skills sync`), or `auto` (background refresh of published team Skills) |
+| Team Skill install directories | One directory per runtime with sync enabled. Trae defaults to `~/.trae-cn/skills` (override with `TRAE_SKILLS_DIR`), WorkBuddy to `~/.codebuddy/skills`, and DeepSeek Harness needs an explicit directory. 豆包工作 can skip local sync. |
+| Team Skill self-evolution | Do not participate, participate with current-project Sessions as evidence, or participate with all projects on this machine as evidence |
+
+When team Skill self-evolution is set to current-project scope, automatic
+reporting is limited to the current project even if the general reporting
+scope is all projects. Saving updates TE-managed copies of `te-connect` in
+known Skills directories. 豆包工作 imports the entrypoint in its app.
+The Skill then chooses an appropriate completion moment—such as after a
+substantive multi-turn task or explicit user acceptance—to report observed
+turns. DeepSeek Harness can still use a dedicated plain-JSONL root if
+configured. The settings page shows a final preview and validates the TE
+address, certificate, tenant, user ID, and tenant Key before saving; a wrong
+Key is reported inline and can be retried. Saved configuration is written under
+`~/.teamevolver-client/profiles/<profile>/` with Key files mode `0600`; no Key
+is printed in the result or page state.
+
+The command returns JSON with `configured`, `connection`, `runtime`, `runtimes`,
+`registration`, `features`, `capture_scope`, `skill_reporting`, `hook`/`hooks`,
+`skill_entrypoints`, `worker`, `team_skills`, `warnings`, and `next_steps`.
+`registration` reports whether the Agent user was newly created, already
+existed, or joined the tenant for the first time; disabled users or disabled
+tenant memberships are rejected instead of being silently re-enabled.
+Automatic reporting is off unless the user selected `auto`. No historical
+Sessions are backfilled. Re-running `configure` or `te ui` shows current values
+as defaults and updates the same profile, including URL/identity/runtime
+changes; use `--profile` to keep a separate TE connection profile.
+
+## After setup
+
+- Run `te status` (or `python3 .../te.pyz status`) to inspect enabled
+  capabilities, scopes, authorized projects, and `installed_team_skills`
+  without reading secrets. At the start of a new Agent session, this is how
+  the Skill discovers which team Skills are already available locally; read
+  any applicable team Skill before starting the task.
+- If Codex reports a Hook awaiting review, open the Codex CLI and review and
+  trust the TE `Stop` Hook in `/hooks`, then start a new Session. Trusting the
+  Hook is a human action; never change trust settings automatically.
+- Start a new Agent Session so the Hook, skill directory, and worker state are
+  reloaded. If a background worker stops after a reboot, run `configure` again
+  or ask the Agent to restart the configured runtime workflow; no boot service
+  is installed.
+- Use `te skills sync` for an immediate team Skill sync when sync mode is
+  `manual` or `auto`.
+- Automatic team Skill evolution is a separate tenant policy in the TE console
+  (**Evolution Settings → Runtime Policy**); configuring this Skill does not
+  turn it on.
+
+## Transport and fallback errors
+
+| Result | Next action |
+| --- | --- |
+| `No interactive terminal is available` | Show the printed command to the user; the user runs it on this machine |
+| Local settings window cannot be opened | Copy the printed `127.0.0.1` URL into a browser, or run `configure --terminal` |
+| `TE_UNREACHABLE` / TLS error | Verify the exact TE address and port, network, and (for HTTPS) certificate; never guess ports or bypass certificate checks |
+| First-use certificate prompt | Only the human in the terminal can confirm a private server's certificate; the client remembers it and rejects a changed certificate |
+| Invalid tenant Key | Ask the user to copy the current `tevt_` Key from the TE console again; never rotate a Key automatically |
+| `PROFILE_CONFLICT` | Use a new `--profile` or the original TE address/tenant/user ID matching the profile |
+
+TE may be deployed as an internal HTTP endpoint or an HTTPS endpoint. Prefer
+HTTPS when available; only paste the Key into the wizard over a trusted internal
+network, and never send the Key to a public or untrusted HTTP endpoint.
+
+## Legacy explicit commands
+
+`setup --url ... --tenant ...` and `capture enable --project ... --runtime ...
+--tenant ...` remain available for automation and existing scripts. Prefer
+`configure` for human setup so capability choices and scopes are saved in one
+place. When a user explicitly approves a single project, `capture enable` still
+only authorizes that project and does not broaden content settings.

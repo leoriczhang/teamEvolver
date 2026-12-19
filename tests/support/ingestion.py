@@ -457,6 +457,10 @@ class _Payloads:
     def get_session(self, ref: str) -> dict:
         return self.sessions[ref]
 
+    def replace_payload_session(self, ref: str, session: dict) -> str:
+        self.sessions[ref] = session
+        return session_payload_hash(session)
+
     def put_session(self, ingestion_id: str, session: dict, *, stage: str):
         key = f"stage/{ingestion_id}/{stage}.json"
         self.stage_outputs[key] = session
@@ -545,11 +549,12 @@ def payloads() -> _Payloads:
     return _Payloads()
 
 
-def _worker_services(tx, payloads, *, runner=None, adapter_source=None):
+def _worker_services(tx, payloads, *, runner=None, adapter_source=None, security_audit=None):
     deps = SessionIngestionDeps(
         payloads=payloads,
         stage_runner=runner or _StageRunner(),
         adapter_source=adapter_source,
+        security_audit=security_audit,
     )
     return build_services(role="worker", tx=tx, handlers=register_handlers(), extras={"session_ingestion": deps})
 

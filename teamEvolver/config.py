@@ -84,6 +84,9 @@ class TeamEvolverConfig:
     # ------------------------------------------------------------------ #
     proxy_port: int = 52010
     proxy_host: str = "0.0.0.0"
+    # Optional native TLS on the API listener. Set both files to serve HTTPS only.
+    api_tls_cert_file: str = ""
+    api_tls_key_file: str = ""
     self_registration_enabled: bool = True
 
     # ------------------------------------------------------------------ #

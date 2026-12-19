@@ -380,7 +380,7 @@ describe("original console functionality", () => {
     expect(within(navigation).getByRole("button", { name: "设置" })).toHaveAttribute("aria-expanded", "false");
     expect(within(navigation).queryByRole("button", { name: "进化设置" })).not.toBeInTheDocument();
     openSettings(navigation);
-    for (const name of ["工作台", "会话", "候选", "发布历史", "会话接入", "进化设置", "租户与用户",
+    for (const name of ["工作台", "会话", "候选", "发布历史", "接入中心", "进化设置", "租户与用户",
       "实验工作台", "记忆库", "资源库", "运行与审计", "技能挖掘"]) {
       expect(within(navigation).getByRole("button", { name })).toBeVisible();
     }
@@ -426,7 +426,7 @@ describe("original console functionality", () => {
       ["租户与用户", "当前租户", "members-body"],
       ["进化设置", "进化模型", "model-body"],
       ["进化设置", "进化链路", "evolution-body-true"],
-      ["会话接入", "数据源拉取", "datasource-body"],
+      ["接入中心", "数据源拉取", "datasource-body"],
     ]) {
       const item = within(navigation).getByRole("button", { name: label });
       fireEvent.click(item);
@@ -494,7 +494,7 @@ describe("original console functionality", () => {
       "链路观测",
       "租户与用户",
       "进化设置",
-      "会话接入",
+      "接入中心",
       "运行状态", "日志查询",
     ]) {
       expect(within(navigation).getByRole("button", { name })).toBeVisible();
@@ -512,7 +512,7 @@ describe("original console functionality", () => {
     expect(within(navigation).getByRole("button", { name: "资源库" })).toBeVisible();
     expect(within(navigation).queryByRole("button", { name: "设置" })).not.toBeInTheDocument();
     openGroup(navigation, "运行与审计");
-    for (const name of ["链路观测", "租户与用户", "进化设置", "会话接入", "运行状态", "日志查询"]) {
+    for (const name of ["链路观测", "租户与用户", "进化设置", "接入中心", "运行状态", "日志查询"]) {
       expect(within(navigation).queryByRole("button", { name })).not.toBeInTheDocument();
     }
   });

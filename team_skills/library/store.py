@@ -61,10 +61,13 @@ def scoped_handler(handler):
                 connection_id = command["payload"].get("connection_id", "")
         elif task.kind in {"skill.validate", "skill.evolve", "skill.experience"}:
             from team_skills.evolution.repository import EvolutionRepository
+            from team_skills.prompt_studio.blacklist import DRAFT_OPERATION
             async with services.tx.tenant_tx(task.tenant_id) as conn:
                 command = await EvolutionRepository(services.tx).command(conn, task.payload_ref)
             if command:
                 payload = command["payload"]
+                if payload.get("operation") == DRAFT_OPERATION:
+                    return await handler(task, services)
                 connection_id = (payload.get("connection_id") or
                                  payload.get("detail", {}).get("baseline_identity", {}).get("connection_id", ""))
         async with skill_scope(services, task.tenant_id, versions=versions, connection_id=connection_id):

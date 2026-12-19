@@ -29,7 +29,7 @@ export default function TenantKeyViewer({ tenantId, manage = false }: { tenantId
       setToken(result.agent_token || "");
       if (!result.available) {
         setMissing(true);
-        setError(manage ? "当前租户 Key 尚未留存。" : "当前租户 Key 尚未留存，可在「会话接入 → Runtime 主动上报」保存原 Key。");
+        setError(manage ? "当前租户 Key 尚未留存。" : "当前租户 Key 尚未留存，可在「接入中心 → Runtime 主动上报」保存原 Key。");
       }
     } catch (e) {
       if (current === request.current) setError(e instanceof Error ? e.message : "读取 Key 失败");

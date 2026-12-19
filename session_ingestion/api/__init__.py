@@ -45,14 +45,17 @@ def create_router(services=None, **kwargs) -> APIRouter:
         kind: str = KIND_NORMALIZE,
     ) -> AcceptedJob:
         """Atomic acceptance: ingestion + raw payload + worker task, then 202."""
-        from ..commands import accept
+        from ..commands import PushIdentityConflict, accept
 
-        return await accept(
-            services, tenant_id=current_tenant_id(), source=source, external_id=external_id,
-            user_id=user_id, account_id=account_id, session=session, pull=pull,
-            adapter_id=adapter_id, adapter_revision=adapter_revision, business_time=business_time,
-            kind=kind, dedupe_key=_dedupe_key(source, external_id, pull),
-        )
+        try:
+            return await accept(
+                services, tenant_id=current_tenant_id(), source=source, external_id=external_id,
+                user_id=user_id, account_id=account_id, session=session, pull=pull,
+                adapter_id=adapter_id, adapter_revision=adapter_revision, business_time=business_time,
+                kind=kind, dedupe_key=_dedupe_key(source, external_id, pull),
+            )
+        except PushIdentityConflict as exc:
+            raise HTTPException(409, "SESSION_ID_CONFLICT") from exc
 
     _register_push(router, _accept, services)
     _register_pull(router, _accept, tx)
@@ -81,9 +84,11 @@ def _register_push(router: APIRouter, accept, services) -> None:
     )
     async def ingest_session(request: Request):  # noqa: ANN202
         body = await read_limited_json_body(request)
-        from ..push.protocol import AgentProtocolError, normalize_session_envelope
+        from ..push.protocol import AgentProtocolError, client_session_envelope, normalize_session_envelope
         try:
             body = normalize_session_envelope(body)
+            if getattr(request.state, "tenant_source", "") == "client":
+                body = client_session_envelope(body)
         except AgentProtocolError as exc:
             raise HTTPException(400, str(exc)) from exc
         from teamEvolver.security.agent_principal import resolve_agent_principal

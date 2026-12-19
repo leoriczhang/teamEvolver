@@ -8,6 +8,7 @@ from team_skills.evolution.cycle import run_cycle
 from team_skills.evolution.experience.workflow import run_experience
 from team_skills.evolution.model import model_for
 from team_skills.evolution.repository import EvolutionRepository
+from team_skills.prompt_studio import blacklist
 from team_skills.prompt_studio.context import prompt_context
 from team_skills.prompt_studio.runner import run_stage_test
 from team_skills.reports.snapshot import OPERATION, run_snapshot
@@ -25,6 +26,9 @@ async def evolve(task, services):
         return HandlerResult.succeed(task.task_id)
     with prompt_context(payload.get("config", {})):
         operation = payload.get("operation")
+        if operation == "routing_consolidation":
+            from team_skills.evolution.consolidation import run
+            return await run(task, services, payload)
         if operation == "tracing_test":
             import os
 
@@ -59,11 +63,15 @@ async def evolve(task, services):
                 await services.tasks.require_current(conn, task)
                 await EvolutionRepository(services.tx).finish(conn, task.task_id, {"openviking_dirs": result})
             return HandlerResult.succeed(task.task_id)
-        if operation in {"prompt_test", "model_test"}:
-            llm = await model_for(services, task.tenant_id, payload.get("model"))
+        if operation in {"prompt_test", "model_test", blacklist.DRAFT_OPERATION}:
+            model = (payload["config"].get("model", {}) if operation == blacklist.DRAFT_OPERATION
+                     else payload.get("model"))
+            llm = await model_for(services, task.tenant_id, model)
             if operation == "prompt_test":
                 result = await run_stage_test(payload["stage_id"], payload["session"],
                                               system_prompt=payload["prompt"], llm_factory=lambda: llm)
+            elif operation == blacklist.DRAFT_OPERATION:
+                result = await blacklist.draft(llm, payload)
             else:
                 import time
                 started = time.monotonic()

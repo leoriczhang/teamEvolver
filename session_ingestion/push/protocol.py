@@ -59,3 +59,20 @@ def normalize_session_envelope(payload: dict[str, Any]) -> dict[str, Any]:
             key: value for key, value in {**context, "user_id": user_id}.items() if key != "external_subject"
         },
     }
+
+
+def client_session_envelope(body: dict[str, Any]) -> dict[str, Any]:
+    """Client uploads cannot select privileged sources, MA identities or analysis overrides."""
+    runtime = body["runtime"]
+    if runtime["type"] == "managed-agents":
+        raise AgentProtocolError("CLIENT_RUNTIME_NOT_ALLOWED")
+    fields = ("schema_version", "protocol_version", "session_id", "business_time", "turns", "metrics")
+    turn_fields = {"turn_num", "timestamp", "prompt_text", "response_text", "tool_calls", "tool_results",
+                   "used_skills", "skill_refs", "context_usage"}
+    context = body["runtime_context"]
+    return {
+        **{key: body[key] for key in fields if key in body},
+        "turns": [{k: v for k, v in turn.items() if k in turn_fields} for turn in body["turns"]],
+        "runtime": {key: runtime[key] for key in ("type", "version", "agent_graph") if key in runtime},
+        "runtime_context": {key: context[key] for key in ("user_id", "client_source_id") if key in context},
+    }

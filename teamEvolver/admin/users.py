@@ -97,6 +97,36 @@ def _normalize_agent_identities(
     return identities
 
 
+def _normalize_agent_connections(
+    raw: Any,
+    existing: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    source = raw if isinstance(raw, list) else (existing or [])
+    connections: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for item in source:
+        if not isinstance(item, dict):
+            continue
+        runtime_type = _slug(str(item.get("runtime") or "")).lower()[:80]
+        username = str(item.get("username") or "").strip()[:200]
+        machine = str(item.get("machine") or "").strip()[:200]
+        if not runtime_type or not username:
+            continue
+        key = (runtime_type, machine, username)
+        if key in seen:
+            continue
+        seen.add(key)
+        connections.append({
+            "runtime": runtime_type,
+            "username": username,
+            "machine": machine,
+            "project": str(item.get("project") or "").strip()[:160],
+            "connected_at": str(item.get("connected_at") or "").strip()[:40],
+            "last_seen_at": str(item.get("last_seen_at") or "").strip()[:40],
+        })
+    return connections
+
+
 def _normalize_agent_subjects(
     raw: Any,
     existing: list[dict[str, Any]] | None = None,
@@ -199,6 +229,11 @@ def _public_user(user: dict[str, Any], config=None) -> dict[str, Any]:
         "platform_role": user.get("platform_role", "user"),
         "status": user.get("status", "active"),
         "agent_identities": dict(user.get("agent_identities") or {}),
+        "agent_connections": [
+            dict(item)
+            for item in user.get("agent_connections") or []
+            if isinstance(item, dict)
+        ],
         "agent_subjects": [
             dict(item)
             for item in user.get("agent_subjects") or []
@@ -318,6 +353,10 @@ def _upsert_user(
         "agent_identities": _normalize_agent_identities(
             body.get("agent_identities"),
             (existing or {}).get("agent_identities"),
+        ),
+        "agent_connections": _normalize_agent_connections(
+            body.get("agent_connections"),
+            (existing or {}).get("agent_connections"),
         ),
         "agent_subjects": _normalize_agent_subjects(
             agent_subjects,

@@ -1,4 +1,5 @@
 import { Empty,Pill,UserBadge } from "@/components/common";
+import { AgentRuntimeMark,agentRuntimeLabel } from "@/components/AgentRuntimeMark";
 import type { LedgerRow } from "@/features/sessions/api/client";
 import { fmtTime } from "@/lib/format";
 import type { ReactNode } from "react";
@@ -77,6 +78,19 @@ function Th({ children }: { children: ReactNode }) {
 
 function Td({ children, className = "" }: { children: ReactNode; className?: string }) {
   return <td className={`border-b border-line px-4 py-2.5 align-top ${className}`}>{children}</td>;
+}
+
+function SessionSource({ row }: { row: LedgerRow }) {
+  const runtime = row.meta?.runtime_type?.trim();
+  const source = row.source?.trim();
+  const channel = source === "push" ? "主动上报" : source === "pull" ? "数据源拉取" : source;
+  if (!runtime) return <span className="whitespace-nowrap text-xs text-muted-foreground">{channel || "未记录"}</span>;
+  const label = agentRuntimeLabel(runtime);
+  return <span className="inline-flex max-w-40 items-center gap-1.5 text-xs font-medium"
+    title={channel ? `${label} · ${channel}` : label}>
+    <AgentRuntimeMark runtime={runtime} compact />
+    <span className="truncate">{label}</span>
+  </span>;
 }
 
 /**
@@ -161,6 +175,7 @@ export default function SessionTable({
             {r.meta?.user_attribution === "connection_default" ? " · 默认归属" : ""}
           </div>}
         </Td>
+        <Td><SessionSource row={r} /></Td>
         {!compact && <><Td>
           <UserBadge name={r.user_alias || "anonymous"} />
           {r.meta?.user_attribution === "connection_default" && (
@@ -216,6 +231,7 @@ export default function SessionTable({
             </Th>
           )}
           <Th>会话</Th>
+          <Th>来源</Th>
           {!compact && <><Th>提交人</Th><Th>轮数</Th><Th>Trace ID</Th></>}
           <Th>Skills / 版本</Th>
           {compact ? <><Th>发生 / 拉取</Th><Th>状态与评审</Th></>

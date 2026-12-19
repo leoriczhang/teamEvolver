@@ -244,4 +244,5 @@ def validate_final(
         "evidence_classification": classification,
         **({"target_candidate_id": target} if target else {}),
         "candidate_distinction": str(decision.get("candidate_distinction") or ""),
+        **({"task_boundary": decision["task_boundary"]} if isinstance(decision.get("task_boundary"), dict) else {}),
     }, []

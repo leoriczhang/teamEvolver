@@ -407,6 +407,119 @@ def test_agent_token_resolves_tenant_but_not_console(app, root: TestClient, regi
     assert agent.get("/status", headers=headers).status_code in (200, 404)
 
 
+def test_tenant_key_self_registers_agent_user_without_admin(app, root: TestClient, store: IdentityStore):
+    created = root.post("/api/tenants", json={"display_name": "SelfServe", "account_id": "self"}).json()
+    tenant_id = created["tenant"]["tenant_id"]
+    token = created["agent_token"]
+    agent = TestClient(app, base_url="http://192.0.2.10:1080")
+    headers = {"Authorization": f"Bearer {token}"}
+    response = agent.post("/internal/agents/users/register",
+                          json={"user_id": "dev-zpk", "display_name": "ZPK", "password": "self-serve-pass-123",
+                                "runtimes": ["codex", "trae"], "project": "team-evolver-oss",
+                                "username": "local-user"},
+                          headers=headers)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["registered"] is True and body["created"] is True and body["membership_created"] is True
+    assert body["password_set"] is True
+    assert body["tenant_id"] == tenant_id
+    assert body["runtimes"] == ["codex", "trae"]
+    assert {item["runtime"] for item in body["user"]["agent_connections"]} == {"codex", "trae"}
+    assert body["user"]["id"] == "dev-zpk" and body["user"]["role"] == "user"
+    assert body["user"]["platform_role"] == "user" and body["user"]["password_set"] is True
+    login_client = TestClient(app, base_url="http://192.0.2.10:1080")
+    login = login_client.post(
+        "/api/auth/login", json={"username": "dev-zpk", "password": "self-serve-pass-123"})
+    assert login.status_code == 200 and login.json()["user"]["id"] == "dev-zpk"
+    users = {item["id"] for item in store.load_registry()["users"]}
+    assert "dev-zpk" in users
+    memberships = store.memberships(user_id="dev-zpk", tenant_id=tenant_id)
+    assert len(memberships) == 1 and memberships[0]["role"] == "member" and memberships[0]["status"] == "active"
+    # Idempotent: a new machine registers the same agent user without duplicating membership.
+    again = agent.post("/internal/agents/users/register", json={"user_id": "dev-zpk"}, headers=headers)
+    assert again.status_code == 200
+    assert again.json()["created"] is False and again.json()["membership_created"] is False
+    assert len(store.memberships(user_id="dev-zpk", tenant_id=tenant_id)) == 1
+    # The tenant Key cannot register a user with an unsupported runtime name.
+    ignored = agent.post("/internal/agents/users/register",
+                         json={"user_id": "other-dev", "runtimes": ["Bad Runtime!", "claude-code"]}, headers=headers)
+    assert ignored.status_code == 200
+    assert [item["runtime"] for item in ignored.json()["user"]["agent_connections"]] == ["claude-code"]
+    # Console 接入中心 can list connected Agents without exposing credentials.
+    listed = root.get("/api/agent-connections", headers={"X-Tenant-Id": tenant_id})
+    assert listed.status_code == 200, listed.text
+    rows = listed.json()["agents"]
+    mine = [row for row in rows if row["user_id"] == "dev-zpk"]
+    assert {row["runtime"] for row in mine} == {"codex", "trae"}
+    assert all(row["username"] == "local-user" and row["project"] == "team-evolver-oss" for row in mine)
+    assert "tevt_" not in listed.text and "self-serve-pass-123" not in listed.text
+    # A tenant member sees their own connections, not another member's.
+    own = login_client.get("/api/agent-connections", headers={"X-Tenant-Id": tenant_id})
+    assert own.status_code == 200
+    assert {row["runtime"] for row in own.json()["agents"]} == {"codex", "trae"}
+    other = _register(app, "other-member")
+    store.set_member(tenant_id, "other-member", "member", "active", "root")
+    other_list = other.get("/api/agent-connections", headers={"X-Tenant-Id": tenant_id})
+    assert other_list.status_code == 200 and other_list.json()["agents"] == []
+    # The tenant Key still cannot reach console admin paths.
+    assert agent.get("/api/users", headers=headers).status_code == 403
+    assert agent.post("/api/users", json={"id": "evil"}, headers=headers).status_code == 403
+    # A disabled membership cannot be silently re-enabled by the tenant Key.
+    store.set_member(tenant_id, "dev-zpk", "member", "disabled", "root")
+    blocked = agent.post("/internal/agents/users/register", json={"user_id": "dev-zpk"}, headers=headers)
+    assert blocked.status_code == 403 and blocked.json()["detail"] == "MEMBERSHIP_DISABLED"
+    # An existing account cannot have its console password reset through the tenant Key.
+    assert agent.post("/internal/agents/users/register",
+                      json={"user_id": "dev-zpk", "password": "attacker-pass-123"},
+                      headers=headers).status_code == 403
+    # Two machines using the same runtime keep separate connections.
+    first = agent.post("/internal/agents/users/register",
+                       json={"user_id": "multi-machine", "runtimes": ["codex", "claude-code"],
+                             "project": "repo-a", "username": "local-user", "machine": "host-a"},
+                       headers=headers)
+    assert first.status_code == 200, first.text
+    second = agent.post("/internal/agents/users/register",
+                        json={"user_id": "multi-machine", "runtimes": ["codex"],
+                              "project": "repo-b", "username": "local-user", "machine": "host-b"},
+                        headers=headers)
+    assert second.status_code == 200, second.text
+    expected = {
+        ("codex", "host-a", "repo-a"),
+        ("claude-code", "host-a", "repo-a"),
+        ("codex", "host-b", "repo-b"),
+    }
+    assert {
+        (item["runtime"], item["machine"], item["project"])
+        for item in second.json()["user"]["agent_connections"]
+    } == expected
+    listed_multi = root.get("/api/agent-connections", headers={"X-Tenant-Id": tenant_id})
+    rows_multi = [row for row in listed_multi.json()["agents"] if row["user_id"] == "multi-machine"]
+    assert {(row["runtime"], row["machine"], row["project"]) for row in rows_multi} == expected
+    # Re-registering on the same machine refreshes its rows instead of adding duplicates.
+    again = agent.post("/internal/agents/users/register",
+                       json={"user_id": "multi-machine", "runtimes": ["codex", "claude-code"],
+                             "project": "repo-a2", "username": "local-user", "machine": "host-a"},
+                       headers=headers)
+    assert again.status_code == 200, again.text
+    assert {
+        (item["runtime"], item["machine"], item["project"])
+        for item in again.json()["user"]["agent_connections"]
+    } == {
+        ("codex", "host-a", "repo-a2"),
+        ("claude-code", "host-a", "repo-a2"),
+        ("codex", "host-b", "repo-b"),
+    }
+    # Password length validation applies when creating a new self-registered user.
+    assert agent.post("/internal/agents/users/register",
+                      json={"user_id": "short-pass", "password": "123"},
+                      headers=headers).status_code == 400
+    # Invalid IDs and unsupported characters are rejected.
+    assert agent.post("/internal/agents/users/register", json={"user_id": "bad id"}, headers=headers).status_code == 400
+    assert agent.post("/internal/agents/users/register", json={"user_id": "alice@example.com"},
+                      headers=headers).status_code == 400
+
+
+
 def test_agent_token_mismatch_and_invalid_are_rejected(app, root: TestClient):
     created = root.post("/api/tenants", json={"display_name": "Mismatch", "account_id": "mis"}).json()
     token = created["agent_token"]

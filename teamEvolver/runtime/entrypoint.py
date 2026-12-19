@@ -41,7 +41,8 @@ def _resolve_pg(config: Any) -> tuple[str, str, str]:
 
 
 
-async def _serve_uvicorn(app, *, host: str, port: int, lifecycle) -> None:
+async def _serve_uvicorn(app, *, host: str, port: int, lifecycle,
+                         ssl_certfile: str | None = None, ssl_keyfile: str | None = None) -> None:
     """Run uvicorn with the runtime lifecycle driving startup/graceful drain."""
     import uvicorn
 
@@ -53,9 +54,24 @@ async def _serve_uvicorn(app, *, host: str, port: int, lifecycle) -> None:
         finally:
             await lifecycle.shutdown()
     app.router.lifespan_context = lifespan
-    config = uvicorn.Config(app, host=host, port=port, log_level="info", lifespan="on")
+    config = uvicorn.Config(
+        app, host=host, port=port, log_level="info", lifespan="on",
+        ssl_certfile=ssl_certfile, ssl_keyfile=ssl_keyfile,
+    )
     server = uvicorn.Server(config)
     await server.serve()
+
+
+def _api_tls(config: Any) -> tuple[str | None, str | None]:
+    cert = os.path.expanduser(str(getattr(config, "api_tls_cert_file", "") or "").strip())
+    key = os.path.expanduser(str(getattr(config, "api_tls_key_file", "") or "").strip())
+    if bool(cert) != bool(key):
+        raise ValueError("api_tls_cert_file and api_tls_key_file must be configured together")
+    if not cert:
+        return None, None
+    if not os.path.isfile(cert) or not os.path.isfile(key):
+        raise ValueError("api_tls_cert_file and api_tls_key_file must point to readable files")
+    return cert, key
 
 
 async def _run_worker_lanes(services, *, owner_id, stop_event, tenant_source, on_health):
@@ -101,6 +117,7 @@ def run_role(
     host = host or str(getattr(config, "proxy_host", "0.0.0.0") or "0.0.0.0")
     api_port = api_port or int(getattr(config, "proxy_port", DEFAULT_API_PORT) or DEFAULT_API_PORT)
     worker_health_port = worker_health_port or DEFAULT_WORKER_HEALTH_PORT
+    tls_certfile, tls_keyfile = _api_tls(config) if role != "worker" else (None, None)
 
     owner_id = _worker_owner_id()
 
@@ -139,4 +156,7 @@ def run_role(
     lifecycle_ref.append(lifecycle)
     from ..app import create_app
     app = create_app(services=services, lifecycle=lifecycle)
-    asyncio.run(_serve_uvicorn(app, host=host, port=api_port, lifecycle=lifecycle))
+    asyncio.run(_serve_uvicorn(
+        app, host=host, port=api_port, lifecycle=lifecycle,
+        ssl_certfile=tls_certfile, ssl_keyfile=tls_keyfile,
+    ))

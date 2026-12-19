@@ -371,8 +371,23 @@ def build_role_services(*, role, tx, config, handlers=None):
                 return await analyze_session_traces(client, s)
 
         stages = SessionStages(extras["session_payloads"], split, analyze, trace)
+        from team_skills.evolution.model import model_settings
+        from teamEvolver.security.sensitive_audit import SecurityAuditor
+
+        async def security_audit(session):
+            tenant = current_tenant_id()
+            client = None
+            try:
+                settings = await model_settings(services, tenant)
+                if str(settings.get("api_key") or "").strip():
+                    client = await model_for(services, tenant)
+            except Exception:  # noqa: BLE001 - keep rule redaction available without model config
+                client = None
+            return await SecurityAuditor(llm_client=client).audit_session(session)
+
         services.extras["session_ingestion"] = SessionIngestionDeps(
-            payloads=extras["session_payloads"], stage_runner=stages, adapter_source=AdapterSource())
+            payloads=extras["session_payloads"], stage_runner=stages, adapter_source=AdapterSource(),
+            security_audit=security_audit)
         async def planner(**kwargs):
             client = await model_for(services, current_tenant_id(), kwargs["config"].config.get("model", {}))
             with evidence_summary_cache(extras["session_payloads"]):

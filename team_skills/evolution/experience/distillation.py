@@ -14,6 +14,7 @@ from team_skills.evolution.experience.notes import REQUEST_FRAMING, experience_f
 from team_skills.evolution.methodology import MethodologyOutputError, _ask, _text, user_turns
 from team_skills.evolution.repository import digest
 from team_skills.library.publication_policy import experience_path, safe_experience_markdown
+from team_skills.prompt_studio.catalog import effective_prompt
 from teamEvolver.observability.langfuse import private_trace_content
 from teamEvolver.prompt_runtime import selected
 from teamEvolver.prompts.experience.distillation import ASSESS_USER_APPROVAL, AUTO_DISTILL, MANUAL_DISTILL
@@ -141,7 +142,7 @@ async def distill(llm, *, name, sessions, published, current_ma_prompt=None, che
     if not evidence:
         return []
     return await distill_batches(llm, name=name, published=published, sources=sources,
-                                 evidence_key="signals", prompt=selected("experience_auto", AUTO_DISTILL),
+                                 evidence_key="signals", prompt=effective_prompt("experience_auto", AUTO_DISTILL),
                                  signals=signals, evidence=evidence,
                                  quotes=[row[k] for row in evidence for k in ("user", "assistant") if k in row],
                                  checkpoint=checkpoint, track_recurrence=True, opening_requests=openings,
@@ -177,7 +178,7 @@ async def distill_selected(llm, *, name, sessions, published, checkpoint=None, c
     turns.sort(key=lambda t: (t["case"], t["turn"]))
     return await distill_batches(llm, name=name, published=published,
                                  sources={s["session_id"]: s for s in sessions},
-                                 evidence_key="turns", prompt=selected("experience_manual", MANUAL_DISTILL),
+                                 evidence_key="turns", prompt=effective_prompt("experience_manual", MANUAL_DISTILL),
                                  signals=signals, evidence=turns,
                                  quotes=[t[key] for t in turns for key in ("user", "assistant")],
                                  checkpoint=checkpoint, track_recurrence=True,

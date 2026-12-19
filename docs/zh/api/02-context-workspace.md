@@ -1,12 +1,12 @@
 # Agent Context API
 
-Agent Context 为运行时提供个人与团队的 Memory、Skill、Resource 检索、读取和个人 Memory 写入，并把 Agent 的会话事件写入 OpenViking Session。所有端点使用租户 Key + `user_id`，前缀 `/internal/agents/context`。
+Agent Context 为运行时提供个人与团队的 Memory、Skill、Resource 检索、读取和个人 Memory 写入，并把 Agent 的会话事件写入 OpenViking Session。接口前缀 `/internal/agents/context`。
 
 ## 身份与作用域
 
 身份由租户 Key、租户配置和请求中的用户 ID 决定：
 
-- 必须使用 `Authorization: Bearer tevt_...`，否则返回 `401 TENANT_TOKEN_REQUIRED`。
+- 使用 `Authorization: Bearer tevt_...`，或按[接入协议](../agent-integrations/01-protocol-v2.md)使用绑定用户的客户端凭证。客户端凭证不能调用 OpenViking Session 的 start、append、commit。
 - `user_id` 在 GET 请求中为 Query 参数，在 POST 请求中为 Body 字段。
 - OpenViking Account 来自租户有效配置 `sharing_viking_account`，未配置返回 `503 TENANT_ACCOUNT_REQUIRED`。
 

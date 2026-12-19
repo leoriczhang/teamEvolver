@@ -248,6 +248,26 @@ class SkillLibraryRepository:
         item["version"] = int(item.pop("current_version") or 0)
         return item
 
+    async def routing_history(self, conn):
+        """Approved routing decisions, not inferred from a missing name in a pull."""
+        rows = await conn.fetch(
+            f"SELECT metadata->'routing_decision' AS routing FROM {self._schema}.skill_mutations "
+            "WHERE source='candidate-review' AND metadata ? 'routing_decision' ORDER BY created_at"
+        )
+        return [_loads(row["routing"]) for row in rows]
+
+    async def current_tombstones(self, conn):
+        """Only explicit deletions that are still the current head in this tenant."""
+        rows = await conn.fetch(
+            "SELECT s.name,s.skill_id,s.current_version AS version, "
+            "CASE WHEN m.source='skill-consolidation' THEN 'merged' ELSE 'deleted' END AS reason, "
+            "CASE WHEN m.source='skill-consolidation' THEN m.metadata->>'target' END AS target "
+            f"FROM {self._schema}.skills s JOIN {self._schema}.skill_mutations m "
+            "ON (s.tenant_id,s.name,s.current_version)=(m.tenant_id,m.name,m.version) "
+            "WHERE s.deleted AND m.action='delete' AND m.status='published' ORDER BY s.name"
+        )
+        return [{k: v for k, v in r.items() if v is not None} for r in rows]
+
     async def list_skills(self, conn: Any) -> list[dict[str, Any]]:
         """Live (non-deleted) skills with their current file records."""
         rows = await conn.fetch(

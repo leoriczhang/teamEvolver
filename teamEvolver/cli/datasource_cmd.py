@@ -6,6 +6,7 @@ import click
 import httpx
 
 from ..bootstrap import load_bootstrap
+from .http import api_base_url, api_verify
 
 
 @click.group()
@@ -17,7 +18,8 @@ def datasource(ctx, tenant, url):
     config = load_bootstrap()
     ctx.obj = {
         "tenant": tenant,
-        "url": url or f"http://127.0.0.1:{config.proxy_port}",
+        "url": api_base_url(config, url),
+        "config": config,
     }
 
 
@@ -26,7 +28,8 @@ def request(ctx, method, suffix="", body=None):
     headers = {"Authorization": f"Bearer {key}", "X-Tenant-Id": ctx.obj["tenant"]}
     try:
         response = httpx.request(method, ctx.obj["url"] + "/api/datasource" + suffix,
-                                headers=headers, json=body, timeout=20)
+                                headers=headers, json=body, timeout=20,
+                                verify=api_verify(ctx.obj["config"], ctx.obj["url"]))
         response.raise_for_status()
     except httpx.HTTPError as exc:
         raise click.ClickException(str(exc)) from exc

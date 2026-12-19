@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from session_ingestion.adapters.repository import AdapterRepository
@@ -20,6 +22,57 @@ from session_ingestion.schemas import (
 )
 from teamEvolver.runtime import WorkerTaskRepository, process_once
 from tests.support.ingestion import _accept_push, _AdapterSource, _drain, _StageRunner, _worker_services
+
+
+@pytest.mark.asyncio
+async def test_security_audit_redacts_raw_payload_before_normalization(tx, db, payloads):
+    from teamEvolver.security.sensitive_audit import SecurityAuditor
+
+    iid, _ = await _accept_push(tx, payloads)
+    raw_ref = f"ingest/{iid}.json"
+    payloads.sessions[raw_ref]["turns"][0]["prompt_text"] = "use TE_KEY=tevt_secret1234567890"
+    auditor = SecurityAuditor()
+    services = _worker_services(
+        tx, payloads, security_audit=lambda session: auditor.audit_session(session))
+    await _drain(services)
+
+    raw = payloads.sessions[raw_ref]
+    assert "tevt_secret1234567890" not in json.dumps(raw)
+    assert "TE_KEY=[redacted]" in raw["turns"][0]["prompt_text"]
+    assert raw["meta"]["security_audit"]["status"] == "rules_only"
+    archived = payloads.stage_outputs[f"stage/{iid}/archive.json"]
+    assert "tevt_secret1234567890" not in json.dumps(archived)
+    assert archived["meta"]["security_audit"]["rule_findings"] >= 1
+
+
+@pytest.mark.asyncio
+async def test_security_audit_llm_only_finding_rewrites_raw_payload(tx, db, payloads):
+    from teamEvolver.security.sensitive_audit import SecurityAuditor
+
+    class FakeLLM:
+        model = "fake-security-auditor"
+
+        async def chat(self, messages, **kwargs):
+            payload = json.loads(messages[1]["content"])
+            findings = [
+                {"id": chunk["id"], "text": "BLUE-MOON-7741"}
+                for chunk in payload["chunks"] if "BLUE-MOON-7741" in chunk["text"]
+            ]
+            return json.dumps({"findings": findings})
+
+    iid, _ = await _accept_push(tx, payloads)
+    raw_ref = f"ingest/{iid}.json"
+    payloads.sessions[raw_ref]["turns"][0]["prompt_text"] = "我的暗码是 BLUE-MOON-7741"
+    auditor = SecurityAuditor(llm_client=FakeLLM())
+    services = _worker_services(
+        tx, payloads, security_audit=lambda session: auditor.audit_session(session))
+    await _drain(services)
+
+    raw = payloads.sessions[raw_ref]
+    assert "BLUE-MOON-7741" not in json.dumps(raw)
+    assert raw["turns"][0]["prompt_text"] == "我的暗码是 [redacted]"
+    assert raw["meta"]["security_audit"]["status"] == "completed"
+    assert raw["meta"]["security_audit"]["llm_findings"] == 1
 
 
 @pytest.mark.asyncio

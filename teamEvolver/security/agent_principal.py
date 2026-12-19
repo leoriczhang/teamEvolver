@@ -38,21 +38,21 @@ def normalize_user_id(value: Any) -> str:
 
 
 def resolve_agent_principal(request: Any, config: Any, user_id: Any) -> AgentPrincipal:
-    """Accept only a ``tevt_`` credential already verified by tenant middleware."""
+    """Resolve the AgentPrincipal of an authenticated machine or developer client."""
     authorization = str(request.headers.get("authorization") or "").strip()
     token = authorization[7:].strip() if authorization.lower().startswith("bearer ") else authorization
     tenant = get_current_tenant()
-    if (
-        not token.startswith("tevt_")
-        or getattr(request.state, "tenant_source", "") != "token"
-        or tenant is None
-        or tenant.status != "active"
-    ):
+    source = getattr(request.state, "tenant_source", "")
+    is_client = source == "client" and token.startswith("tevc_")
+    if (not (is_client or (source == "token" and token.startswith("tevt_")))
+            or tenant is None or tenant.status != "active"):
         raise HTTPException(status_code=401, detail="TENANT_TOKEN_REQUIRED")
     try:
         normalized = normalize_user_id(user_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if is_client and normalized != getattr(request.state, "agent_user_id", None):
+        raise HTTPException(403, "CLIENT_USER_MISMATCH")
     resolved = effective_config(None, tenant, config)
     account = str(getattr(resolved, "sharing_viking_account", "") or "").strip()
     if not account:

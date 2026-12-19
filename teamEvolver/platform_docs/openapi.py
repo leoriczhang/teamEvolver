@@ -27,6 +27,7 @@ IDEMPOTENT = {
     "POST /api/skill-evolution/trigger",
     "POST /api/skill-evolution/experience",
     "POST /api/skill-evolution/prompts/{stage_id}/test",
+    "POST /api/skill-evolution/blacklist/draft",
     "POST /api/replay-lab/datasets/synthesize",
     "POST /api/replay-lab/runs",
     "POST /api/replay-adapter/code/test",

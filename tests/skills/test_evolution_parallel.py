@@ -43,6 +43,7 @@ def branch(monkeypatch):
     )
     library = SimpleNamespace(
         list_skills=AsyncMock(return_value=[]),
+        routing_history=AsyncMock(return_value=[]),
         get_skill=AsyncMock(return_value=None),
     )
     async def lock_evolution_head(conn, name):
@@ -61,6 +62,8 @@ def branch(monkeypatch):
         create=AsyncMock(return_value={"candidate_id": "candidate", "revision": 1, "status": "open", "detail": {}}),
     )
     monkeypatch.setattr(cycle, "EvolutionRepository", lambda tx: repo)
+    monkeypatch.setattr("team_skills.evolution.consolidation.schedule_review",
+                        AsyncMock(return_value={"state": "insufficient_sessions"}))
     monkeypatch.setattr(cycle, "SkillLibraryRepository", lambda tx: library)
     monkeypatch.setattr(cycle, "CandidateRepository", lambda tx: candidates)
     monkeypatch.setattr(candidate_pipeline, "CandidateRepository", lambda tx: candidates)

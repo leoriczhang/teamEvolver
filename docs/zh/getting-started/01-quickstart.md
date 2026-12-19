@@ -52,6 +52,6 @@ teamEvolver start --role all
 ## 4. 接入第一条真实会话
 
 1. 在「平台管理 → 租户管理」创建或选择租户，切换到该租户。
-2. 在「设置 → 进化设置 → 进化模型」保存并测试分析模型，再接入数据。首次接入 MA 时也可直接在「会话接入」完成模型测试。
+2. 在「设置 → 进化设置 → 进化模型」保存并测试分析模型，再接入数据。首次接入 MA 时也可直接在「接入中心」完成模型测试。
 3. 使用方舟的团队走 [MA Skill 进化示例](./02-for-humans-ma-first-evolution.md)；自有 Agent 走 [Session 上报](../api/01-session-ingest.md)；已有外部日志系统走 [数据源接入](../guides/05-datasource-onboarding.md)。
 4. 在「进化 → 会话」确认真实会话已分析并归档，随后按 [进化与发布](../concepts/02-evolution-loop.md) 查看候选。

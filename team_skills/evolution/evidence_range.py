@@ -136,7 +136,7 @@ async def range_inputs(conn, repo, tx, payload, *, scheduling=False, preview=Fal
                 # The Worker checks evidence per Skill, after selecting one
                 # source for each configured name and applying the batch limit.
                 parent = connection, meta.get("ma_parent_session_id")
-                identity = parent if all(parent) else key[0]
+                identity = parent if all(parent) else (meta.get("client_source_id") or key[0])
                 user = evidence_user(row["user_id"], {"meta": meta})
                 for name in names or {None}:
                     groups[(connection, name)].append((identity, user, bool(all(parent))))

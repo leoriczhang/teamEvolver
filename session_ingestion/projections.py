@@ -60,11 +60,15 @@ def session_list_meta(session: Mapping, meta: Mapping | None = None, *, skill_na
                 available_skills.append(name)
     runtime_context = session.get("runtime_context") if isinstance(session.get("runtime_context"), Mapping) else {}
     runtime = session.get("runtime") or {}
+    if isinstance(runtime.get("type"), str):
+        result["runtime_type"] = runtime["type"]
+    source = runtime_context.get("client_source_id")
+    if isinstance(source, str) and len(source) == 64 and all(c in "0123456789abcdef" for c in source):
+        result["client_source_id"] = source
     if runtime.get("type") == "managed-agents":
         result.update({
             "ma_connection_id": runtime.get("connection_id"),
             "ma_parent_session_id": runtime_context.get("source_session_id"),
-            "runtime_type": "managed-agents",
         })
     trace_id = next((
         str(value).strip() for value in (

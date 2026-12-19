@@ -26,6 +26,7 @@ from .authorization import (
     require_platform_admin,
     resolve_console_membership,
 )
+from .client_credentials import CLIENT_PERMISSIONS, CLIENT_PREFIX, ClientCredentialRepository
 from .console_session import SESSION_TTL_SECONDS, ConsoleSessionManager
 from .identity_store import IdentityStore
 
@@ -37,7 +38,7 @@ SESSION_COOKIE = "teamEvolver_console_session"
 _AGENT_MACHINE_PATHS = (
     "/ingest_session", "/api/datasource/pull", "/trigger", "/status",
     "/history", "/sessions", "/conversations", "/storage/status",
-    "/internal/agents/context",
+    "/internal/agents/context", "/internal/agents/users",
 )
 
 
@@ -48,11 +49,14 @@ def _bearer_token(request: Request) -> str:
 
 def console_cookie_name(request: Request) -> str:
     host = request.url.hostname or "localhost"
-    port = request.url.port or (443 if request.url.scheme == "https" else 80)
+    scheme = request.url.scheme or "http"
+    port = request.url.port or (443 if scheme == "https" else 80)
     root_path = str(request.scope.get("root_path") or "/")
     if not root_path.startswith("/"):
         root_path = f"/{root_path}"
-    scope = f"{host}:{port}{root_path}"
+    # Include scheme so an old Secure HTTPS cookie cannot block an HTTP login
+    # from replacing a cookie with the same name.
+    scope = f"{scheme}://{host}:{port}{root_path}"
     suffix = hashlib.sha256(scope.encode("utf-8")).hexdigest()[:12]
     return f"{SESSION_COOKIE}_{suffix}"
 
@@ -149,6 +153,20 @@ def build_console_authorizer(session_manager: ConsoleSessionManager, *, config, 
 
         registry = registry_provider()
 
+        if bearer.startswith(CLIENT_PREFIX):
+            if (request.method, path) not in CLIENT_PERMISSIONS:
+                raise HTTPException(403, "CLIENT_SCOPE_DENIED")
+            ctx = await asyncio.to_thread(registry.get, claimed) if claimed else None
+            if ctx is None or ctx.status != "active" or services is None:
+                raise HTTPException(401, "CLIENT_CREDENTIAL_REQUIRED")
+            user_id = await ClientCredentialRepository(services.tx).resolve(ctx.tenant_id, bearer)
+            if not user_id:
+                raise HTTPException(401, "CLIENT_CREDENTIAL_REQUIRED")
+            request.state.tenant = ctx
+            request.state.tenant_source = "client"
+            request.state.agent_user_id = user_id
+            return
+
         # 2. Agent machine token (tevt_): resolve to its tenant and gate it to
         #    the machine-path allowlist. A machine token never unlocks the
         #    console admin surface (baseline proxy tenant middleware).
@@ -156,9 +174,10 @@ def build_console_authorizer(session_manager: ConsoleSessionManager, *, config, 
             ctx = await asyncio.to_thread(registry.resolve_by_agent_token, bearer)
             if ctx is None or ctx.status != "active":
                 raise HTTPException(status_code=401, detail="invalid tenant token")
-            if path != "/sync/skills" and not path.startswith("/sync/ma/") and not any(
+            is_receipt = (request.method, path) == ("GET", "/api/session-intake/push-status")
+            if not (is_receipt or path == "/sync/skills" or path.startswith("/sync/ma/") or any(
                 path == prefix or path.startswith(prefix + "/") for prefix in _AGENT_MACHINE_PATHS
-            ):
+            )):
                 raise HTTPException(status_code=403, detail="console admin required")
             if claimed and claimed != ctx.tenant_id:
                 raise HTTPException(status_code=403, detail="tenant mismatch")

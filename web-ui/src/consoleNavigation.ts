@@ -38,7 +38,7 @@ export const NAV_SECTIONS = [
     { key: "datasets", label: "数据集", icon: Database },
   ] },
   { id: "settings", label: "设置", settings: true, items: [
-    { key: "session-settings", label: "会话接入", icon: DownloadCloud, adminOnly: true },
+    { key: "session-settings", label: "接入中心", icon: DownloadCloud, adminOnly: true },
     { key: "evolution-settings", label: "进化设置", icon: SlidersHorizontal, adminOnly: true },
     { key: "tenant-settings", label: "租户与用户", icon: Users, adminOnly: true },
   ] },

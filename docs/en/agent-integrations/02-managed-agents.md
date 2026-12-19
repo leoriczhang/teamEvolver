@@ -8,7 +8,7 @@ For API-based setup, follow [Management API: Integration to Publication](../api/
 
 **Members and Skills** reads `agents` for `coordinator` and enabled `subagents.predefined_agents` for `multiagent_20261001`. Discovery follows nested members of the newer mode; a coordinator referenced as a member is a leaf. Self and Inline Agents inherit their creator’s Skills and have no separate bindings to list.
 
-1. Select the target tenant and open **Settings → Session Intake → MA Collection**. For the first connection, save and successfully test the analysis model on this page.
+1. Select the target tenant and open **Settings → Integration Center → MA Collection**. For the first connection, save and successfully test the analysis model on this page.
 2. Click **New Connection**, choose the MA platform, and enter a connection name, entry Agent ID, and MA key. TE fills in the endpoint and reuses the saved tenant key. If it cannot load the key, enter the existing key or look it up in **Runtime Push** on the same page.
 3. Click **Save and Discover Resources** and wait for the connection to show **Ready**. Check the member and Skill bindings under **Members and Skills**, and verify collected records under **Session Collection**. You can enable automatic Skill evolution for the current tenant on this page; validation and publication settings remain separate.
 
@@ -28,6 +28,6 @@ When a connection required for Candidate validation has MA Replay turned off, th
 
 ## Confirm publication and bindings
 
-ModelArk is authoritative for MA Skill content and versions. Check **Session Intake → MA Collection → Publication History** for the result, then **Members and Skills** for the latest cloud version and the version bound to each target member. Existing Sessions retain their original configuration; new Sessions see the applied version.
+ModelArk is authoritative for MA Skill content and versions. Check **Integration Center → MA Collection → Publication History** for the result, then **Members and Skills** for the latest cloud version and the version bound to each target member. Existing Sessions retain their original configuration; new Sessions see the applied version.
 
 If a new cloud version already exists, recheck the Candidate baseline and diff. To restore content, open the Skill in **Agent Context → Skill Versions**. If the target version offers rollback, create a rollback Candidate, then validate it, publish it and verify member bindings.

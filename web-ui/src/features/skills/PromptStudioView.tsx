@@ -10,6 +10,7 @@ import { toastErr,toastOk } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { useCallback,useEffect,useRef,useState } from "react";
 import EvolutionBatch from "./EvolutionBatch";
+import EvolutionBlacklistControls, { BLACKLIST_STAGE } from "./EvolutionBlacklistControls";
 
 const KIND_TONE: Record<PipelineNode["kind"], PillTone> = {
   io: "gray",
@@ -452,7 +453,7 @@ export default function PromptStudioView({
                             className="h-8 w-36 rounded-md border bg-background px-2 text-sm" />
                         </label>}
                         <Button size="sm" onClick={save} disabled={!isAdmin || saving || !dirty || inlineName !== null}>
-                          {saving ? "保存中…" : "保存并生效"}
+                          {saving ? "保存中…" : detail.id === BLACKLIST_STAGE ? "保存并选用版本" : "保存并生效"}
                         </Button>
                       </div>
                       {isAdmin && <span className="text-xs text-muted-foreground">
@@ -466,9 +467,17 @@ export default function PromptStudioView({
               >
                 <div className="space-y-3 p-4">
                   <div className="text-xs text-muted-foreground">{detail.description}</div>
+                  {detail.id === BLACKLIST_STAGE && <EvolutionBlacklistControls settings={processSettings}
+                    revision={detail.revision} canManage={isAdmin} disabled={saving || dirty}
+                    onSettings={value => {
+                      setProcessSettings(value);
+                      setSavedProcessSettings(JSON.stringify(value));
+                      setDetail(current => current?.id === BLACKLIST_STAGE && value.revision !== undefined
+                        ? { ...current, revision: value.revision } : current);
+                    }} onDraft={setDraft} />}
                   <div className="space-y-2 rounded-lg border p-3 text-sm">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span>当前生效版本：</span>
+                      <span>{detail.id === BLACKLIST_STAGE ? "当前选用版本：" : "当前生效版本："}</span>
                       {detail.active_version ? <>
                         <strong>v{detail.active_version} ·</strong>
                         {!isAdmin ? <strong>{activeName}</strong> : inlineName === null ?
@@ -628,9 +637,9 @@ export default function PromptStudioView({
                       onChange={setProcessSettings}
                     />
                   )}
-                  {["evolve_skill", "create_skill"].includes(detail.id) && detail.expanded_prompt && (
+                  {["evolve_skill", "create_skill", "experience_auto", "experience_manual"].includes(detail.id) && detail.expanded_prompt && (
                     <details className="rounded-lg border border-border bg-background/60 p-3">
-                      <summary className="cursor-pointer text-xs font-semibold">查看已保存门槛渲染后的提示词</summary>
+                      <summary className="cursor-pointer text-xs font-semibold">查看拼装后的提示词</summary>
                       <pre className="mono mt-3 max-h-72 overflow-auto whitespace-pre-wrap text-xs">{detail.expanded_prompt}</pre>
                     </details>
                   )}
@@ -646,10 +655,11 @@ export default function PromptStudioView({
                   )}
                   <div className={cn("grid gap-3", showDefault && "lg:grid-cols-2")}>
                     <div>
-                      <div className="mb-1.5 text-xs font-semibold text-muted-foreground">当前 System Prompt（可编辑）</div>
+                      <div className="mb-1.5 text-xs font-semibold text-muted-foreground">{detail.id === BLACKLIST_STAGE ? "共享提示词（可编辑）" : "当前 System Prompt（可编辑）"}</div>
                       <textarea
                         value={draft}
                         disabled={!isAdmin}
+                        maxLength={detail.id === BLACKLIST_STAGE ? 6000 : undefined}
                         onChange={(e) => setDraft(e.target.value)}
                         spellCheck={false}
                         className="mono h-[420px] w-full resize-y rounded-lg border border-border bg-background p-3 text-xs leading-relaxed outline-none focus:border-sidebar-primary"

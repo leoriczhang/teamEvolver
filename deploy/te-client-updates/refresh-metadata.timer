@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily renewal of te-connect update metadata
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=10m
+Persistent=yes
+Unit=te-client-updates-refresh.service
+
+[Install]
+WantedBy=timers.target

@@ -56,6 +56,8 @@ def create_router(services=None, **kwargs) -> APIRouter:
     from .daily_report import create_router as daily_report_router
 
     router.include_router(candidate_router(services))
+    from .consolidation import create_router as consolidation_router
+    router.include_router(consolidation_router(services))
     from .workbench import create_router as workbench_router
 
     router.include_router(workbench_router(services))
@@ -549,6 +551,7 @@ def _register_agent_pull(router: APIRouter, ctx: _SkillsContext) -> None:
         async with ctx.tx.tenant_tx(principal.tenant_id) as conn:
             heads = await ctx.library.list_skills(conn)
             bundles = await ctx.library.read_current_bundles(conn)
+            retirements = await ctx.library.current_tombstones(conn)
         skills = []
         for head in heads:
             bundle = bundles.get(head["name"]) or {}
@@ -566,9 +569,14 @@ def _register_agent_pull(router: APIRouter, ctx: _SkillsContext) -> None:
                     for path, data in sorted(bundle.items())
                 ],
             })
-        payload = {"status": "ok", "source": "registry", "skills": skills, "total": len(skills)}
+        payload = {"status": "ok", "source": "registry", "skills": skills, "total": len(skills),
+                   "retired_skills": retirements,
+                   "retired_by_merge": [{k: v for k, v in r.items() if k != "reason"}
+                                        for r in retirements if r["reason"] == "merged"]}
         canonical = json.dumps(
-            [principal.tenant_id, principal.account_id, [(s["name"], s["version"], s["tree_sha256"]) for s in skills]],
+            ["retired_skills", principal.tenant_id, principal.account_id,
+             [(s["name"], s["version"], s["tree_sha256"]) for s in skills],
+             retirements],
             ensure_ascii=False, sort_keys=True, separators=(",", ":"),
         ).encode("utf-8")
         etag = '"' + hashlib.sha256(canonical).hexdigest() + '"'

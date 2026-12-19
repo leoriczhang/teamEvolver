@@ -1,0 +1,112 @@
+# Connect everyday coding Agents
+
+Install `te` and the `te-connect` Skill on the Agent's execution host. The central TE instance runs the API, Worker, and PostgreSQL. You don't need to modify Agent source code or your project repository, or install another TE server.
+
+## 1. Prepare the central TE instance
+
+1. Apply the Schema before upgrading both roles to the same version. Use a reachable HTTPS URL. For a server listening on HTTP, forward its port over SSH and use `http://127.0.0.1:52010`; do not send credentials or Sessions over cross-machine plaintext HTTP.
+2. Choose a pilot tenant, grant the console user membership, and verify the tenant Account ID and a successful live test of the analysis model. For a solo pilot, set the distinct-user minimum to 1 under **Evolution Settings → Runtime Policy** while retaining at least two independent Sessions. One person remains one user across runtimes and machines. Use a separate pilot tenant rather than changing existing MA evidence ranges.
+3. Enable automatic Skill evolution and keep publication manual. Automatic validation is a separate switch. Real execution for a custom Agent needs an independently configured [Replay Adapter](../api/03-replay-branch.md). Do not treat a missing Replay result as a passing validation.
+
+## 2. Install and configure the Skill with the guided wizard
+
+Use `te-connect.zip` to get both the Skill and its client without installing a separate CLI, changing `PATH`, or installing TE server dependencies. The execution host needs Python 3.10+. The offline `app.tar` release includes the ZIP, or you can build it from the TE repository:
+
+```bash
+python3 scripts/te_client_zipapp.py te.pyz --skill-zip te-connect.zip
+```
+
+On the Codex execution host, extract the ZIP so `~/.agents/skills/te-connect/SKILL.md` exists. For Claude Code, use `~/.claude/skills/`; for Trae, `~/.trae-cn/skills/te-connect/SKILL.md` (override the directory with `TRAE_SKILLS_DIR`). If already installed, update the existing installation.
+
+- **WorkBuddy:** In the desktop app, use [Experts · Skills · Connectors → Skills → Add Skill → Upload Skill](https://www.workbuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Skills-Market) to import the ZIP, or put the unpacked `te-connect` under `.codebuddy/skills/` in a code project. TE defaults to `~/.codebuddy/skills` for user-level installation and sync.
+- **Doubao Work:** Under [插件·技能·伙伴 → 技能 → 添加 → 上传技能](https://www.doubao.com/work/docs/zh-cn/articles/081010973544-skills), import the entire unpacked `te-connect` folder. Select **本地电脑** (local computer) and invoke the Skill with `/` or `@` in a new task. The team Skill sync directory is optional; files downloaded to an ordinary local folder must be imported in the app.
+
+On the host where the Agent runs, select the tenant in the console. Under **Settings → Integration Center → Runtime push**, the **Connected Agents** cards show runtime icon and name, username, TE user, project, and recent connection time. In **链接智能体 (Connect Agents)**, select **View Agent connection info** to get plaintext TE address, tenant ID, and tenant Key fields with per-field and copy-all controls; the Agent user ID defaults to the local username and can be changed in the wizard. Paste these values only into the local settings window (or terminal wizard), **not into the Agent conversation**. Open a new Agent Session and say:
+
+> Install and configure the TE Skill.
+
+The Skill runs the bundled client's `configure` command, which opens a loopback-only local browser settings window (or terminal prompts with `--terminal`) where the user pastes the plaintext fields and chooses:
+
+- Agent runtime (multi-select): choose the runtimes you use and follow their setup steps below. Only new Sessions in the authorized scope are eligible for automatic reporting;
+- Session reporting: off (manual reporting still available), manual only, or automatic reporting of new Sessions; automatic reporting then asks for current project only or all projects on this machine;
+- team Skill sync: off, manual on demand, or automatic sync of published team Skills;
+- team Skill self-evolution: do not participate, participate with current-project Sessions as evidence, or participate with all projects on this machine as evidence.
+
+The window verifies the address, certificate, tenant, user ID, and tenant Key before saving. With a valid tenant ID and Key it also self-registers or links the Agent user in that tenant, with no administrator pre-registration; an optional 8–128 character console login password is used only when creating a new account. Disabled users and memberships are rejected. Keys are never echoed or stored in the Skill or repository. Re-running `configure` or `te ui` manages the same profile; use a different `--profile` before the subcommand for another connection. After configuration, run `te status` to inspect enabled capabilities, `skill_reporting` runtimes, and scopes without printing secrets.
+
+The open-source bundle contains no deployment settings. HTTP is used only for the public hint (`GET /api/agent-connect`), never for a password, key, or Session. The client probes HTTPS advertised on the same host. Normally trusted HTTPS needs no certificate file or fingerprint. For a self-signed certificate on a private IP, an operator can enable first-use confirmation on a trusted network. The user confirms in their terminal without sharing a certificate or fingerprint with the Agent. For stricter environments, pass `--fingerprint` or a public CA PEM (`--certificate`) obtained from the operator over a trusted channel to `configure`. Changed certificates are not accepted automatically. If there is no usable HTTPS, [ask the operator to enable and advertise it](../guides/02-deployment.md#expose-https-for-agents), or use an existing localhost SSH forward.
+
+After configuration, projects on the same machine reuse the connection; automatic reporting applies only to the scope selected and confirmed in the wizard, without backfilling history. If Codex requests Hook review, review and trust the TE `Stop` Hook in the Codex CLI's `/hooks` and start a new Session. If the process stops after a reboot, ask the Agent to rerun `configure`; no system service is installed. Automatic Skill evolution is a separate tenant policy an admin can enable under **Evolution Settings → Runtime Policy**, not something enabled by connecting or reporting. The legacy explicit `setup --url ... --tenant ...` and `capture enable ...` commands remain available for automation or single-project authorization. Substitute `python3 /absolute/path/te.pyz` for `te` in the following examples.
+
+Replacing `te-connect.zip` updates the download link. For installed clients to update automatically, the operator must also [publish signed releases and enroll clients in the update channel](../guides/07-client-updates.md). After enrollment, the capture worker or an Agent running `te status` checks in the background. A verified release is used on the next launch; a running capture worker switches after its current cycle. Older installs need a one-time manual replacement or reimport of `te-connect.zip`. The saved connection is stored separately, so there is no need to reenter the Key. Team Skill sync still only updates Skills published to the team library.
+
+## 3. Opt projects into background collection
+
+The automatic Hook installer supports Linux and macOS. Use Session v2 file import in other environments. With a saved connection and explicit authorization for one project, the Agent can run:
+
+```bash
+te capture enable --project /absolute/path/to/project --runtime codex --tenant pilot
+```
+
+Use `--runtime claude-code` for Claude Code. The new authorization covers that directory and its descendants for the selected runtime only. Existing authorizations remain unchanged. For manual, step-by-step setup:
+
+```bash
+te capture allow /absolute/path/to/project
+te capture install --runtime codex
+te capture install --runtime claude-code
+te capture run
+```
+
+Install only the Hooks you need. In interactive Codex, use `/hooks` to review and trust the TE `Stop` hook; writing the configuration alone doesn't run it. Follow the runtime's trust prompts and start a new Session. A Hook only writes a local marker; it neither reads the transcript nor connects to TE. Keep `te capture run` active, optionally under a process manager. `te capture flush` processes due markers once. Codex reports completed turns after roughly five minutes of inactivity. Claude Code can report earlier on normal exit and also uses the idle window if left open. Unfinished turns, subagents, unauthorized projects, and turns before opt-in are excluded from automatic collection. Temporary network and service failures are retried; markers expire after 72 hours. Invalid or unsupported content is not retried indefinitely. `te capture deny /absolute/path/to/project` stops new and pending collection for that scope, not records already submitted. `te capture uninstall --runtime RUNTIME` removes only the installed Hook command from the selected configuration.
+
+By default, the client submits locally redacted prompts, replies, and tool calls including arguments and result text. It omits attachments, reasoning, and raw transcript files. If a project must not send tool text, choose the tool-name-only policy in `configure` or use `--tool-content omit` at connection time. Redaction is best effort; do not enable projects whose source or task content you cannot share with TE. To inspect the projected content first, use `te session preview` or `te session preview-import`, then confirm with `te session submit`. The client only records observed usage of a managed Skill and leaves unverified versions unknown.
+
+### Trae and other coding Agents (Skill-triggered reporting)
+
+Selecting Trae with `auto` installs the `te-connect` Skill into `~/.trae-cn/skills/te-connect` and saves project or global authorization. New Trae Sessions need no local Hook: the Skill chooses natural completion moments—such as after a substantive multi-turn exchange or explicit user acceptance/thanks—and reports only real observed prompts, final replies, and observable tool calls from a private temporary JSON file:
+
+```bash
+python3 /absolute/path/te-connect/scripts/te.pyz session report \
+  --runtime trae --project /absolute/path/to/project --file /tmp/te-report.json
+```
+
+Other coding Agents can use the same command. `session report` accepts uploads only when the profile uses `auto`, the runtime is configured, and the project is authorized; it drops turns older than the authorization, applies local redaction and `tool_content` policy, never backfills history, and rejects invented summaries. `te status` lists Skill-driven runtimes under `skill_reporting`.
+
+Use `--runtime workbuddy` for WorkBuddy, `--runtime doubao-work` for Doubao Work, or `--runtime qwenwork` for QwenWork. Run `te status` from a new local task in the app to check access to the saved profile, then verify the channel in the receipt from a newly reported task. Cloud tasks do not inherit the local profile.
+
+### Other desktop and terminal Agents
+
+Select the runtime in `configure`, authorize a pilot project, and start a new Session. The local hook and plugin installer runs on Linux/macOS.
+
+| Runtime | Setup and scope |
+| --- | --- |
+| OpenCode `opencode` | Use [OpenCode 2](https://opencode.ai/v2/docs/) and restart its server, including a shared background service. The plugin reports successfully completed local turns. V1, child sessions and forks are excluded. |
+| Cursor `cursor` | Use [Cursor Desktop Agent Chat](https://cursor.com/docs/agent/hooks) in a single-folder workspace and permit local user hooks. The adapter joins prompt, answer, and tool events by conversation and generation. It skips cancelled or incomplete turns. Tab and Cloud Agent are excluded. |
+| QwenWork `qwenwork` | Import the ZIP in the desktop app's [Skills](https://help.aliyun.com/zh/qwenwork/skills-3) area. Invoke `te-connect` in a task that can access local Python and the saved profile. This uses Skill reporting; the wizard does not configure enterprise HTTP hooks. |
+| Qoder `qoder` | Use the [Qoder CLI](https://docs.qoder.com/cli/hooks-reference) and trust the project when prompted. With `--config-dir DIR`, run `te capture install --runtime qoder --config DIR/settings.json` and `te capture source-root --runtime qoder DIR/projects` with absolute paths. QoderWork is outside this adapter. |
+| Hermes Agent `hermes-agent` | In the same `HERMES_HOME` or Hermes profile chosen for setup, run `hermes plugins enable teamevolver-default` (replace `default` with the TE profile name), then start a new CLI Session in the authorized project. Gateway sessions and old sessions resumed by a different CLI process are excluded. |
+| Pi Agent `pi-agent` | Use the current [Pi Agent](https://docs.pi.dev/latest/extensions) release and reload or restart after setup. The extension collects completed turns on the active branch at `agent_settled`. |
+| ZCode `zcode` | Use [ZCode 4.2.1](https://zcode.z.ai/en/changelog) or the Agent runtime shipped with it. TE adds user [hooks](https://zcode.z.ai/en/docs/hooks) to `~/.zcode/cli/config.json`; start a new session after setup. TE joins prompts, tool results and replies by native turn ID without retaining hook transcript fragments. |
+| Kimi Code `kimi-code` | Use [Kimi Code CLI 2.10.1](https://moonshotai.github.io/kimi-code/en/release-notes/changelog.html) in an interactive local project. The TOML hook installer requires Python 3.11+. TE installs `Stop` in `$KIMI_CODE_HOME/config.toml` (default `~/.kimi-code/config.toml`) and reads the completed turn from the main agent journal. Reload or restart if watching is disabled. |
+
+Use `te capture recent` to find a background receipt, then `te session status EXTERNAL_ID` to check the archive. For QwenWork, use the `session report` receipt.
+
+### DeepSeek Harness
+
+Selecting DeepSeek Harness with `auto` also uses Skill-triggered reporting without requiring a dedicated JSONL root. For file-based scanning, use `te skills install-entrypoint --runtime deepseek-harness --dest PATH` with the directory used by your Harness Skill provider and configure a **new** dedicated root using `@deepseek-ai/dsh-session-persistence-jsonl` with `compression: none`. Leave existing Zstandard/SQLite stores intact; don't change the encoding of an existing directory. Then run:
+
+```bash
+te capture source-root --runtime deepseek-harness /absolute/path/to/plain-session-root
+te capture allow /absolute/path/to/project
+te capture run
+```
+
+TE looks only for recent Sessions under that dedicated root and uses the same project and idle checks. The Codex/Claude compatibility Hooks cannot supply a readable Harness transcript path. For a compressed or SQLite deployment, export logical `session.vN.jsonl` from Harness and use `te session preview ... --runtime deepseek-harness --id ID --out PREVIEW`, or import a Session v2 file.
+
+## 4. Verify the two-machine workflow
+
+1. Finish a real task on each host in an opted-in project. Run `te capture recent` for local acceptance receipts and `te session status EXTERNAL_ID` to confirm central analysis and archive. Use `te doctor` for polling and failure details. Retries must not create another receipt for the same input; resumed turns do not increase the count of distinct original Sessions.
+2. Check Evidence and candidates in the console or with `te manage evolution preview`. Acceptance or archiving does not establish that the Session qualified. Use `te manage candidate show --id ID` to review sources, differences and the candidate revision. Administrators operate under a separate interactive login and explicitly confirm publication.
+3. Once released, run `te skills pull --runtime codex --name SKILL --preview`, then without `--preview` to install. Select the corresponding runtime for Claude Code or a destination for Harness. Compare version and `tree_sha256`, then use it in a new Agent Session. The client won't overwrite a handwritten, locally edited or differently managed Skill, or automatically remove an installed copy.
+
+`te manage --help` enumerates named workflows for Sessions, evolution, candidates, Skill versions, datasets, replay, Memory, mining, jobs, statistics, MA, and settings. Commands return JSON. `--preview` describes the local request without running it; `--wait` checks the background job, not the domain outcome. Server deployment, Schema, Root Keys, and trusted Replay Adapter source remain operator-controlled. Capture does not turn on cross-runtime True Replay.

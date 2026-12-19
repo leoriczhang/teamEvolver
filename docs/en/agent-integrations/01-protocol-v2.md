@@ -2,6 +2,8 @@
 
 The Agent data plane uses `Authorization: Bearer tevt_...` and a `user_id` declared in the request. The server determines the tenant from the tenant key and the OpenViking Account from the tenant's effective configuration. A caller holding the tenant key can act for any user in that tenant, with no Agent registration or user mapping. Console accounts and Agent integration are independent.
 
+The `te-connect` coding client uses the tenant key. Previously issued `tevc_` client credentials retain their existing permissions and expiry. See [Coding Agent Integration](./04-developer-agents.md).
+
 ## Identity
 
 The principal is `(tenant_id, user_id)`. The `user_id` rules are:
@@ -22,12 +24,13 @@ Violations return `400 USER_ID_INVALID`; a missing value returns `400 USER_ID_RE
 | `POST /internal/agents/context/resolve`, `read`, `remember`, `forget` | Body `user_id` | Retrieval, reads, personal Memory writes and deletes |
 | `POST /internal/agents/context/sessions/start`, `append`, `commit` | Body `user_id` | Context Session |
 | `GET /sync/skills` | Query `user_id` | Team Skill bundles |
+| `GET /api/session-intake/push-status` | Query `user_id` and `external_id` | Read an ingestion receipt within the current tenant |
 
 `runtime.type` is used for analysis, display and Replay. It is not a credential. Use the tenant key for Agent integration and the applicable administrator permissions for console or operations work.
 
 ## Integration order
 
-Get the target tenant key from **Settings → Session Intake → Runtime Push** and choose a stable `user_id`. Send the [minimal request](../api/01-session-ingest.md#minimal-request), then use the Session ID on the same page to verify archival. Add Skill pull, Context, or Replay as needed.
+Get the target tenant key from **Settings → Integration Center → Runtime Push** and choose a stable `user_id`. Send the [minimal request](../api/01-session-ingest.md#minimal-request), then use the Session ID on the same page to verify archival. Add Skill pull, Context, or Replay as needed.
 
 ## Schemas
 

@@ -7,6 +7,7 @@ import click
 import httpx
 
 from ..bootstrap import load_bootstrap
+from .http import api_base_url, api_verify
 
 
 @click.group()
@@ -16,7 +17,7 @@ from ..bootstrap import load_bootstrap
 def skills(ctx, tenant, url):
     """Inspect the selected tenant Skill library."""
     config = load_bootstrap()
-    ctx.obj = {"tenant": tenant, "url": url or f"http://127.0.0.1:{config.proxy_port}", "config": config}
+    ctx.obj = {"tenant": tenant, "url": api_base_url(config, url), "config": config}
 
 
 @skills.command("list")
@@ -35,6 +36,7 @@ def skills_pull(ctx, user_id):
     if not token:
         raise click.ClickException("TEAMEVOLVER_TENANT_TOKEN is required")
     response = httpx.get(ctx.obj["url"] + "/sync/skills", params={"user_id": user_id},
+                         verify=api_verify(ctx.obj["config"], ctx.obj["url"]),
                          headers={"Authorization": f"Bearer {token}"}, timeout=20)
     response.raise_for_status()
     cache = SkillRuntimeCache(ctx.obj["config"].skills_runtime_cache_dir)

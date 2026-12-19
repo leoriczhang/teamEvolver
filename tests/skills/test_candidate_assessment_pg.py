@@ -161,8 +161,8 @@ def test_failed_automatic_publication_keeps_reviewable_candidate_and_original_ch
 
 def test_experience_note_publishes_only_after_same_revision_review(pg_env, tmp_path, monkeypatch):
     repository = SkillLibraryRepository(pg_env.tx)
-    entry = _skill_md("demo", "Use the normal workflow.\n\nFor optional notes, see `References/Experience/`.")
-    path = "References/Experience/usage.md"
+    entry = _skill_md("demo", "Use the normal workflow.\n\nFor optional notes, see `references/experience/`.")
+    path = "references/experience/usage.md"
     note = b"# Optional technique\nUse a sample for long drafts."
     _run(pg_env, "default", lambda conn: repository.commit_bundle(
         conn, tenant_id="default", name="demo", bundle={"SKILL.md": entry},

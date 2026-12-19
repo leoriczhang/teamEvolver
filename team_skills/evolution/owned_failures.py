@@ -5,7 +5,7 @@ import re
 from collections import defaultdict
 
 from team_skills.evolution.session_processing import independent_session_id
-from teamEvolver.prompt_runtime import selected as selected_prompt
+from team_skills.prompt_studio.catalog import effective_prompt
 from teamEvolver.prompts.skills.failure_repair import OWNED_FAILURE_SYSTEM
 
 _FRAME = re.compile(r'(?m)^\s*File "([^"]+)", line \d+')
@@ -81,7 +81,7 @@ async def plan_owned_failure(llm, name, current, findings, *, call_options, trac
     if not selected or sum(map(len, selected.values())) > 60_000:
         return None
     raw = await llm.chat([
-        {"role": "system", "content": selected_prompt("failure_repair", OWNED_FAILURE_SYSTEM)},
+        {"role": "system", "content": effective_prompt("failure_repair", OWNED_FAILURE_SYSTEM)},
         {"role": "user", "content": json.dumps(
             {"skill": name, "repeated_failures": findings, "current_files": selected,
              **({"ma_prompt_context": source_prompt_context} if source_prompt_context else {})}, ensure_ascii=False)},

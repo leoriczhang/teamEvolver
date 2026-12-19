@@ -2,8 +2,15 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 from team_skills.library.cache import SkillRuntimeCache
 from teamEvolver.config_runtime import ConfigRepository
+
+
+def stub_app_transaction():
+    """Provide the schema used at app construction, without a query interface."""
+    return SimpleNamespace(pool=SimpleNamespace(schema="test_schema"))
 
 
 class _Registry:

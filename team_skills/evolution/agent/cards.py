@@ -90,19 +90,24 @@ def _evidence_flags(session: dict) -> str:
 
 def build_session_index(sessions: list[dict], max_sessions: int = 200) -> str:
     """One dense line per session; full bodies load via ``read_session``."""
+    from team_skills.evolution.session_processing import independent_session_id
     lines = [
         f"## Session evidence index ({len(sessions)} sessions)",
         "",
         "每行一个会话的紧凑索引。user-N 只在本组内标记同一用户；缺少标记的会话不能用于确认用户独立性。"
         "用 read_session(part=user_turns) 查看需求变化，用 trajectory / tail / full 核对执行与产出。",
+        "conversation-N 相同即同一原会话的不同片段：连起来判断业务目标，不算多个独立任务。",
         "",
     ]
     user_refs: dict[str, int] = {}
+    conversations: dict[str, int] = {}
     for session in sessions[:max_sessions]:
         session_id = str(session.get("session_id") or "?")
         entry = f"- `{session_id}`"
         if alias := str(session.get("user_alias") or "").strip():
             entry += f" | user-{user_refs.setdefault(alias, len(user_refs) + 1)}"
+        if parent := independent_session_id(session):
+            entry += f" | conversation-{conversations.setdefault(parent, len(conversations) + 1)}"
         gist = _gist(session)
         if gist:
             entry += f" | gist: {gist}"
@@ -238,6 +243,10 @@ def build_round1_user_msg(
     )
 
     parts: list[str] = []
+    if catalog := (evolution_context or {}).get("routing_catalog"):
+        parts.append(json.dumps({"routing_catalog": catalog}, ensure_ascii=False))
+    if history := (evolution_context or {}).get("routing_history"):
+        parts.append(json.dumps({"confirmed_consolidations": history}, ensure_ascii=False))
     if methods := methodology_card(evolution_context):
         parts.append(methods)
     if notes := (evolution_context or {}).get("experience_inputs"):

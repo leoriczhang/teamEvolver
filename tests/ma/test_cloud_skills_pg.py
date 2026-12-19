@@ -205,10 +205,10 @@ def test_independent_experience_cloud_readback_preserves_formal_candidate(pg_env
         token = set_current_tenant(TenantContext(tenant))
         try:
             remote = NativeSkills()
-            remote.archives[2] = skill_zip(body="Cloud latest\n\nOptional reference: References/Experience/\n")
+            remote.archives[2] = skill_zip(body="Cloud latest\n\nOptional reference: references/experience/\n")
             services, ma, _ = await setup(pg_env, remote)
             library, candidates = SkillLibraryRepository(pg_env.tx), CandidateRepository(pg_env.tx)
-            path = "References/Experience/preview.md"
+            path = "references/experience/preview.md"
             async with skill_scope(services, tenant):
                 async with pg_env.tx.tenant_tx(tenant) as conn:
                     head, baseline = await library.read_current_bundle(conn, name)

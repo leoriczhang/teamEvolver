@@ -29,13 +29,17 @@ def create_router(services):
         description="用外部会话标识 external_id 和用户标识 user_id 查询对应的接入记录。",
     )
     async def push_status(request: Request, external_id: str, user_id: str):
-        require_tenant_admin(getattr(request.state, "console_user", None))
+        if getattr(request.state, "tenant_source", "") not in {"client", "token"}:
+            require_tenant_admin(getattr(request.state, "console_user", None))
         tenant_id = current_tenant_id()
         try:
             normalized_user_id = normalize_user_id(user_id)
             tenant_user_session_id(tenant_id, normalized_user_id, external_id)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
+        if (getattr(request.state, "tenant_source", "") == "client"
+                and normalized_user_id != getattr(request.state, "agent_user_id", None)):
+            raise HTTPException(403, "CLIENT_USER_MISMATCH")
         async with tx.tenant_tx(tenant_id) as conn:
             items = await SessionIngestionRepository(tx).push_status(
                 conn, tenant_id=tenant_id, external_id=external_id, user_id=normalized_user_id,

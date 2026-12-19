@@ -1,9 +1,12 @@
 import { useState } from "react";
 import { api, ApiError } from "@/api/client";
+import { AgentRuntimeMark, agentRuntimeLabel, teConnectRuntimeIds } from "@/components/AgentRuntimeMark";
 import { Panel, Pill } from "@/components/common";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import TenantKeyViewer from "@/features/tenants/TenantKeyViewer";
+import AgentConnectionKey from "./AgentConnectionKey";
+import ConnectedAgents from "./ConnectedAgents";
 
 type Receipt = { ingestion_id: string; external_id: string; status: string; session_id: string | null; original: boolean };
 const statusLabels: Record<string, string> = {
@@ -11,7 +14,7 @@ const statusLabels: Record<string, string> = {
   failed: "处理失败", skipped: "已跳过", duplicate: "重复上报",
 };
 
-export default function RuntimeIntake({ tenantId }: { tenantId: string }) {
+export default function RuntimeIntake({ tenantId, currentUserId }: { tenantId: string; currentUserId?: string }) {
   const [sessionId, setSessionId] = useState("");
   const [userId, setUserId] = useState("");
   const [items, setItems] = useState<Receipt[]>([]);
@@ -49,7 +52,21 @@ export default function RuntimeIntake({ tenantId }: { tenantId: string }) {
     try { await navigator.clipboard.writeText(example); setCopied(true); }
     catch { setCopied(false); }
   }
-  return <div className="mx-auto max-w-[1100px] space-y-5 p-5">
+  return <div className="mx-auto max-w-[1170px] space-y-5 px-5 pb-5 pt-2.5">
+    <div className="space-y-2.5">
+      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1.5 px-1 py-0.5 text-xs leading-4">
+        <h2 id="supported-agent-runtimes" className="shrink-0 font-medium text-muted-foreground">支持的智能体</h2>
+        <ul aria-labelledby="supported-agent-runtimes"
+          className="flex min-w-0 flex-[1_1_22rem] flex-wrap gap-x-1.5 gap-y-1.5">
+          {teConnectRuntimeIds.map(runtime => <li key={runtime} className="inline-flex items-center gap-[3px] whitespace-nowrap">
+            <AgentRuntimeMark runtime={runtime} size="xs" />
+            <span>{agentRuntimeLabel(runtime)}</span>
+          </li>)}
+        </ul>
+      </div>
+      <ConnectedAgents tenantId={tenantId} currentUserId={currentUserId} />
+    </div>
+    <AgentConnectionKey key={tenantId} tenantId={tenantId} />
     <Panel title="接入凭证">
       <div className="p-4 text-sm">
         <p>用当前租户 Key 鉴权，在请求中传入稳定的 <code>runtime_context.user_id</code>。无需注册 Agent。</p>

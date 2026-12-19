@@ -57,6 +57,28 @@ from teamEvolver.prompts.skills.agent import (
 
 logger = logging.getLogger(__name__)
 
+
+def _task_boundary(decision, ctx):
+    from team_skills.evolution.methodology import user_turns
+    boundary = decision.get("task_boundary") or {}
+    if not all(isinstance(boundary.get(key), str) and boundary[key].strip()
+               for key in ("trigger", "deliverable", "acceptance", "why_separate")):
+        return ["create_skill requires task_boundary: trigger, deliverable, acceptance, why_separate"]
+    ids = boundary.get("evidence_session_ids")
+    if not isinstance(ids, list) or not ids or not all(isinstance(i, str) and i in ctx.read_session_ids for i in ids):
+        return ["task_boundary must cite read_session evidence for the independently requested deliverable"]
+    quote = boundary.get("task_quote")
+    if not isinstance(quote, str) or not quote.strip() or not any(
+        quote.strip() in turn["text"] for sid in ids for turn in user_turns(ctx.sessions_by_id.get(sid, {}))
+    ):
+        return ["用 read_session(part=user_turns) 查阅已引来源；task_quote 必须逐字引用说明交付目标的用户原话"]
+    closest = boundary.get("closest_skill")
+    if ctx.stage == "create_skill" and ctx.existing_skill_names and (
+        not isinstance(closest, str) or closest not in ctx.existing_skill_names or closest not in ctx.read_library_names
+    ):
+        return ["Read the closest published Skill and compare absorbing this step before creating a new route"]
+    return []
+
 DEFAULT_MAX_ROUNDS = 12
 DEFAULT_MAX_TOOL_CALLS_PER_ROUND = 8
 PLANNING_FINAL_RESERVE_SECONDS = 120
@@ -168,9 +190,15 @@ def _accept_final(
     unread = sorted(set(ctx.relevant_candidate_ids) - set(ctx.read_candidate_ids))
     if action == DecisionAction.CREATE and unread:
         return None, [READ_EXISTING_CANDIDATES.format(unread=unread)]
-    if action == DecisionAction.CREATE and ctx.candidate_reader and not normalized.get("candidate_distinction"):
+    if action == DecisionAction.CREATE and ctx.relevant_candidate_ids and not normalized.get("candidate_distinction"):
         return None, [CANDIDATE_DISTINCTION_REQUIRED]
+    if action == DecisionAction.CREATE and (errors := _task_boundary(normalized, ctx)):
+        return None, errors
     skill = dict(normalized.get("skill") or {})
+    if stage == "create_skill" and action != DecisionAction.CREATE and not selected and (
+        skill.get("name") not in ctx.existing_skill_names or skill["name"] not in ctx.read_library_names
+    ):
+        return None, ["To improve a published Skill, read its existing entry; a new route requires create_skill"]
     if action == DecisionAction.IMPROVE:
         if not str(skill.get("content") or "").strip():
             # Only fall back to staged content when edits were actually
@@ -309,6 +337,8 @@ async def run_skill_agent(
     recurring = (evolution_context or {}).get(CONTEXT_KEY) or []
     method_sources = {s["session_id"]: s for s in sessions if s.get("session_id")}
     exact_context = {
+        **({"confirmed_consolidations": history} if
+           (history := (evolution_context or {}).get("routing_history")) else {}),
         "candidate_catalog": [
             {key: item.get(key) for key in ("candidate_id", "skill_name", "revision", "status", "scope")}
             for item in catalog
@@ -329,6 +359,9 @@ async def run_skill_agent(
     system = str(system_prompt or "").replace("{skill_name}", skill_name)
     if system:
         system = f"{system}\n\n{appendix}"
+    if stage != "merge":
+        from teamEvolver.prompts.skills.routing import DISCOVERY
+        system += "\n\n" + DISCOVERY
 
     if stage == "merge":
         round1_user = build_merge_card(merge_versions[0], merge_versions[1])

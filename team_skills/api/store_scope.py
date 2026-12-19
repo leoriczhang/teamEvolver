@@ -20,6 +20,9 @@ def install(router, services):
         async def call(request):
             params = request.path_params
             path = request.url.path
+            # Desktop credentials distribute the PG team library, not native MA packages.
+            if path == "/sync/skills" and getattr(request.state, "tenant_source", "") == "client":
+                return await endpoint(request)
             # Candidate lists use persisted review records and local baseline bundles.
             if request.method == "GET" and path in {
                 "/api/skill-candidates", "/api/skill-candidates/release-batch", "/api/skill-evolution/preview",

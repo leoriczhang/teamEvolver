@@ -31,6 +31,7 @@ DEFAULT_SKILLS_CONFIG: dict[str, Any] = {
     "min_group_sessions": 2,
     "min_group_users": 2,
     "evolution_trigger_mode": "manual",
+    "evolution_blacklist_enabled": False,
     "evolution_interval_seconds": 600,
     "experience_trigger_mode": "inherit",
     "experience_interval_seconds": 120,

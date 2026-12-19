@@ -102,7 +102,8 @@ async def evolution_tick(services, *, tenant_id: str) -> dict:
                 or (int(counts["users"] or 0) < min_users
                     and int(counts["anonymous_ma_sessions"] or 0) < max(2, min_sessions))
             ):
-                return {"state": "insufficient_sessions"}
+                from .consolidation import schedule_review
+                return await schedule_review(conn, services, tenant_id, config)
         command_id = "evolve:auto:" + uuid4().hex
         request = {"session_ids": []}
         command, _ = await enqueue_command(
@@ -121,6 +122,7 @@ async def _legacy_counts(conn, schema):
     return await conn.fetchrow(
             "SELECT count(DISTINCT CASE WHEN s.meta->>'ma_parent_session_id' IS NOT NULL "
             "THEN 'ma:'||(s.meta->>'ma_connection_id')||':'||(s.meta->>'ma_parent_session_id') "
+            "WHEN s.meta->>'client_source_id' IS NOT NULL THEN 'client:'||(s.meta->>'client_source_id') "
             "ELSE s.session_id END) AS sessions,count(DISTINCT s.user_id) FILTER "
             "(WHERE s.user_id<>'' AND s.user_id NOT LIKE 'unknown.%' AND "
             "COALESCE(s.meta->>'user_attribution','') NOT IN "

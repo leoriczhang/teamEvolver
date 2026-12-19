@@ -101,7 +101,7 @@ export default function ConnectionForm({ connection, onClose, onSaved, replayInS
         </div>
         {!connection && (tenantKeyStatus === "manual" ? <div className="space-y-1">
           {tenantKeyField()}
-          <p className="text-xs text-muted-foreground">未能自动读取租户 Key，可在「会话接入 → Runtime 主动上报」查看；也可粘贴原 Key。</p>
+          <p className="text-xs text-muted-foreground">未能自动读取租户 Key，可在「接入中心 → Runtime 主动上报」查看；也可粘贴原 Key。</p>
         </div> : <p role="status" className="text-xs text-muted-foreground">
           {tenantKeyStatus === "saved" ? "已读取当前租户 Key，保存时自动复用。" : "正在读取当前租户 Key…"}
         </p>)}

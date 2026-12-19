@@ -9,14 +9,16 @@ Pill,
 import { WorkspaceHero, WorkspaceMetrics } from "@/components/WorkspaceSections";
 import { Button } from "@/components/ui/button";
 import { type EvalResult } from "@/features/replay/api/client";
-import { hydrateCandidates,mergeCandidateFeedback,recordedCandidateEvaluation,recordedStaticValidation,type Candidate,type CandidateFeedback } from "@/features/skills/api/client";
+import { hydrateCandidates,mergeCandidateFeedback,recordedCandidateEvaluation,recordedStaticValidation,type Candidate,type CandidateFeedback,type CandidateRejection } from "@/features/skills/api/client";
 import { runSkillCommand } from "@/features/skills/api/skillJobs";
 import { candidateBaseline } from "@/features/skills/provenance";
 import CandidateFeedbackControls from "@/features/skills/dashboard/CandidateFeedback";
 import CandidateModal from "@/features/skills/dashboard/CandidateModal";
 import ReplayBlockerNotice from "@/features/skills/dashboard/ReplayBlockerNotice";
 import { candidateExperiencePaths } from "@/features/skills/experiencePaths";
+import CandidateRejectDialog from "./CandidateRejectDialog";
 import PublicationRecord from "./PublicationRecord";
+import SkillConsolidation from "./SkillConsolidation";
 import { toastErr,toastOk } from "@/lib/toast";
 import { useCallback,useEffect,useRef,useState,type ReactNode } from "react";
 import { ArrowUpRight, CheckCircle2, ClipboardCheck, FileDiff, FlaskConical, RefreshCw } from "lucide-react";
@@ -311,30 +313,33 @@ export default function CandidateReviewView({ active, canManage = false, initial
     }
   }
 
-  async function rejectCandidate(jobId: string) {
-    if (!window.confirm("确认驳回该候选？候选与评估记录将保留在历史中。")) return;
-    try {
-      const result = await api<{ feedback?: CandidateFeedback }>(
-        `/api/skill-candidates/${encodeURIComponent(jobId)}/reject`,
-        { method: "POST" }
-      );
-      if (result.feedback) handleFeedbackSaved(jobId, result.feedback);
-      toastOk("已驳回候选");
-      if (inDetail) {
-        await loadCandidateDetail(jobId, true);
-        return;
-      }
-      setOpenJobId((cur) => (cur === jobId ? null : cur));
-      setEvalCache((m) => {
-        const n = { ...m };
-        delete n[jobId];
-        return n;
-      });
-      await refresh();
-    } catch (e: any) {
-      toastErr("驳回失败", e.message);
+  const [rejectTarget, setRejectTarget] = useState<Candidate | null>(null);
+  async function rejectCandidate(target: Candidate, feedback: CandidateRejection) {
+    const jobId = target.job_id;
+    const result = await api<{ feedback?: CandidateFeedback }>(
+      `/api/skill-candidates/${encodeURIComponent(jobId)}/reject`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...feedback, candidate_revision: target.candidate_revision }),
+      },
+    );
+    if (result.feedback) handleFeedbackSaved(jobId, result.feedback);
+    toastOk("已驳回候选");
+    if (inDetail) {
+      await loadCandidateDetail(jobId, true);
+      return;
     }
+    setOpenJobId((cur) => (cur === jobId ? null : cur));
+    setEvalCache((m) => {
+      const n = { ...m };
+      delete n[jobId];
+      return n;
+    });
+    await refresh();
   }
+  const rejectDialog = rejectTarget && <CandidateRejectDialog key={rejectTarget.job_id}
+    name={candidateName(rejectTarget)} onClose={() => setRejectTarget(null)}
+    onReject={feedback => rejectCandidate(rejectTarget, feedback)} />;
 
   const showPublications = scope === "published";
   const isHistory = scope !== "open";
@@ -370,9 +375,9 @@ export default function CandidateReviewView({ active, canManage = false, initial
     }}
     onUpdated={handleCandidateUpdated}
     onPublish={async (mode, revision, reason) => { if (openJobId) await validate(openJobId, mode, revision, reason); }}
-    onReject={inDetail && openJobId ? () => rejectCandidate(openJobId) : undefined}
+    onReject={inDetail && openCand ? async () => { setRejectTarget(openCand); } : undefined}
   />;
-  if (inDetail) return detail;
+  if (inDetail) return <>{detail}{rejectDialog}</>;
 
   return (
     <div className="workspace-page candidate-review-page">
@@ -389,6 +394,10 @@ export default function CandidateReviewView({ active, canManage = false, initial
         </div>}
         {!showPublications && onOpenHistory && <Button variant="ghost" size="sm" onClick={onOpenHistory}>候选回放记录<ArrowUpRight size={14} aria-hidden="true" /></Button>}
       </div>
+      {!showPublications && canManage && <SkillConsolidation onReady={id => {
+        setScope("open"); setPage(1);
+        if (onSelectCandidate) onSelectCandidate(id, "open"); else openCandidate(id);
+      }} />}
       {!showPublications && <WorkspaceMetrics label="候选评审统计" items={[
         { label: isHistory ? "历史候选" : "待处理候选", value: total, Icon: FileDiff },
         { label: isHistory ? "已发布" : "已完成评估", value: isHistory ? published : evaluated, Icon: FlaskConical },
@@ -479,7 +488,7 @@ export default function CandidateReviewView({ active, canManage = false, initial
                               </Button>
                               <Button size="sm" onClick={() => openCandidate(c.job_id)}>查看回放并发布</Button>
                               {!busy && <ReplayBlockerNotice blockers={c.replay_blockers} />}
-                              <Button disabled={busy} variant="ghost" className="text-destructive" size="sm" onClick={() => rejectCandidate(c.job_id)}>驳回</Button>
+                              <Button disabled={busy} variant="ghost" className="text-destructive" size="sm" onClick={() => setRejectTarget(c)}>驳回</Button>
                             </>
                           )}
                         </footer>
@@ -494,6 +503,7 @@ export default function CandidateReviewView({ active, canManage = false, initial
       </Panel>
 
       {!onSelectCandidate && detail}
+      {rejectDialog}
     </div>
   );
 }

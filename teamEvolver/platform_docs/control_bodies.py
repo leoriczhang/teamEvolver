@@ -38,6 +38,11 @@ CAPACITY = {
 }
 
 BODIES = {
+    "POST /api/client-credentials": obj(
+        "label token_hash", label="用于识别本机或工作环境的名称。",
+        token_hash=field("string", "客户端生成的高熵 Token 对应的 SHA-256 十六进制摘要。", pattern="^[a-f0-9]{64}$"),
+        days=field("integer", "有效期天数，默认 90 天。", minimum=1, maximum=90),
+    ),
     "POST /api/auth/bootstrap": obj(**AUTH, display_name="首位管理员显示名称。", email="管理员邮箱。"),
     "POST /api/auth/login": {**obj("password", **AUTH), "anyOf": [{"required": ["username"]}, {"required": ["id"]}]},
     "POST /api/auth/register": {

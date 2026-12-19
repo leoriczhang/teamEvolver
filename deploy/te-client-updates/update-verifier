@@ -1,0 +1,6 @@
+#!/bin/sh
+# Scope the private HTTPS origin's certificate to this verifier subprocess.
+set -eu
+verifier_bin=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+export SSL_CERT_FILE="$verifier_bin/../origin.crt"
+exec "$verifier_bin/python" "$@"

@@ -190,6 +190,9 @@ CREATE_FINAL_SCHEMA = """{"type": "final", "decision": {
     ]
   },
   "rationale": "<为什么要创建这个 Skill>",
+  "task_boundary": {"trigger": "<独立任务>", "deliverable": "<最终交付物>", "acceptance": "<验收>",
+                    "why_separate": "<已有入口为什么无法吸收>", "closest_skill": "<最接近的线上名称或空>",
+                    "task_quote": "<交付目标的用户原话>", "evidence_session_ids": ["<已读来源 ID>"]},
   EVIDENCE
 }}
 

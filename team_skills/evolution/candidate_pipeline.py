@@ -127,6 +127,9 @@ async def submit_validation(conn, services, *, tenant_id: str, candidate_id: str
     repo._check_revision(item, expected)
     if item["status"] != "open":
         raise CandidateStateError("candidate is already validating or processed")
+    if item["detail"].get("routing_merge"):
+        from team_skills.evolution.consolidation import check_sources
+        await check_sources(conn, services.tx, item)
     selection = item["detail"].get("change_selection") or {}
     review = item["evaluation"] or {}
     if (confirmation and selection
@@ -635,11 +638,16 @@ async def publish_candidate(conn, task, services, p, item, bundle, verdict, *, s
         publication["verification"] = "experience_checked"
     decision["publication"] = publication
     mutation_id = f"candidate:{p['candidate_id']}:r{p['revision']}:{task.task_id}"
+    routing_metadata = {}
+    if item["detail"].get("routing_merge"):
+        from team_skills.evolution.consolidation import retire_sources
+        routing_metadata["routing_decision"] = await retire_sources(
+            conn, services.tx, task.tenant_id, item, p["actor"], mutation_id)
     commit = await SkillLibraryRepository(services.tx).commit_bundle(
         conn, tenant_id=task.tenant_id, name=p["skill_name"], bundle=bundle,
         mutation_id=mutation_id, limits=SkillsModuleConfig(p["config_revision"], p["config"]).bundle_limits,
         actor=p["actor"], source="candidate-review", base_version=p["base_version"],
-        metadata={"candidate_id": p["candidate_id"], "revision": p["revision"],
+        metadata={**routing_metadata, "candidate_id": p["candidate_id"], "revision": p["revision"],
                   "publication_target": p.get("publication_target"),
                   "validation_method": "operator_override" if forced else replay["validation_method"],
                   **({"operator_replay_skipped": True, "operator_decision": p["operator_decision"]}
@@ -650,6 +658,8 @@ async def publish_candidate(conn, task, services, p, item, bundle, verdict, *, s
                   "publication": publication, "user_modified": publication["origin"] != "te_original"},
     )
     result = {**commit.to_response(), "status": commit.status, "accepted": True, **decision}
+    if routing_metadata and commit.status == "accepted":
+        raise CandidateStateError("归并目标已切换到云端绑定；未变更团队目录")
     await repo.transition(
         conn, tenant_id=task.tenant_id, candidate_id=p["candidate_id"],
         to_status="validating" if commit.status == "accepted" else "published",

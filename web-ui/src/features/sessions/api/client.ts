@@ -11,6 +11,7 @@ export interface PageResponse<T> {
 }
 
 export interface SessionMeta {
+  runtime_type?: string;
   user_id?: string;
   user_attribution?: string;
   session_id?: string;
@@ -20,6 +21,7 @@ export interface SessionMeta {
 
 export interface LedgerRow {
   session_id: string;
+  source?: string;
   title?: string;
   user_alias?: string;
   /** Adapter-extracted business meta (user_id / session_id / trace_id). */

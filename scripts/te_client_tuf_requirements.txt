@@ -1,0 +1,4 @@
+# Install only in an isolated verifier/signer environment. The portable client
+# does not install these dependencies, and never uses pip during update checks.
+tuf==6.0.0
+securesystemslib[crypto]==1.4.0

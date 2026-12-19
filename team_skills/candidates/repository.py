@@ -272,6 +272,18 @@ class CandidateRepository:
             out.append(item)
         return out
 
+    async def rejection_sources(self, conn: Any, tenant_id: str) -> list[dict[str, Any]]:
+        rows = await conn.fetch(
+            f"SELECT e.candidate_id, e.revision AS candidate_revision, c.skill_name, e.detail->'rejection' AS feedback "
+            f"FROM {self._schema}.skill_candidate_events e "
+            f"JOIN {self._schema}.skill_candidates c USING (tenant_id, candidate_id) "
+            "WHERE e.tenant_id=$1 AND e.kind='transition' AND e.to_status='rejected' "
+            "AND e.detail ? 'rejection' AND e.detail #>> '{rejection,category}' IS DISTINCT FROM 'deferred' "
+            "ORDER BY e.created_at DESC, e.candidate_id, e.seq DESC LIMIT 50",
+            tenant_id,
+        )
+        return [{**dict(row), "feedback": _loads(row["feedback"])} for row in rows]
+
     # -- write helpers ----------------------------------------------------- #
 
     async def _event(
@@ -440,6 +452,10 @@ class CandidateRepository:
         actor: str,
     ) -> dict[str, Any]:
         candidate_id = item["candidate_id"]
+        if item["detail"].get("routing_merge") and actor in {
+            "evolution", "experience-distillation", BASELINE_FUSION_ACTOR,
+        }:
+            raise CandidateStateError("已有待审归并；请先发布或驳回，避免覆盖归并范围")
         if actor == "evolution" and int(item["base_version"]) != int(base_version):
             raise CandidateStateError("candidate baseline changed; archive the old package before evolving")
         if item["status"] == "validating" and actor == "evolution":
@@ -603,6 +619,7 @@ class CandidateRepository:
                 k: v for k, v in {
                     "verdict": verdict, "reason": reason, "published_version": published_version,
                     "mutation_id": mutation_id, "validate_task_id": validate_task_id,
+                    "rejection": (decision or {}).get("rejection") if to_status == "rejected" else None,
                 }.items() if v not in (None, "")
             },
         )

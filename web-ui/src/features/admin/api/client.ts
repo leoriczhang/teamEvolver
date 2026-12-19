@@ -38,6 +38,15 @@ export interface ImportAccountUsersResp {
   missing: string[];
 }
 
+export interface AgentConnection {
+  runtime: string;
+  username: string;
+  machine?: string;
+  project?: string;
+  connected_at?: string;
+  last_seen_at?: string;
+}
+
 export interface UserProfile {
   id: string;
   display_name?: string;
@@ -50,6 +59,8 @@ export interface UserProfile {
   capabilities?: string[];
   password?: string;
   password_set?: boolean;
+  agent_identities?: Record<string, string>;
+  agent_connections?: AgentConnection[];
   personal_space?: SkillSpaceConfig;
   team_space?: SkillSpaceConfig;
   created_at?: string;

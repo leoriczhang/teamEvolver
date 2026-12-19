@@ -6,7 +6,7 @@ Say your teammates use MA to write weekly reports and twice have to ask which ta
 
 1. [Start the console](./01-quickstart.md), select the tenant, and configure the analysis model and connection as described in [MA Integration](../agent-integrations/02-managed-agents.md).
 2. Complete tasks in MA as usual. Keep the follow-up questions, corrections and final results. Wait for the Sessions and their threads to finish.
-3. Check **Session Intake → MA Collection → Session Collection**, then confirm the archived Sessions, actual Skill versions and rework turns in **Evolution → Sessions**. Collect a missing Session by its original ID if needed.
+3. Check **Integration Center → MA Collection → Session Collection**, then confirm the archived Sessions, actual Skill versions and rework turns in **Evolution → Sessions**. Collect a missing Session by its original ID if needed.
 
 ## Generate and validate a Candidate
 
@@ -16,4 +16,4 @@ Say your teammates use MA to write weekly reports and twice have to ask which ta
 
 ## Publish and verify the version
 
-After publishing based on the current validation result, verify the version and status in **Evolution → Publication History**, then confirm the version attached to the target member in **Session Intake → MA Collection → Members and Skills**. Start a new weekly report and check that important figures have verifiable sources. Historical Sessions retain their original configuration.
+After publishing based on the current validation result, verify the version and status in **Evolution → Publication History**, then confirm the version attached to the target member in **Integration Center → MA Collection → Members and Skills**. Start a new weekly report and check that important figures have verifiable sources. Historical Sessions retain their original configuration.

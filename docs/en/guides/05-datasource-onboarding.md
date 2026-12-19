@@ -5,7 +5,7 @@ If Sessions already live in Doris or Langfuse, connect a data source Adapter to 
 ## Bind and verify
 
 1. Configure and test the analysis model in the target tenant. Have an operator provide the upstream credentials to the Worker. Langfuse pulls use `LANGFUSE_PULL_*`, separate from the settings for sending TE traces to Langfuse. See the [environment template](../../../.env.example).
-2. In **Settings → Session Intake → Data Source Pull**, select and bind a saved Adapter version. For a first connection, start with the [Doris template](../../../session_ingestion/adapters/example-doris.py) or [Langfuse template](../../../session_ingestion/adapters/example-langfuse.py). Fill in upstream connection settings and enable the Adapter in `SOURCE`, then save the version using the table below.
+2. In **Settings → Integration Center → Data Source Pull**, select and bind a saved Adapter version. For a first connection, start with the [Doris template](../../../session_ingestion/adapters/example-doris.py) or [Langfuse template](../../../session_ingestion/adapters/example-langfuse.py). Fill in upstream connection settings and enable the Adapter in `SOURCE`, then save the version using the table below.
 3. Test the connection, then preview a short time window. Verify Sessions, users, tool calls and Skills before pulling.
 4. Wait for the Worker and confirm archived Sessions under **Evolution → Sessions**. Then optionally set the daily pull time and timezone on the data source page.
 

@@ -7,6 +7,7 @@ request authorization is installed by the shared HTTP runtime."""
 from __future__ import annotations
 
 import asyncio
+import re
 import uuid
 from typing import Any
 
@@ -58,7 +59,10 @@ def create_router(services=None, *, lifecycle=None, **kwargs) -> APIRouter:
     ``console_sessions`` (:class:`ConsoleSessionManager`). Without them the
     factory returns a valid empty router (offline route inspection).
     """
+    from .agent_connect import create_router as agent_connect_router
+
     router = APIRouter(tags=["admin"])
+    router.include_router(agent_connect_router())
     extras = getattr(services, "extras", None) or {}
     config = extras.get("config")
     sessions: ConsoleSessionManager | None = extras.get("console_sessions")
@@ -73,11 +77,15 @@ def create_router(services=None, *, lifecycle=None, **kwargs) -> APIRouter:
 
     _register_auth_routes(router, config, sessions, _tenant_registry_provider(extras, config))
     _register_users_routes(router, config, sessions, _effective_config)
+    _register_agent_user_routes(router, config, _effective_config)
     _register_openviking_account_routes(router, config, _effective_config)
     _register_publish_request_routes(router, config)
     _register_identity_member_routes(router, config, _tenant_registry_provider(extras, config))
     if extras.get("config_repo"):
+        from .client_credentials import create_router as client_credentials_router
         from .settings import create_router as settings_router
+
+        router.include_router(client_credentials_router(services))
         router.include_router(settings_router(services))
     return router
 
@@ -510,6 +518,168 @@ def _register_users_routes(router: APIRouter, config, sessions, effective_config
 # --------------------------------------------------------------------------- #
 # OpenViking accounts (/api/openviking-accounts*)
 # --------------------------------------------------------------------------- #
+
+
+def _register_agent_user_routes(router: APIRouter, config, effective_config) -> None:
+    """Self-registration for coding Agent users authenticated with a tenant Key."""
+
+    @router.post(
+        "/internal/agents/users/register",
+        summary="用租户 Key 自助注册 Agent 用户",
+        description=(
+            "使用 tevt_ 租户 Key 为当前租户创建或关联一个普通用户并加入租户，"
+            "无需管理员预先在控制台注册；已有成员关系不会重复创建，被停用的用户或成员关系会被拒绝。"
+        ),
+    )
+    async def agent_register_user(body: dict[str, Any], request: Request):  # noqa: ANN202
+        from ...security.agent_principal import normalize_user_id
+
+        if getattr(request.state, "tenant_source", "") != "token":
+            raise HTTPException(status_code=401, detail="TENANT_TOKEN_REQUIRED")
+        raw_user = body.get("user_id") if isinstance(body, dict) else None
+        try:
+            user_id = normalize_user_id(raw_user)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if _slug(user_id) != user_id:
+            raise HTTPException(status_code=400, detail="USER_ID_INVALID")
+        display_name = str(body.get("display_name") or user_id).strip()[:160] or user_id
+        password = ""
+        if body.get("password") is not None:
+            password = str(body.get("password") or "")
+            if password and not 8 <= len(password) <= 128:
+                raise HTTPException(status_code=400, detail="PASSWORD_INVALID")
+        tenant_id = current_tenant_id()
+        cfg = effective_config()
+        store = IdentityStore(config)
+        now = _now()
+        raw_runtimes = body.get("runtimes") if isinstance(body.get("runtimes"), list) else []
+        runtimes: list[str] = []
+        for item in raw_runtimes[:10]:
+            runtime = str(item or "").strip().lower()
+            if re.fullmatch(r"[a-z][a-z0-9-]{0,48}", runtime) and runtime not in runtimes:
+                runtimes.append(runtime)
+        project_name = str(body.get("project") or "").strip()[:160]
+        connection_username = str(body.get("username") or user_id).strip()[:200] or user_id
+        machine = str(body.get("machine") or "").strip()[:200]
+
+        def merged_connections(existing: dict[str, Any] | None) -> list[dict[str, Any]]:
+            current: dict[tuple[str, str], dict[str, Any]] = {}
+            legacy: list[dict[str, Any]] = []
+            for item in (existing or {}).get("agent_connections") or []:
+                if not isinstance(item, dict) or not item.get("runtime"):
+                    continue
+                row = dict(item)
+                row_machine = str(row.get("machine") or "").strip()
+                if row_machine:
+                    current[(str(row.get("runtime")), row_machine)] = row
+                else:
+                    legacy.append(row)
+            for runtime in runtimes:
+                old = current.get((runtime, machine))
+                if old is None:
+                    for index, row in enumerate(legacy):
+                        if str(row.get("runtime") or "") != runtime:
+                            continue
+                        if machine and str(row.get("username") or "") != connection_username:
+                            continue
+                        old = legacy.pop(index)
+                        break
+                old = old or {}
+                current[(runtime, machine)] = {
+                    "runtime": runtime,
+                    "username": connection_username,
+                    "machine": machine,
+                    "project": project_name or str(old.get("project") or ""),
+                    "connected_at": old.get("connected_at") or now,
+                    "last_seen_at": now,
+                }
+            return list(current.values()) + legacy
+
+        def ensure_account(data):
+            for existing in data.get("users") or []:
+                if str(existing.get("id") or "") == user_id:
+                    if str(existing.get("status") or "active") != "active":
+                        raise HTTPException(status_code=403, detail="USER_DISABLED")
+                    if runtimes:
+                        existing = _upsert_user(
+                            data,
+                            {"id": user_id, "agent_connections": merged_connections(existing)},
+                            config=cfg,
+                        )
+                    return existing, False
+            payload = {"id": user_id, "display_name": display_name, "role": "user",
+                       "agent_connections": merged_connections(None)}
+            if password:
+                payload["password"] = password
+            user = _upsert_user(data, payload, config=cfg)
+            return user, True
+
+        user, created = await asyncio.to_thread(
+            store.edit_users, ensure_account, actor="agent-self-register",
+            action="user.agent_register",
+        )
+        memberships = await asyncio.to_thread(store.memberships, user_id=user_id, tenant_id=tenant_id)
+        if any(str(item.get("status") or "") == "active" for item in memberships):
+            membership_created = False
+        elif memberships:
+            raise HTTPException(status_code=403, detail="MEMBERSHIP_DISABLED")
+        else:
+            await asyncio.to_thread(store.set_member, tenant_id, user_id, "member", "active", "agent-self-register")
+            membership_created = True
+        public = _public_user(user, cfg)
+        return JSONResponse(content={
+            "registered": True,
+            "created": created,
+            "membership_created": membership_created,
+            "password_set": bool(public.get("password_set")),
+            "tenant_id": tenant_id,
+            "runtimes": runtimes,
+            "user": public,
+        }, headers={"Cache-Control": "no-store"})
+
+    @router.get(
+        "/api/agent-connections",
+        summary="列出已接入的 Coding Agents",
+        description="返回当前租户的接入 Agent 概况：Runtime 类型、用户名、项目和最近配置时间，不包含凭据或会话内容。",
+    )
+    async def api_agent_connections(request: Request):  # noqa: ANN202
+        tenant_id = current_tenant_id()
+        store = IdentityStore(config)
+        memberships = await asyncio.to_thread(store.memberships, tenant_id=tenant_id)
+        active = {
+            str(item.get("user_id") or ""): item
+            for item in memberships
+            if str(item.get("status") or "") == "active"
+        }
+        data = await asyncio.to_thread(store.load_registry)
+        actor = _request_user(request)
+        view_all = is_platform_admin(actor) or _is_admin_request(request)
+        agents = []
+        for user in data.get("users") or []:
+            uid = str(user.get("id") or "")
+            if uid not in active:
+                continue
+            if not view_all and uid != str(actor.get("id") or ""):
+                continue
+            for connection in user.get("agent_connections") or []:
+                if not isinstance(connection, dict) or not connection.get("runtime"):
+                    continue
+                agents.append({
+                    "user_id": uid,
+                    "display_name": str(user.get("display_name") or uid),
+                    "tenant_role": str(active[uid].get("role") or "member"),
+                    "status": str(user.get("status") or "active"),
+                    "runtime": str(connection.get("runtime") or ""),
+                    "username": str(connection.get("username") or uid),
+                    "machine": str(connection.get("machine") or ""),
+                    "project": str(connection.get("project") or ""),
+                    "connected_at": str(connection.get("connected_at") or ""),
+                    "last_seen_at": str(connection.get("last_seen_at") or ""),
+                })
+        agents.sort(key=lambda item: (item["last_seen_at"], item["user_id"]), reverse=True)
+        return JSONResponse(content={"agents": agents, "count": len(agents)},
+                            headers={"Cache-Control": "no-store"})
 
 
 def _register_openviking_account_routes(router: APIRouter, config, effective_config) -> None:

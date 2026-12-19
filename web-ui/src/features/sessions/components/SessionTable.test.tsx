@@ -1,9 +1,29 @@
 // @vitest-environment jsdom
-import { cleanup,render,screen } from "@testing-library/react";
+import { cleanup,render,screen,within } from "@testing-library/react";
 import { afterEach,expect,test } from "vitest";
 import SessionTable from "./SessionTable";
 
 afterEach(cleanup);
+
+test("shows the recorded runtime in the compact source column and falls back to the recorded intake method", () => {
+  render(<SessionTable compact rows={[
+    { session_id: "desktop-wb", meta: { runtime_type: "workbuddy" }, source: "push" },
+    { session_id: "desktop-dw", meta: { runtime_type: "doubao-work" }, source: "push" },
+    { session_id: "zcode-user", meta: { runtime_type: "zcode" }, source: "push" },
+    { session_id: "kimi-user", meta: { runtime_type: "kimi-code" }, source: "push" },
+    { session_id: "ark", meta: { runtime_type: "managed-agents" }, source: "pull" },
+    { session_id: "older", source: "pull" },
+    { session_id: "unspecified" },
+  ]} />);
+  expect(screen.getByRole("columnheader", { name: "来源" })).toBeTruthy();
+  for (const [id, source] of [
+    ["desktop-wb", "WorkBuddy"], ["desktop-dw", "豆包工作"], ["ark", "方舟 MA"],
+    ["zcode-user", "ZCode"], ["kimi-user", "Kimi Code"],
+    ["older", "数据源拉取"], ["unspecified", "未记录"],
+  ]) {
+    expect(within(screen.getByRole("row", { name: new RegExp(id) })).getByRole("cell", { name: source })).toBeTruthy();
+  }
+});
 
 test("shows the conversation title as the primary label and keeps Session ID as metadata", () => {
   render(

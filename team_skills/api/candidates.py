@@ -44,9 +44,14 @@ from team_skills.library.publication_policy import (
 )
 from team_skills.library.repository import SkillLibraryError, SkillLibraryRepository, SkillNotFound
 from team_skills.library.store import evolution_skill_unmounted, skill_unmounted, snapshot
+from team_skills.prompt_studio import blacklist
 from teamEvolver.admin.authorization import require_tenant_admin
 from teamEvolver.config_runtime import TenantConfigMissing
 from teamEvolver.tenants.registry import current_tenant_id
+
+REJECTION_CATEGORIES = frozenset({
+    "", "insufficient_evidence", "unsuitable_approach", "team_policy", "deferred", "other",
+})
 
 
 def actor(request):
@@ -398,18 +403,28 @@ def create_router(services, **kwargs):
     @router.post(
         "/api/skill-candidates/{candidate_id}/reject",
         summary="驳回候选",
-        description="用 candidate_id 指定无需采纳的改动；成功时返回 rejected 和审阅反馈。",
+        description="驳回候选并可附原因分类和说明；成功时返回 rejected 和审阅反馈。",
     )
     async def reject(candidate_id: str, request: Request):
         reviewer = actor(request)
+        body = await read_json(request)
+        category, reason, revision = body.get("category", ""), body.get("reason", ""), body.get("candidate_revision")
+        if (set(body) - {"category", "reason", "candidate_revision"}
+                or not isinstance(category, str)
+                or category not in REJECTION_CATEGORIES
+                or not isinstance(reason, str) or len(reason) > 2000 or "\0" in reason
+                or (revision is not None and (type(revision) is not int or revision < 1))):
+            raise HTTPException(400, "invalid candidate rejection feedback")
+        rejection = {key: value for key, value in {"category": category, "reason": reason.strip()}.items() if value}
         try:
             async with tx.tenant_tx(current_tenant_id()) as conn:
                 item = await repo.require(conn, candidate_id, for_update=True)
                 if item["status"] != "rejected":
                     item = await repo.transition(
                         conn, tenant_id=current_tenant_id(), candidate_id=candidate_id, to_status="rejected",
-                        actor=reviewer, reason="manual review",
-                        decision={"status": "rejected", "mode": "manual", "accepted": False},
+                        actor=reviewer, reason="manual review", expected_revision=revision,
+                        decision={"status": "rejected", "mode": "manual", "accepted": False,
+                                  **({"rejection": rejection} if rejection else {})},
                     )
                 return {"status": "rejected", "feedback": feedback(item, await repo.events(conn, candidate_id))}
         except SkillLibraryError as exc:
@@ -874,16 +889,23 @@ def create_router(services, **kwargs):
         description="用任务回执中的 job_id 读取 result。若为进化轮次，从 evolutions 查看候选 ID 或跳过原因。",
     )
     async def result(job_id: str, request: Request):
-        if job_id.startswith(("experience:", "daily-report:")):
+        if job_id.startswith(("experience:", "daily-report:", "blacklist-draft:")):
             actor(request)
         async with tx.tenant_tx(current_tenant_id()) as conn:
             command = await EvolutionRepository(tx).command(conn, job_id)
         if command is None:
             raise HTTPException(404, "skill command not found")
-        frozen = (command["payload"].get("config") or {}).get("prompt_snapshot", {})
+        config = command["payload"].get("config") or {}
+        frozen = config.get("prompt_snapshot", {})
+        shared = frozen.get(blacklist.STAGE) if (
+            config.get(blacklist.ENABLED) is True and blacklist.TARGET_STAGES.intersection(frozen)
+            and job_id.startswith(("evolve:", "experience:"))
+        ) else None
         return {"job_id": job_id, "result": command["result"], **({
             "pinned_prompts": {stage: {"version": p["version"], "sha256": p["sha256"]}
-                               for stage, p in frozen.items()}
-        } if frozen else {})}
+                               for stage, p in frozen.items() if stage != blacklist.STAGE or shared}
+        } if frozen else {}), **({
+            "evolution_blacklist": {"version": shared["version"], "sha256": shared["sha256"]}
+        } if shared else {})}
 
     return router

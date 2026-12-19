@@ -8,7 +8,7 @@
 #                                               source-only dependencies keep
 #                                               their locked sdist
 #     requirements.lock, build-requirements.lock
-#     install.sh, container_start.sh
+#     install.sh, container_start.sh, te.pyz, te-connect.zip
 #     manifest.json                             versions + SHA-256 of every file
 #
 # The wheelhouse targets the runtime image (CPython 3.11, manylinux glibc);
@@ -131,6 +131,8 @@ rm -rf "$STAGE_DIR"
 cp "$ROOT_DIR/requirements.lock" "$ROOT_DIR/build-requirements.lock" "$RELEASE_DIR/"
 cp "$ROOT_DIR/cicd_scripts/install.sh" "$ROOT_DIR/container_start.sh" "$RELEASE_DIR/"
 chmod +x "$RELEASE_DIR/install.sh" "$RELEASE_DIR/container_start.sh"
+"$PYTHON_BIN" "$ROOT_DIR/scripts/te_client_zipapp.py" "$RELEASE_DIR/te.pyz" \
+  --skill-zip "$RELEASE_DIR/te-connect.zip" --release "${TE_CLIENT_RELEASE:-0}"
 
 echo "[build] manifest"
 "$PYTHON_BIN" - "$ROOT_DIR" "$RELEASE_DIR" "$TARGET_ARCH" "$RUNTIME_IMAGE" <<'PY'

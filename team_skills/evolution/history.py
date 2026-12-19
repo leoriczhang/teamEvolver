@@ -40,6 +40,8 @@ def feedback(item: dict, events: list[dict]) -> dict:
                     "field": field, "value": changes[field], "actor_id": event["actor"],
                     "actor_name": event["actor"], "at": event["created_at"].isoformat(),
                     "candidate_revision": event["revision"], "version": event["seq"],
+                    **({"rejection": event["detail"]["rejection"]} if field == "rejected"
+                       and event["to_status"] == "rejected" and event["detail"].get("rejection") else {}),
                 })
     return {
         **{key: item[key] for key in ("reviewed", "adopted", "rejected")},
@@ -255,6 +257,8 @@ async def candidate_payload(conn, tx, item: dict, *, compact: bool = False, incl
             }
             payload["replay_sampling"] = frozen.get("replay_sampling") or {}
     if compact:
+        if "routing_merge" in payload:
+            payload["routing_merge"] = {**payload["routing_merge"], "route_checks": []}
         for key in ("bundle_diff", "skill_diff", "file_changes", "candidate_skill", "current_skill",
                     "candidate_skill_md", "current_skill_md"):
             payload.pop(key, None)

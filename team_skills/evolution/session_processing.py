@@ -73,6 +73,9 @@ def independent_session_id(session):
         parent = context.get("source_session_id") or (session.get("meta") or {}).get("ma_parent_session_id")
         if parent:
             return f"ma:{runtime.get('connection_id', '')}:{parent}"
+    source = (session.get("runtime_context") or {}).get("client_source_id")
+    if isinstance(source, str) and len(source) == 64 and all(c in "0123456789abcdef" for c in source):
+        return f"client:{source}"
     return str(session.get("session_id") or "")
 
 

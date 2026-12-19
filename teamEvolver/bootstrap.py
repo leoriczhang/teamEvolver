@@ -24,6 +24,8 @@ ENV_FIELDS = {
     "TEAMEVOLVER_SELF_REGISTRATION_ENABLED": "self_registration_enabled",
     "TEAMEVOLVER_API_PORT": "proxy_port",
     "TEAMEVOLVER_API_HOST": "proxy_host",
+    "TEAMEVOLVER_API_TLS_CERT_FILE": "api_tls_cert_file",
+    "TEAMEVOLVER_API_TLS_KEY_FILE": "api_tls_key_file",
 }
 
 

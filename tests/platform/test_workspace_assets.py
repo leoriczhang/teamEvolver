@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-
 import pytest
 from fastapi.testclient import TestClient
 
@@ -13,6 +11,7 @@ from teamEvolver.config import TeamEvolverConfig
 from teamEvolver.runtime.services import RuntimeServices
 from teamEvolver.storage import LocalObjectStore
 from teamEvolver.tenants.registry import TenantContext
+from tests.support.app import stub_app_transaction
 
 # --------------------------------------------------------------------------- #
 # Faithful in-process tenant registry (postgres mode, no live PG)
@@ -48,16 +47,11 @@ class FakeRegistry:
 # --------------------------------------------------------------------------- #
 
 
-@dataclass
-class _FakeTx:
-    pool: object = None
-
-
 def _build_services(config, registry) -> RuntimeServices:
     from teamEvolver.runtime.repository import ResourceLeaseRepository, WorkerTaskRepository
     from teamEvolver.runtime.tasks import build_task_registry
 
-    tx = _FakeTx()
+    tx = stub_app_transaction()
     return RuntimeServices(
         role="api",
         tx=tx,

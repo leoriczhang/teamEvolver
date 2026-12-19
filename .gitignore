@@ -22,3 +22,11 @@ __pycache__/
 /app.tar
 *.mp4
 *.srt
+
+# Standalone TE client archive (scripts/te_client_zipapp.py)
+/te.pyz
+/te-connect.zip
+
+# Deployment-specific TLS certificate and private key
+/deploy/tls/server.crt
+/deploy/tls/server.key

@@ -52,6 +52,6 @@ From another terminal, check `http://127.0.0.1:52010/readyz` for HTTP 200. Open 
 ## 4. Connect your first real Session
 
 1. In **Platform Administration → Tenants**, create or select a tenant, then switch to it.
-2. In **Settings → Evolution Settings → Evolution Models**, save and successfully test the analysis model before connecting data. For the first MA connection, you can also test the model directly in **Session Intake**.
+2. In **Settings → Evolution Settings → Evolution Models**, save and successfully test the analysis model before connecting data. For the first MA connection, you can also test the model directly in **Integration Center**.
 3. Follow the [MA Skill evolution walkthrough](./02-for-humans-ma-first-evolution.md) for ModelArk, [Session ingestion](../api/01-session-ingest.md) for a custom Agent, or [Data Sources](../guides/05-datasource-onboarding.md) for an existing logging system.
 4. In **Evolution → Sessions**, confirm the Session was analyzed and archived, then follow [Evolution and Publishing](../concepts/02-evolution-loop.md) to inspect Candidates.

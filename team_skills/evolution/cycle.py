@@ -480,7 +480,10 @@ async def _cycle(task, services, p, config, planner, case_synthesizer, payloads,
     if target_skill and not session_groups.get(target_skill):
         raise ValueError("Target Skill has no explicit use in the selected Sessions")
     async with services.tx.tenant_tx(task.tenant_id) as conn:
-        names = [s["name"] for s in await library.list_skills(conn)]
+        heads = await library.list_skills(conn)
+        names = [s["name"] for s in heads]
+        routing_catalog = [{k: h.get(k) for k in ("name", "description")} for h in heads]
+        routing_history = await library.routing_history(conn)
 
     async def library_reader(name):
         async with services.tx.tenant_tx(task.tenant_id) as conn:
@@ -597,6 +600,7 @@ async def _cycle(task, services, p, config, planner, case_synthesizer, payloads,
         planning = group if target_skill else group + [s for s in historical if s["session_id"] not in current_ids]
         context = {
             "pending_candidates": pending_catalog.cards(),
+            "routing_catalog": routing_catalog, "routing_history": routing_history,
             "skill_name": name, "total_evidence_sessions": len(planning),
             "current_session_count": len(group),
             "active_candidate_job_id": live["candidate_id"] if live and not operator_seed else "",
@@ -790,6 +794,7 @@ async def _cycle(task, services, p, config, planner, case_synthesizer, payloads,
                         "rationale": record["rationale"], "session_ids": record["session_ids"],
                         "evidence_classification": result.get("evidence_classification") or {},
                         "agent_audit": result.get("agent_audit") or [],
+                        **({"task_boundary": result["task_boundary"]} if result.get("task_boundary") else {}),
                         "generation": {"actor": "evolution", "command_id": task.task_id},
                         "evolution_context": {k: v for k, v in context.items() if k != "_ma_current_skill_prompt"},
                         "replay_cases": candidate_cases,
@@ -938,11 +943,16 @@ async def _cycle(task, services, p, config, planner, case_synthesizer, payloads,
                     "signal_checkpoint_command": signal_command,
                 },
             )
+        review = {}
+        if not target_skill and not p.get("connection_id") and not config.get("ma_evidence_ranges"):
+            from team_skills.evolution.consolidation import schedule_review
+            review = await schedule_review(conn, services, task.tenant_id, config)
         await repo.finish(conn, task.task_id, {
             **({"confirmed_ranges_applied": True, "ma_evidence_ranges": config.get("ma_evidence_ranges")}
                if config.get("ma_evidence_ranges") else {}),
             "status": "partial" if failed else "completed", "sessions": len(sessions), "evolutions": records,
             "candidates_queued": sum(r["action"] == "candidate_created" for r in records),
+            **({"routing_review_job_id": review["job_id"]} if review.get("job_id") else {}),
             **({"retry_job_id": retry_job_id} if retry_job_id else {}),
         })
     if failed:

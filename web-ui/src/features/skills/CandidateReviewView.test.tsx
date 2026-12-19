@@ -21,6 +21,23 @@ describe("candidate replay state", () => {
     vi.clearAllMocks();
   });
 
+  it("submits the reviewed revision and reason from the rejection dialog", async () => {
+    const candidate = { job_id: "candidate", candidate_revision: 3, skill_name: "demo", review_status: "open" };
+    mocks.api.mockImplementation(async (path: string) =>
+      path.endsWith("/reject") ? {} : { candidates: [candidate] });
+    render(<CandidateReviewView active canManage />);
+    fireEvent.click(await screen.findByRole("button", { name: "驳回" }));
+    const dialog = await screen.findByRole("dialog", { name: "驳回候选" });
+    fireEvent.change(within(dialog).getByLabelText("原因分类（选填）"), { target: { value: "team_policy" } });
+    fireEvent.change(within(dialog).getByLabelText("驳回说明（选填）"), { target: { value: "客户特例不能沉淀为通用步骤" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "确认驳回" }));
+    await waitFor(() => expect(mocks.api).toHaveBeenCalledWith("/api/skill-candidates/candidate/reject", expect.objectContaining({
+      method: "POST",
+      body: JSON.stringify({ category: "team_policy", reason: "客户特例不能沉淀为通用步骤", candidate_revision: 3 }),
+    })));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
   it("does not turn empty published candidate records into failed checks or replay verdicts", async () => {
     const candidate = {
       job_id: "published-candidate", candidate_revision: 2, skill_name: "published-demo",

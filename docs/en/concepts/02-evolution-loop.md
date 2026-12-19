@@ -12,6 +12,12 @@ For API calls and read-back steps, see [Evolve, Evaluate and Publish](../api/05-
 
 ## From Candidate to published version
 
+Discovery requires a trigger, deliverable, acceptance criteria and references to Sessions the planner read. It compares the closest published route before creating a new one. Automatic team-library review can also propose consolidation when the catalog changes, even without new Sessions.
+
+In **Evolution → Candidates → Consolidate team Skills**, select a surviving route, its sources and the reason. Review or edit the proposed Candidate, inspect exclusions and compare model routing for available historical requests before and after the change. Missing examples are not a pass. Publishing switches the team routes and archives the source Candidates together; stale inputs stop the switch. Rejecting leaves the existing routes intact. Historical versions and routing decisions remain available. Native MA cloud bindings are outside this team-library retirement operation.
+
+When rejecting a Candidate, you can add a category and a short note. In **Settings → Evolution Settings → Evolution Pipeline**, tenant administrators can select **Evolution Blacklist** from the editable prompts to draft a shared prompt from recent feedback, review it, and save it as a version. The feature is off by default. Once enabled, new Skill evolution and experience distillation jobs include the selected version in their existing prompts. Disabling the feature or selecting another version affects only newly accepted jobs.
+
 Open **Evolution → Candidates** to inspect sources, file diffs and [validation evidence](./04-true-replay.md). Automatic evolution and automatic publication are separate settings. Check publication results for the version in use.
 
 - **Keep selected changes:** When a pending Candidate has independent change groups, select the ones to keep under **Changes**. Supporting files in the same group stay together. Preview the combined diff, then apply the selection. This saves a new revision of the same Candidate, records the omitted changes, and clears the previous validation. The published Skill stays the same. Validate the new revision before publishing. Candidates without reliable groups are reviewed as a whole.

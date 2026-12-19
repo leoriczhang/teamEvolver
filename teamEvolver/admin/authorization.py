@@ -39,7 +39,8 @@ def require_tenant_admin(user):
 
 
 def control_path(path):
-    return (path in {"/", "/console", "/favicon.ico", "/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json"}
+    return (path in {"/", "/console", "/favicon.ico", "/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json",
+                     "/api/client-credentials/skill-package"}
             or path.startswith(("/assets/", "/docs-assets/"))
             or path.startswith(("/api/auth/", "/api/identity/", "/api/openviking-accounts",
                              "/api/langfuse-tracing-config", "/api/logging/"))
@@ -53,7 +54,7 @@ def control_path(path):
 
 
 def public_path(path):
-    return (path in {"/", "/console", "/health", "/healthz", "/readyz", "/favicon.ico"}
+    return (path in {"/", "/console", "/health", "/healthz", "/readyz", "/favicon.ico", "/api/agent-connect"}
             or path.startswith(("/assets/", "/docs-assets/", "/api/auth/")))
 
 

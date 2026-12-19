@@ -1,4 +1,5 @@
 import { api } from "@/api/client";
+import { MergeSummary } from "../SkillConsolidation";
 import { EntityReferences, SessionReference } from "@/components/EntityReferences";
 import { Empty,InfoTip,ListViewport,PaginationControls,Pill,usePagedItems } from "@/components/common";
 import { ArrowLeft } from "lucide-react";
@@ -396,6 +397,7 @@ export default function CandidateModal({
             </p>
           )}
         </div>
+        {activeCand?.routing_merge && <MergeSummary plan={activeCand.routing_merge} edited={!!activeCand.user_modified} />}
         {activeCand?.rationale && (
           <div>
             <div className="mb-1.5 text-xs font-semibold text-muted-foreground">进化理由</div>

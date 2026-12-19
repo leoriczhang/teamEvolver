@@ -56,6 +56,27 @@ class SessionPayloads:
         self._put(ref, {"session": session})
         return ref, digest
 
+    def replace_payload_session(self, ref, session):
+        """Rewrite an accepted raw payload session in place after security redaction."""
+        document = self._read(ref)
+        if not isinstance(document, dict):
+            raise ValueError("Session payload document is invalid")
+        document["session"] = session
+        raw = json.dumps(document, ensure_ascii=False, sort_keys=True, default=_json_default).encode()
+        store = self._store()
+
+        async def replace(conn):
+            updated = await conn.fetchval(
+                f"UPDATE {store.table} SET content=$3, content_hash=$4, updated_at=now() "
+                "WHERE tenant_id=$1 AND key=$2 RETURNING key",
+                store.tenant_id, store.key(ref), raw, hashlib.sha256(raw).hexdigest(),
+            )
+            if updated is None:
+                raise FileNotFoundError(ref)
+
+        self.tx.run_tenant_tx(store.tenant_id, replace)
+        return session_payload_hash(session)
+
     def _read(self, ref):
         return json.loads(self._store().get_object(ref).read())
 

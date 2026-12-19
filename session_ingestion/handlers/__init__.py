@@ -46,12 +46,16 @@ class SessionIngestionDeps:
     - ``stage_runner`` — normalization, semantic split and LLM-backed analysis.
     - ``adapter_source`` — ``load(adapter_id, revision) -> adapter`` returning a
       pull adapter pinned to an immutable revision.
+    - ``security_audit`` — optional rule + LLM redaction pass over the raw Session
+      before normalization and all later immutable stages.
     """
 
-    def __init__(self, *, payloads: Any, stage_runner: Any, adapter_source: Any = None) -> None:
+    def __init__(self, *, payloads: Any, stage_runner: Any, adapter_source: Any = None,
+                 security_audit: Any = None) -> None:
         self.payloads = payloads
         self.stage_runner = stage_runner
         self.adapter_source = adapter_source
+        self.security_audit = security_audit
 
 
 def _deps(services) -> SessionIngestionDeps:
@@ -104,6 +108,23 @@ async def handle_normalize(task: ClaimedTask, services) -> HandlerResult:
     repo = SessionIngestionRepository(services.tx)
     payload = await _load_payload(deps, task)
     session = await asyncio.to_thread(deps.payloads.get_session, task.payload_ref)
+    if deps.security_audit is not None:
+        try:
+            audited, report = await deps.security_audit(session)
+        except Exception as exc:  # noqa: BLE001 - security pass failure retries the stage
+            await _record_failed(repo, task, "normalize", exc)
+            return HandlerResult.retry(error_code=f"security_audit_failed:{type(exc).__name__}")
+        if report is not None and isinstance(audited, dict):
+            meta = audited.get("meta")
+            if not isinstance(meta, dict):
+                meta = {}
+                audited["meta"] = meta
+            meta["security_audit"] = report.as_dict() if hasattr(report, "as_dict") else report
+        if isinstance(audited, dict):
+            if audited != session:
+                digest = await asyncio.to_thread(deps.payloads.replace_payload_session, task.payload_ref, audited)
+                payload.payload_hash = digest
+            session = audited
     try:
         normalized = await deps.stage_runner.normalize(session, payload=payload)
     except Exception as exc:  # noqa: BLE001 - transient upstream/model errors retry

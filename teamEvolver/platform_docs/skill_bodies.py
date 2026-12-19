@@ -43,6 +43,7 @@ EVOLVE = obj(
     min_group_sessions=number("成组所需最少会话数。"),
     min_group_users=number("成组所需最少用户数。"),
     evolution_trigger_mode=MODE,
+    evolution_blacklist_enabled=flag("为之后受理的进化和经验提炼任务启用共享黑名单提示词。"),
     evolution_interval_seconds=number("自动进化间隔秒数。", minimum=60, maximum=604800),
     experience_trigger_mode="manual、automatic 或 inherit（沿用进化模式）。",
     experience_interval_seconds=number("经验提炼触发间隔秒数。", minimum=30, maximum=604800),
@@ -193,6 +194,9 @@ BODIES = {
     ),
     "POST /api/skills/import": obj("channel", **EXT, conflict="冲突策略：replace、skip 或 error；默认 replace。"),
     "POST /api/skills/export": obj("channel names", **EXT, names=array("从 Skill 库选择的不重复名称。", minItems=1)),
+    "POST /api/skill-consolidation": obj("fingerprint target sources reason",
+        fingerprint="目录返回的指纹。", target=SKILL, sources=array("归入目标的入口名称。", minItems=1),
+        reason="需要归并的业务理由。"),
     "POST /api/skill-evolution/trigger": obj(
         session_ids=IDS,
         reprocess=flag("仅在指定 session_ids 时可重处理历史归档。"),
@@ -236,6 +240,14 @@ BODIES = {
         expected_revision=REV, prompt_only=flag("为 true 只还原提示词，保留阶段模型设置；默认 false。")
     ),
     "POST /api/skill-evolution/prompts/{stage_id}/test": obj("session_id", session_id=SESSION, prompt="测试用提示词。"),
+    "POST /api/skill-evolution/blacklist/draft": obj("expected_revision", expected_revision=REV),
+    "POST /api/skill-candidates/{candidate_id}/reject": obj(
+        candidate_revision=number("刚审阅的候选修订。", minimum=1),
+        category=text("可选的驳回分类。", enum=[
+            "", "insufficient_evidence", "unsuitable_approach", "team_policy", "deferred", "other",
+        ]),
+        reason=text("可选的驳回说明。", maxLength=2000),
+    ),
     "PUT /api/skill-evolution/settings": obj(
         revision=REV,
         evolve={**EVOLVE, "description": "证据、触发、分组与编辑设置。"},

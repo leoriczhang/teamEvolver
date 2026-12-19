@@ -119,12 +119,12 @@ curl -fsS "$url/api/auth/status" | python3.11 -c 'import json,sys; print("需要
 
 模型测试通过后，以管理员身份调用 `POST /api/ma/connections`：请求体 `tenant_token` 填同一租户的 Key，`ma_api_key` 填有权访问所选平台入口 Agent 的 Key。
 
-**交付 UI 时，请直接告诉用户：**「启动控制台不用填模型 Key。先选目标租户，打开『设置 → 会话接入 → MA 自动采集』。在本页选分析模型的平台、保存并测试；看到测试成功后，新建 MA 连接，选 MA 平台并填入口 Agent ID 和 MA Key。租户 Key 由 teamEvolver 自动复用；不要把 Key 发到聊天里。」
+**交付 UI 时，请直接告诉用户：**「启动控制台不用填模型 Key。先选目标租户，打开『设置 → 接入中心 → MA 自动采集』。在本页选分析模型的平台、保存并测试；看到测试成功后，新建 MA 连接，选 MA 平台并填入口 Agent ID 和 MA Key。租户 Key 由 teamEvolver 自动复用；不要把 Key 发到聊天里。」
 
 如果用户选择脚本接入，请让用户把所选 MA 平台的 Key 作为 `MA_API_KEY` 写入私有环境文件（例如 `~/.arkagent/config.env`，权限 `600`），调用接入脚本时用 `--env-file "$HOME/.arkagent/config.env"` 指定。脚本不会自动读取这个路径。其余接入参数见下方手册。
 
 1. 只要求启动 UI：到此完成，无需索要 Key。要求同时接入 MA：从用户指定的部署配置读取入口 Agent ID；若无法唯一确定，交付 UI 后请用户选定。不要用 Key 猜目标，也不要把 Key 写进仓库、命令历史或交付消息。
-2. 在「设置 → 会话接入 → MA 自动采集」等模型测试通过，再新建连接。选择 MA 平台，填连接名称、入口 Agent ID 和该平台的 MA Key；当前租户 Key 由表单读取。Environment ID 可留空，后续从业务 Session 识别。
+2. 在「设置 → 接入中心 → MA 自动采集」等模型测试通过，再新建连接。选择 MA 平台，填连接名称、入口 Agent ID 和该平台的 MA Key；当前租户 Key 由表单读取。Environment ID 可留空，后续从业务 Session 识别。
 3. 点击「保存并发现资源」，等连接显示「运行正常」（`ready`），核对入口及发现的成员。仅保存成功或拿到任务 ID 不能算接入成功。模型分析另需可用的模型 ID 和调用权限；本次 UI/MA 验收不包含分析、OV 归档或 True Replay。
 
 **由部署 Agent 代办时：**先完成上面的租户创建和模型测试，再使用接入脚本。脚本自身不会等待模型测试成功才创建连接。在私有配置目录复制 `examples/managed-agents/generic.json` 为 `ma-validated.json`，移除 `model` 段以保留已验证的配置。准备同一租户的 `MA_TENANT_ID`、`MA_TENANT_KEY`，以及 `MA_CONNECTION_ID`、`MA_ENTRY_AGENT_ID` 和 `MA_API_KEY`。不指定环境或默认用户时，从副本移除 `environment_id`、`default_user_id`。沿用部署时生成的服务 Root Key。

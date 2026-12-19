@@ -9,9 +9,11 @@ from typing import Any, Optional
 from teamEvolver.config import DEFAULT_LLM_MAX_TOKENS
 from teamEvolver.prompts.replay import templates as replay
 from teamEvolver.prompts.sessions import analysis as session_analysis
+from teamEvolver.prompts.skills import blacklist as blacklist_prompts
 from teamEvolver.prompts.skills import evolution as skill_evolution
 
 from ..config import evidence_thresholds
+from . import blacklist
 from .entity_references import entity_reference_addendum, with_entity_references
 from .stages import STAGES
 
@@ -283,6 +285,13 @@ for _stage, _label, _module, _symbol in STAGES:
         "description": _label, "text_only": True,
     }
 
+_STAGE_CATALOG[blacklist.STAGE] = {
+    "id": blacklist.STAGE, "label": "进化黑名单", "module": blacklist_prompts.__name__,
+    "symbol": "DEFAULT", "default": blacklist_prompts.DEFAULT, "injects_shared_blocks": False,
+    "variables": [], "text_only": True,
+    "description": "同一段提示词用于 Skill 进化和参考经验提炼。启用后，新任务会将选用版本附加到原提示词。",
+}
+
 
 def _default_prompt(stage_id: str) -> str:
     entry = _STAGE_CATALOG.get(stage_id)
@@ -349,6 +358,9 @@ def _raw_effective(stage_id: str, config: Any = None) -> tuple[str, bool]:
 
 
 def _expand_shared_blocks(stage_id: str, text: str, config: Any = None) -> str:
+    from .context import settings
+
+    source = config if config is not None else settings() or {}
     text = with_entity_references(stage_id, text)
     entry = _STAGE_CATALOG.get(stage_id) or {}
     if entry.get("injects_shared_blocks"):
@@ -357,16 +369,14 @@ def _expand_shared_blocks(stage_id: str, text: str, config: Any = None) -> str:
         text = _inject_shared_blocks(text)
     text = with_sop_focus(stage_id, text)
     if stage_id in {"evolve_skill", "create_skill"}:
-        from .context import settings
-
-        sessions, users = evidence_thresholds(config if config is not None else settings())
+        sessions, users = evidence_thresholds(source)
         text = text.replace("__MIN_GROUP_SESSIONS__", str(sessions)).replace("__MIN_GROUP_USERS__", str(users))
         # Applies even to custom prompts without shared-block placeholders.
         text += "\n\n" + skill_evolution.EVIDENCE_THRESHOLDS_TEMPLATE.format(
             heading=skill_evolution.EVIDENCE_THRESHOLDS_HEADING, sessions=sessions, users=users,
             method_sessions=max(2, sessions),
         )
-    return text
+    return blacklist.inject(stage_id, text, source, blacklist_prompts.DEFAULT)
 
 
 def with_sop_focus(stage_id: str, text: str) -> str:
@@ -407,7 +417,11 @@ def pin_prompts(config, stages=None):
     if "prompt_snapshot" in config:
         return config
     snapshot = {}
-    for stage in stages or _STAGE_CATALOG:
+    stages = tuple(stages or _STAGE_CATALOG)
+    if (config.get(blacklist.ENABLED) is True and blacklist.STAGE not in stages
+            and blacklist.TARGET_STAGES.intersection(stages)):
+        stages = (*stages, blacklist.STAGE)
+    for stage in stages:
         text = effective_prompt(stage, config=config)
         version = config.get("prompt_active", {}).get(stage, int(stage in config.get("prompt_overrides", {})))
         snapshot[stage] = {"version": version, "sha256": sha256(text.encode()).hexdigest(), "text": text}

@@ -1,0 +1,434 @@
+"""Verify and install released bundles without touching unmanaged or edited Skills."""
+
+import base64
+import hashlib
+import json
+import os
+import re
+import shlex
+import shutil
+import tempfile
+import time
+from pathlib import Path, PurePosixPath
+
+from .local import ClientError, atomic_json, fingerprint, profile_key, read_json
+from .transcripts import obj, text_blocks
+
+NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,127}")
+
+
+def default_skill_dir(runtime):
+    if runtime == "codex":
+        return Path.home() / ".agents" / "skills"
+    if runtime == "claude-code":
+        return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "skills"
+    if runtime == "workbuddy":
+        return Path.home() / ".codebuddy" / "skills"
+    if runtime in {"opencode", "cursor", "qoder", "hermes-agent", "pi-agent", "zcode", "kimi-code"}:
+        from . import native_hooks
+
+        return {"opencode": native_hooks.opencode_home, "cursor": lambda: Path.home() / ".cursor",
+                "qoder": native_hooks.qoder_home, "hermes-agent": native_hooks.hermes_home,
+                "pi-agent": native_hooks.pi_home, "zcode": native_hooks.zcode_home,
+                "kimi-code": native_hooks.kimi_home}[runtime]() / "skills"
+    if runtime == "trae":
+        override = os.environ.get("TRAE_SKILLS_DIR")
+        if override:
+            return Path(override).expanduser()
+        for candidate in (Path.home() / ".trae-cn" / "skills", Path.home() / ".trae" / "skills"):
+            if candidate.exists():
+                return candidate
+        return Path.home() / ".trae-cn" / "skills"
+    raise ClientError("For this runtime, pass its configured Skills directory with --dest")
+
+
+def hash_tree(files):
+    digest = hashlib.sha256()
+    for path, value in sorted(files.items()):
+        digest.update(f"{path}\0{hashlib.sha256(value).hexdigest()}\0{len(value)}\n".encode())
+    return digest.hexdigest()
+
+
+def safe_path(path):
+    if (not isinstance(path, str) or not path or "\\" in path or ":" in path or any(ord(c) < 32 for c in path)
+            or any(s in {"", ".", "..", ".git"} for s in path.split("/"))
+            or PurePosixPath(path).is_absolute()):
+        raise ClientError("Invalid file path in a Skill bundle")
+    return path
+
+
+def unpack(bundle):
+    files, seen = {}, set()
+    try:
+        for record in bundle["files"]:
+            path = safe_path(record["path"])
+            folded = path.casefold()
+            if folded in seen:
+                raise ClientError("Duplicate file path in Skill bundle")
+            seen.add(folded)
+            files[path] = base64.b64decode(record["content_b64"], validate=True)
+        if not files.get("SKILL.md") or not isinstance(bundle["skill_id"], str) or not bundle["skill_id"]:
+            raise ClientError("Skill bundle lacks SKILL.md or identity")
+        if type(bundle["version"]) is not int or bundle["version"] <= 0:
+            raise ClientError("Skill bundle has no released version")
+        if hash_tree(files) != bundle.get("tree_sha256"):
+            raise ClientError("Skill bundle tree hash mismatch")
+    except (KeyError, TypeError, ValueError) as exc:
+        if isinstance(exc, ClientError):
+            raise
+        raise ClientError("Invalid Skill bundle") from exc
+    return files
+
+
+def index_path(profile):
+    return profile_key(profile) / "skills.json"
+
+
+def installed_skills(profile):
+    """List verified installed team Skills (excluding the te-connect entrypoint)."""
+    index = read_json(index_path(profile), {})
+    rows = []
+    for path, item in index.items() if isinstance(index, dict) else ():
+        if not isinstance(item, dict) or item.get("name") == "te-connect":
+            continue
+        target = Path(path)
+        if not target.is_dir() or target.is_symlink() or not (target / "SKILL.md").is_file():
+            continue
+        try:
+            if item.get("tree_sha256") and local_hash(target) != item["tree_sha256"]:
+                continue
+        except (ClientError, OSError):
+            continue
+        rows.append({
+            "name": str(item.get("name") or target.name),
+            "version": item.get("version"),
+            "skill_id": str(item.get("skill_id") or ""),
+            "path": str(target),
+        })
+    return sorted(rows, key=lambda row: (row["name"], row["path"]))
+
+
+def install(profile, skill_root, bundles, *, names=None, preview=False, entrypoint=False, retired=()):
+    from .capture import exclusive
+
+    with exclusive(profile_key(profile) / "skills.lock"):
+        results = _install(profile, skill_root, bundles, names=names, preview=preview, entrypoint=entrypoint)
+        if retired and not names and not entrypoint:
+            results.extend(_retire(profile, skill_root.expanduser().resolve(), bundles, retired, preview))
+        return results
+
+
+def _retire(profile, root, bundles, retired, preview):
+    """Remove only an older, unchanged, receipt-owned installation on explicit retirement."""
+    live = {b["name"] for b in bundles}
+    index = read_json(index_path(profile), {})
+    results = []
+    for row in retired:
+        row = obj(row)
+        name, reason = row.get("name"), row.get("reason")
+        if (not isinstance(name, str) or not NAME.fullmatch(name) or name == "te-connect" or name in live
+                or reason not in ("merged", "deleted") or (reason == "merged" and not row.get("target"))
+                or not isinstance(row.get("skill_id"), str) or not row["skill_id"]):
+            continue
+        target = root / name
+        old = index.get(str(target))
+        if (not old or old.get("name") != name or old.get("skill_id") != row["skill_id"]
+                or not old.get("tree_sha256") or type(old.get("version")) is not int
+                or type(row.get("version")) is not int or not 0 < old["version"] < row["version"]):
+            continue
+        try:
+            changed = target.is_symlink() or (target.exists() and local_hash(target) != old["tree_sha256"])
+        except (OSError, ClientError):
+            changed = True
+        state = "locally_modified" if changed else "would_retire" if preview else "retired"
+        if not changed and not preview:
+            if target.exists():
+                # Unlink the public name first; only delete the tree we have rechecked.
+                work = Path(tempfile.mkdtemp(prefix=".te-retire-", dir=root))
+                moved = work / name
+                try:
+                    target.rename(moved)  # same filesystem as the installed directory
+                    try:
+                        if local_hash(moved) != old["tree_sha256"]:
+                            raise ClientError(f"Skill changed during retirement: {name}")
+                    except BaseException:
+                        if target.exists() or target.is_symlink():
+                            raise ClientError(f"Skill recreated during retirement; preserved original at {moved}")
+                        moved.rename(target)
+                        raise
+                    shutil.rmtree(moved)
+                finally:
+                    if not moved.exists() and not moved.is_symlink():
+                        work.rmdir()
+            index.pop(str(target))
+            atomic_json(index_path(profile), index)
+        results.append({"name": name, "state": state, "version": row["version"], "reason": reason,
+                        **({"target": row["target"]} if reason == "merged" else {})})
+    return results
+
+
+def _looks_like_entrypoint(target):
+    try:
+        header = (target / "SKILL.md").read_text(encoding="utf-8")[:2000]
+    except (OSError, UnicodeError):
+        return False
+    return "name: te-connect" in header
+
+
+def _install(profile, skill_root, bundles, *, names, preview, entrypoint=False):
+    root = skill_root.expanduser().resolve()
+    index = read_json(index_path(profile), {})
+    selected = set(names or [])
+    offered = {}
+    for bundle in bundles:
+        name = obj(bundle).get("name")
+        if not isinstance(name, str) or not NAME.fullmatch(name) or name in offered:
+            raise ClientError("Invalid or duplicate name in released Skill library")
+        offered[name] = bundle
+    if selected - offered.keys():
+        raise ClientError("Requested Skill is not in the published library")
+    plan = []
+    for name, bundle in sorted(offered.items()):
+        if (name == "te-connect" and bundle.get("skill_id") != fingerprint("te-connect")):
+            if name in selected:
+                raise ClientError("te-connect is reserved for the TE client entrypoint")
+            continue
+        if selected and name not in selected:
+            continue
+        target = root / name
+        old = index.get(str(target))
+        same = False
+        allow_unmanaged = False
+        if target.is_symlink():
+            raise ClientError(f"Refusing to replace symlink Skill: {name}")
+        if target.exists():
+            if entrypoint and name == "te-connect":
+                if not target.is_dir() or not _looks_like_entrypoint(target):
+                    raise ClientError(f"Refusing to overwrite unmanaged Skill: {name}")
+                seen = local_hash(target)
+                if not old or seen != old.get("tree_sha256"):
+                    allow_unmanaged = True
+                same = seen == bundle.get("tree_sha256")
+            else:
+                if not old:
+                    raise ClientError(f"Refusing to overwrite unmanaged Skill: {name}")
+                if local_hash(target) != old["tree_sha256"]:
+                    raise ClientError(f"Refusing to overwrite locally changed Skill: {name}")
+                same = all(old.get(k) == bundle.get(k) for k in ("skill_id", "version", "tree_sha256"))
+        plan.append((target, bundle, unpack(bundle), same, allow_unmanaged))
+    results = []
+    for target, bundle, files, same, allow_unmanaged in plan:
+        result = {k: bundle[k] for k in ("name", "skill_id", "version", "tree_sha256")}
+        if not preview and not same:
+            _replace(target, files, expected=index.get(str(target)), allow_unmanaged=allow_unmanaged)
+            index[str(target)] = {**result, "installed_at": time.time()}
+            atomic_json(index_path(profile), index)
+        results.append({**result, "state": "unchanged" if same else "planned" if preview else "installed"})
+    return results
+
+
+def local_hash(target):
+    if not target.is_dir() or target.is_symlink():
+        raise ClientError("Managed Skill directory is missing or is a symlink")
+
+    def fail_read(exc):
+        raise exc
+
+    files, size = {}, 0
+    for parent, dirs, children in os.walk(target, onerror=fail_read):
+        for name in dirs + children:
+            if (Path(parent) / name).is_symlink():
+                raise ClientError("Managed Skill contains a symlink")
+        for name in children:
+            path = Path(parent) / name
+            if not path.is_file():
+                raise ClientError("Managed Skill contains an unsupported file")
+            size += path.stat().st_size
+            if size > 64 * 1024 * 1024 or len(files) >= 1024:
+                raise ClientError("Managed Skill exceeds local limits")
+            files[path.relative_to(target).as_posix()] = path.read_bytes()
+    return hash_tree(files)
+
+
+def _replace(target, files, expected, *, allow_unmanaged=False):
+    target.parent.mkdir(parents=True, exist_ok=True)
+    stage = Path(tempfile.mkdtemp(prefix=".te-skill-", dir=target.parent))
+    try:
+        new, backup = stage / "new", stage / "prior"
+        new.mkdir()
+        for path, data in files.items():
+            output = new / path
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_bytes(data)
+        if target.exists() or target.is_symlink():
+            if expected and not allow_unmanaged and local_hash(target) != expected["tree_sha256"]:
+                raise ClientError(f"Skill changed during sync: {target.name}")
+            if not expected and not (allow_unmanaged and _looks_like_entrypoint(target)):
+                raise ClientError(f"Skill changed during sync: {target.name}")
+            target.rename(backup)
+        try:
+            new.rename(target)
+        except OSError:
+            if backup.exists() and not target.exists():
+                backup.rename(target)
+            raise
+    finally:
+        shutil.rmtree(stage)
+
+
+def _read_path(name, args):
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except ValueError:
+            return None
+    if not isinstance(args, dict):
+        return None
+    tool = name.rsplit(".", 1)[-1].casefold()
+    if tool in {"read", "read_file", "file_read"}:
+        return args.get("file_path") or args.get("path") or args.get("filePath")
+    if tool in {"exec_command", "bash", "shell"}:
+        try:
+            parts = shlex.split(args.get("cmd") or args.get("command") or "")
+        except ValueError:
+            return None
+        if len(parts) == 2 and parts[0] == "cat" and re.fullmatch(r"[\w .@+~/-]+", parts[1]):
+            path = Path(parts[1])
+            if not path.is_absolute() and isinstance(args.get("workdir"), str):
+                path = Path(args["workdir"]) / path
+            return str(path)
+    return None
+
+
+def skill_observer(profile):
+    index = read_json(index_path(profile), {})
+
+    def evidence(turn, name, args, result):
+        if not isinstance(path := _read_path(name, args), str) or Path(path).name != "SKILL.md":
+            return None
+        path = Path(path).expanduser()
+        if not path.is_absolute():
+            path = Path(turn.cwd) / path
+        path = path.resolve()
+        ref = index.get(str(path.parent))
+        if not ref or ref["installed_at"] > turn.start:
+            return None
+        entry = {k: ref[k] for k in ("name", "skill_id")}
+        try:
+            if local_hash(path.parent) != ref["tree_sha256"]:
+                return None
+            expected = path.read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeError, ClientError):
+            return None
+        observed = text_blocks(result)
+        # Claude Read adds line numbers; Codex exec_command may add an output header.
+        observed = re.sub(r"(?m)^\s*\d+\t", "", observed)
+        if "\nOutput:\n" in observed:
+            observed = observed.split("\nOutput:\n", 1)[1]
+        if name.casefold() == "read" and re.match(r"^Read file [^\n]+, lines 1-\d+\n", observed):
+            _, body = observed.split("\n", 1)
+            if all(re.match(r"^\d+: ", line) for line in body.splitlines()):
+                observed = re.sub(r"(?m)^\d+: ", "", body)
+        if expected and observed.strip() == expected:
+            entry["version"] = ref["version"]
+        return entry
+
+    return evidence
+
+
+def fetch(api, profile, skill_root=None, *, names=None, preview=False):
+    from .local import config
+
+    cfg = config(profile)
+    # A managed install is revalidated every time, including local edits and missing files.
+    _, _, payload = api.request("GET", "/sync/skills", query={"user_id": cfg["user_id"]})
+    bundles = obj(payload).get("skills")
+    if not isinstance(bundles, list):
+        raise ClientError("Unexpected Skill catalog response")
+    if skill_root is None:
+        return [{k: bundle[k] for k in ("name", "skill_id", "version", "tree_sha256", "description")}
+                for bundle in bundles]
+    retired = payload.get("retired_skills")
+    if "retired_skills" not in payload:  # Servers predating ordinary deletion notices.
+        legacy = payload.get("retired_by_merge", [])
+        if not isinstance(legacy, list):
+            raise ClientError("Unexpected legacy Skill retirement list")
+        retired = [{**obj(r), "reason": "merged"} for r in legacy]
+    if not isinstance(retired, list):
+        raise ClientError("Unexpected Skill retirement list")
+    return install(profile, skill_root, bundles, names=names, preview=preview, retired=retired)
+
+
+def configured_dests(cfg):
+    """Return the runtime -> Skill directory map saved by configure/UI."""
+    settings = (cfg.get("features") or {}).get("team_skills") or {}
+    if settings.get("mode") == "off":
+        return {}
+    dests = settings.get("dests")
+    if isinstance(dests, dict):
+        chosen = {str(runtime): str(path) for runtime, path in dests.items() if path}
+        if chosen:
+            return chosen
+    if settings.get("dest"):
+        runtimes = cfg.get("runtimes") if isinstance(cfg.get("runtimes"), list) else None
+        runtime = (runtimes or [cfg.get("runtime") or "codex"])[0]
+        return {runtime: str(settings["dest"])}
+    return {}
+
+
+def sync_configured(profile, api, *, now=None, interval=300):
+    """Periodically refresh published team Skills when the profile enables auto sync."""
+    from .local import config
+
+    cfg = config(profile)
+    settings = (cfg.get("features") or {}).get("team_skills") or {}
+    dests = configured_dests(cfg)
+    if settings.get("mode") != "auto" or not dests:
+        return None
+    base = profile_key(profile)
+    state_path = base / "skills-sync.json"
+    now = time.time() if now is None else now
+    state = read_json(state_path, {}) or {}
+    if now - float(state.get("last_attempt") or 0) < interval:
+        return None
+    results = []
+    errors = []
+    per_dest = {}
+    for runtime, dest in dests.items():
+        try:
+            installed = fetch(api, profile, Path(dest))
+            per_dest[runtime] = [{key: item.get(key) for key in ("name", "version", "state")} for item in installed]
+            results.extend({**item, "runtime": runtime} for item in per_dest[runtime])
+        except (ClientError, OSError) as exc:
+            errors.append(f"{runtime}: {exc}")
+    if errors and not results:
+        state = {"last_attempt": now, "error": "; ".join(errors)[:240],
+                 "last_success": state.get("last_success")}
+        atomic_json(state_path, state)
+        return {"error": state["error"]}
+    state = {"last_attempt": now, "last_success": now, "result": results, "dests": per_dest}
+    if errors:
+        state["warnings"] = errors
+    atomic_json(state_path, state)
+    return state
+
+
+def install_entrypoint(profile, runtime, target, *, managed_only=False):
+    import sys
+    from importlib.resources import files as resources
+
+    skill = resources("teamEvolver.client").joinpath("skill")
+    contents = {"SKILL.md": skill.joinpath("SKILL.md").read_bytes()}
+    for ref in skill.joinpath("references").iterdir():
+        if ref.name.endswith(".md"):
+            contents[f"references/{ref.name}"] = ref.read_bytes()
+    # A portable client installs an equally portable Skill; a wheel user already has the te command.
+    from .update_state import seed
+
+    archive = seed() if seed().is_file() else Path(sys.argv[0]).resolve()
+    if archive.suffix == ".pyz" and archive.is_file():
+        contents["scripts/te.pyz"] = archive.read_bytes()
+    bundle = {"name": "te-connect", "skill_id": fingerprint("te-connect"), "version": 1,
+              "tree_sha256": hash_tree(contents), "files": [
+                  {"path": k, "content_b64": base64.b64encode(v).decode()} for k, v in contents.items()]}
+    return install(profile, target or default_skill_dir(runtime), [bundle], entrypoint=not managed_only)

@@ -1,0 +1,384 @@
+"""Local browser settings window for the TE coding Agent client."""
+
+from __future__ import annotations
+
+import hmac
+import json
+import secrets
+import sys
+import threading
+import time
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from types import SimpleNamespace
+from urllib.parse import parse_qs, urlsplit
+
+from . import capture, clipboard, configure, onboarding
+from .http import API, ApiError, require_ready
+from .local import (
+    ClientError,
+    capture_global_policy,
+    capture_policy,
+    profile_key,
+    read_json,
+    runtime_capture_policy,
+)
+from .ui_html import HTML
+
+
+def _saved_runtimes(cfg):
+    runtimes = cfg.get("runtimes") if isinstance(cfg.get("runtimes"), list) else []
+    valid = [runtime for runtime in runtimes if runtime in configure.RUNTIME_KEYS]
+    if valid:
+        return valid
+    if cfg.get("runtime") in configure.RUNTIME_KEYS:
+        return [cfg["runtime"]]
+    return []
+
+
+def _hook_installed(runtime, profile):
+    if runtime not in capture.FILE_HOOK_RUNTIMES | capture.SNAPSHOT_RUNTIMES:
+        return False
+    try:
+        path, command = capture.hook_config(runtime, profile=profile)
+        if runtime in {"zcode", "kimi-code"}:
+            from . import native_hooks
+
+            return native_hooks.hook_present(runtime, path, command)
+        if runtime in capture.SNAPSHOT_RUNTIMES:
+            slug = f"teamevolver-{profile}"
+            if runtime == "hermes-agent":
+                return (path / slug / "__init__.py").is_file() and (path / slug / "plugin.yaml").is_file()
+            return (path / f"{slug}.ts").is_file()
+        doc = read_json(path, {}) or {}
+        hooks = doc.get("hooks") if isinstance(doc, dict) else {}
+        if runtime == "cursor":
+            return {"command": command} in hooks.get("stop", []) if isinstance(hooks, dict) else False
+        for groups in hooks.values() if isinstance(hooks, dict) else []:
+            for group in groups if isinstance(groups, list) else []:
+                if not isinstance(group, dict) or not isinstance(group.get("hooks"), list):
+                    continue
+                if any(isinstance(hook, dict) and hook.get("command") == command for hook in group["hooks"]):
+                    return True
+    except (ValueError, OSError, TypeError, AttributeError):
+        return False
+    return False
+
+
+def build_state(profile, project_hint=None):
+    """Return the redacted configuration view used by the local settings page."""
+    base = profile_key(profile)
+    cfg = read_json(base / "config.json", {}) or {}
+    credential = read_json(base / "credential.json", {}) or {}
+    features = cfg.get("features") or {}
+    saved = _saved_runtimes(cfg)
+    detected = configure._detect_runtimes(cfg) if cfg else configure._detect_runtimes({})
+    project = configure.current_project(project_hint)
+    team = features.get("team_skills") or {}
+    runtime_options = []
+    for key, label in configure.RUNTIMES:
+        dest = configure.default_team_dest(key, features, saved)
+        manual_import = key in configure.DESKTOP_IMPORT_RUNTIMES
+        root = Path(dest) if dest else None
+        if root is None:
+            try:
+                root = configure.bundles.default_skill_dir(key)
+            except ClientError:
+                root = None
+        runtime_options.append({
+            "key": key,
+            "label": label,
+            "dest": dest,
+            "hook_installed": _hook_installed(key, profile),
+            "skill_installed": None if manual_import else bool(root and (root / "te-connect" / "SKILL.md").is_file()),
+            "manual_import": manual_import,
+            "reporting": "skill" if key in configure.NO_HOOK_RUNTIMES else "hook",
+        })
+    return {
+        "profile": profile,
+        "configured": bool(cfg.get("user_id")),
+        "connection": {
+            "url": cfg.get("url") or "",
+            "tenant": cfg.get("tenant") or "",
+            "user_id": cfg.get("user_id") or "",
+            "has_key": credential.get("token", "").startswith("tevt_"),
+        },
+        "runtimes": saved,
+        "detected": detected,
+        "runtime_options": runtime_options,
+        "project": str(project) if project else None,
+        "tool_content": cfg.get("tool_content") if cfg.get("tool_content") in {"text", "omit"} else "text",
+        "features": {
+            "capture": features.get("capture") or {"mode": "off", "scope": None},
+            "team_skills": {"mode": team.get("mode") or "off",
+                            "dests": team.get("dests") if isinstance(team.get("dests"), dict) else
+                            ({saved[0]: team["dest"]} if team.get("dest") and saved else {})},
+            "evolution": features.get("evolution") or {"contribute": False, "scope": None},
+        },
+        "authorized_projects": capture_policy(profile),
+        "runtime_projects": runtime_capture_policy(profile),
+        "global_capture": capture_global_policy(profile),
+        "registration": cfg.get("registration") if isinstance(cfg.get("registration"), dict) else {},
+        "capture_status": read_json(base / "capture-status.json", {}) or {},
+        "skills_sync": read_json(base / "skills-sync.json", {}) or {},
+    }
+
+
+def _project_from_payload(payload, args):
+    raw = payload.get("project")
+    if isinstance(raw, str) and raw.strip():
+        return configure.current_project(Path(raw.strip()))
+    return configure.current_project(getattr(args, "project", None))
+
+
+def apply_payload(profile, payload, args=None, *, start_worker=None):
+    """Validate and apply a JSON payload from the local settings page."""
+    from . import __main__ as cli
+
+    if not isinstance(payload, dict):
+        raise ClientError("Invalid configuration request")
+    start_worker = start_worker or cli.start_capture_worker
+    base = profile_key(profile)
+    previous = read_json(base / "config.json", {}) or {}
+    credential = read_json(base / "credential.json", {}) or {}
+    project = _project_from_payload(payload, args)
+
+    url_text = str(payload.get("url") or "").strip()
+    tenant = str(payload.get("tenant") or "").strip()
+    user_text = str(payload.get("user_id") or "").strip()
+    if not url_text or not tenant:
+        raise ClientError("TE 地址和租户 ID 必填")
+    user_id = onboarding.local_user_id(
+        SimpleNamespace(user_id=user_text or None), previous, allow_profile_change=True)
+    target = SimpleNamespace(
+        url=url_text, tenant=tenant,
+        certificate=getattr(args, "certificate", None) if args is not None else None,
+        fingerprint=getattr(args, "fingerprint", None) if args is not None else None,
+        user_id=user_id,
+    )
+    url, tenant, certificate, _ = onboarding.target_for(
+        target, previous, allow_profile_change=True)
+    try:
+        require_ready(url, tenant, certificate)
+    except ApiError as exc:
+        if exc.code == "TLS_CERTIFICATE":
+            raise ClientError("该 TE 使用私有 TLS 证书，请先在终端运行 configure --terminal 完成首次信任") from exc
+        raise
+
+    runtimes = payload.get("runtimes")
+    if (not isinstance(runtimes, list) or not runtimes
+            or any(not isinstance(item, str) or item not in configure.RUNTIME_KEYS for item in runtimes)
+            or len(set(runtimes)) != len(runtimes)):
+        raise ClientError("请至少选择一个有效的 Coding Agent Runtime")
+    runtimes = [runtime for runtime in configure.RUNTIME_KEYS if runtime in runtimes]
+
+    identity_changed = bool(previous) and (
+        (url, tenant, user_id) != (previous.get("url"), previous.get("tenant"), previous.get("user_id")))
+    raw_key = str(payload.get("key") or "").strip()
+    saved_token = credential.get("token", "")
+    if raw_key:
+        key = clipboard.tenant_key(raw_key)
+    elif saved_token.startswith("tevt_") and not identity_changed:
+        key = saved_token
+    else:
+        raise ClientError("请粘贴当前租户 Key（tevt_ 开头）")
+    api = API(url, tenant, token=key, certificate=certificate)
+    try:
+        configure._verify(api, tenant, user_id)
+    except ApiError as exc:
+        if exc.status in {401, 403}:
+            raise ClientError("租户 Key 校验失败，请确认租户和 Key 后重试") from exc
+        raise
+    password = str(payload.get("register_password") or "")
+    if password and not 8 <= len(password) <= 128:
+        raise ClientError("控制台登录密码长度需在 8 到 128 个字符之间")
+
+    capture_payload = payload.get("capture") if isinstance(payload.get("capture"), dict) else {}
+    capture_mode = capture_payload.get("mode") or "off"
+    if capture_mode not in {"off", "manual", "auto"}:
+        raise ClientError("无效的会话上报模式")
+    capture_scope = capture_payload.get("scope") or "project"
+    if capture_scope not in {"project", "global"}:
+        raise ClientError("无效的自动上报范围")
+    evolution_payload = payload.get("evolution") if isinstance(payload.get("evolution"), dict) else {}
+    evolution_scope = evolution_payload.get("scope") or "none"
+    if evolution_scope not in {"none", "project", "global"}:
+        raise ClientError("无效的团队 Skill 自进化范围")
+    if evolution_scope == "project" and project is None:
+        raise ClientError("当前没有可用项目目录，请填写项目目录或改选不参与/全局")
+    capture_mode, effective_scope, warnings = configure.resolve_capture(
+        runtimes, capture_mode, capture_scope, evolution_scope, project)
+    tool_content = payload.get("tool_content", previous.get("tool_content", "text"))
+    if tool_content not in {"text", "omit"}:
+        raise ClientError("无效的工具内容策略")
+
+    team_payload = payload.get("team_skills") if isinstance(payload.get("team_skills"), dict) else {}
+    team_mode = team_payload.get("mode") or "off"
+    if team_mode not in {"off", "manual", "auto"}:
+        raise ClientError("无效的团队 Skill 同步模式")
+    raw_dests = team_payload.get("dests") if isinstance(team_payload.get("dests"), dict) else {}
+    skill_dests = {}
+    if team_mode != "off":
+        saved_features = previous.get("features") or {}
+        saved_runtimes = _saved_runtimes(previous)
+        for runtime in runtimes:
+            if (runtime in configure.DESKTOP_IMPORT_RUNTIMES and runtime in raw_dests
+                    and not str(raw_dests[runtime] or "").strip()):
+                continue
+            value = str(raw_dests.get(runtime)
+                        or configure.default_team_dest(runtime, saved_features, saved_runtimes)
+                        or "").strip()
+            if not value and runtime in configure.DESKTOP_IMPORT_RUNTIMES:
+                continue
+            if not value:
+                raise ClientError(f"请填写 {configure.runtime_label(runtime)} 的团队 Skill 安装目录")
+            path = Path(value).expanduser().resolve()
+            if path.exists() and not path.is_dir():
+                raise ClientError(f"{configure.runtime_label(runtime)} 的团队 Skill 路径不是目录")
+            skill_dests[runtime] = str(path)
+
+    features = {
+        "capture": {"mode": capture_mode, "scope": effective_scope},
+        "team_skills": {"mode": team_mode,
+                        "dest": skill_dests.get(runtimes[0], "") if team_mode != "off" else "",
+                        "dests": skill_dests if team_mode != "off" else {}},
+        "evolution": {"contribute": evolution_scope != "none",
+                      "scope": evolution_scope if evolution_scope != "none" else None},
+    }
+    pull = bool(payload.get("pull_skills", True))
+    registration = configure.register_agent_user(
+        api, user_id, password=password, runtimes=runtimes,
+        project=project.name if project else "", username=configure.local_username(),
+        machine=configure.local_machine())
+    return configure.apply_profile(
+        profile, previous, url=url, tenant=tenant, user_id=user_id, certificate=certificate,
+        key=key, runtimes=runtimes, features=features, project=project, api=api,
+        start_worker=start_worker, tool_content=tool_content, pull_team_skills=pull, warnings=warnings,
+        registration=registration)
+
+
+def _handler_factory(profile, args, token, done, holder, start_worker):
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "TELocalSetup/1.0"
+
+        def log_message(self, format, *values):
+            return
+
+        def _send(self, status, body, content_type="application/json; charset=utf-8"):
+            data = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Content-Security-Policy",
+                             "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
+                             "connect-src 'self'; img-src data:")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _authorized(self, allow_query=False):
+            header = self.headers.get("X-TE-Token") or ""
+            if hmac.compare_digest(header, token):
+                return True
+            if allow_query:
+                query = parse_qs(urlsplit(self.path).query)
+                supplied = (query.get("token") or [""])[0]
+                return hmac.compare_digest(supplied, token)
+            return False
+
+        def do_GET(self):
+            parsed = urlsplit(self.path)
+            if parsed.path == "/":
+                query = parse_qs(parsed.query)
+                supplied = (query.get("token") or [""])[0]
+                if not hmac.compare_digest(supplied, token):
+                    self._send(403, {"error": "Invalid setup token"})
+                    return
+                page = HTML.replace("__TE_TOKEN__", token).encode("utf-8")
+                self._send(200, page, "text/html; charset=utf-8")
+                return
+            if parsed.path == "/api/state":
+                if not self._authorized():
+                    self._send(403, {"error": "Invalid setup token"})
+                    return
+                try:
+                    self._send(200, build_state(profile, getattr(args, "project", None)))
+                except (ClientError, OSError) as exc:
+                    self._send(400, {"error": str(exc)})
+                return
+            self._send(404, {"error": "Not found"})
+
+        def do_POST(self):
+            parsed = urlsplit(self.path)
+            if parsed.path == "/api/close":
+                if not self._authorized(allow_query=True):
+                    self._send(403, {"error": "Invalid setup token"})
+                    return
+                length = int(self.headers.get("Content-Length") or 0)
+                body = {}
+                if length and length <= 65536:
+                    try:
+                        body = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
+                    except (ValueError, UnicodeError):
+                        body = {}
+                if holder.get("result") is not None and not body.get("applied", True):
+                    pass
+                done.set()
+                self._send(200, {"ok": True})
+                return
+            if not self._authorized():
+                self._send(403, {"error": "Invalid setup token"})
+                return
+            if parsed.path != "/api/apply":
+                self._send(404, {"error": "Not found"})
+                return
+            length = int(self.headers.get("Content-Length") or 0)
+            if length <= 0 or length > 512 * 1024:
+                self._send(400, {"error": "Invalid request size"})
+                return
+            try:
+                payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                result = apply_payload(profile, payload, args, start_worker=start_worker)
+                holder["result"] = result
+                self._send(200, {"ok": True, "result": result,
+                                 "state": build_state(profile, getattr(args, "project", None))})
+            except (ClientError, OSError, ValueError, UnicodeError) as exc:
+                self._send(200, {"ok": False, "error": str(exc)})
+
+    return Handler
+
+
+def configure_in_browser(args, *, start_worker=None):
+    """Start a loopback-only settings page, open it, and wait for the user to finish."""
+    profile = args.profile
+    token = secrets.token_urlsafe(24)
+    done = threading.Event()
+    holder = {"result": None}
+    handler = _handler_factory(profile, args, token, done, holder, start_worker)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    server.daemon_threads = True
+    port = server.server_address[1]
+    url = f"http://127.0.0.1:{port}/?token={token}"
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.15}, daemon=True)
+    thread.start()
+    try:
+        print(f"TE Coding Agent 配置窗口：{url}", file=sys.stderr, flush=True)
+        print("如果浏览器没有自动打开，请把上面的地址复制到本机浏览器。", file=sys.stderr, flush=True)
+        try:
+            webbrowser.open(url, new=2)
+        except Exception:
+            pass
+        deadline = time.monotonic() + 1800
+        while not done.wait(0.2):
+            if time.monotonic() >= deadline:
+                raise ClientError("配置窗口等待超时；请重新运行 configure")
+    finally:
+        server.shutdown()
+        server.server_close()
+    result = holder.get("result")
+    if result is None:
+        raise ClientError("Configuration cancelled")
+    return result

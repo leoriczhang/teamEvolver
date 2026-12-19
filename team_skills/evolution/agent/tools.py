@@ -61,6 +61,7 @@ class ToolContext:
     sessions: list[dict] = field(default_factory=list)
     current_skill: Optional[dict] = None
     existing_skill_names: list[str] = field(default_factory=list)
+    read_library_names: set[str] = field(default_factory=set)
     library_reader: Optional[Callable[[str], Any]] = None
     candidate_reader: Optional[Callable[[str], Any]] = None
     read_candidate_ids: list[str] = field(default_factory=list)
@@ -117,8 +118,6 @@ async def _tool_read_session(ctx: ToolContext, args: dict) -> dict:
             "error": f"unknown session_id: {session_id}",
             "known": list(ctx.sessions_by_id)[:50],
         }
-    if session_id not in ctx.read_session_ids:
-        ctx.read_session_ids.append(session_id)
     from team_skills.evolution.source_context import contract_index, source_contract
     contract = source_contract(session)
     if part == "source_contract":
@@ -148,11 +147,15 @@ async def _tool_read_session(ctx: ToolContext, args: dict) -> dict:
         text = summary
     elif part == "user_turns":
         lines = []
-        for index, turn in enumerate(session.get("turns") or [], 1):
-            prompt = str(turn.get("prompt_text") or "").strip()
+        turns = session.get("_sop_turns") or [
+            {"turn": t.get("turn_num") or i, "text": t.get("prompt_text")}
+            for i, t in enumerate(session.get("turns") or [], 1) if isinstance(t, dict)
+        ]
+        for turn in turns:
+            prompt = str(turn.get("text") or "").strip()
             if prompt:
                 turn_text_clipped |= len(prompt) > 1500
-                lines.append(f"Turn {turn.get('turn_num') or index}: {prompt[:1500]}"
+                lines.append(f"Turn {turn['turn']}: {prompt[:1500]}"
                              + ("…(本轮截断)" if len(prompt) > 1500 else ""))
         text = "\n\n".join(lines)
     elif part == "trajectory":
@@ -178,6 +181,8 @@ async def _tool_read_session(ctx: ToolContext, args: dict) -> dict:
             "note": "该会话没有所请求的证据",
             "source_contract": contract,
         }
+    if session_id not in ctx.read_session_ids:
+        ctx.read_session_ids.append(session_id)
     if part in {"full", "trajectory", "tail"} and trajectory.strip():
         ctx.read_outcome_ids.add(session_id)
     return {
@@ -272,6 +277,7 @@ async def _tool_read_library_skill(ctx: ToolContext, args: dict) -> dict:
     if not content:
         return {"ok": False, "error": f"技能库中没有该技能：{name}"}
     truncated = len(content) > _LIBRARY_SKILL_CAP
+    ctx.read_library_names.add(name)
     return {
         "ok": True,
         "name": name,

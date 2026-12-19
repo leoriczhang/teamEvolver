@@ -2,6 +2,8 @@
 
 Agent 数据面使用 `Authorization: Bearer tevt_...` 与请求中声明的 `user_id`。服务端从租户 Key 确定租户，从租户有效配置确定 OpenViking Account。持有租户 Key 的调用方可以代表该租户内任意用户，不需要 Agent 注册或用户映射。控制台账号与 Agent 接入相互独立。
 
+日常开发客户端 `te-connect` 复用租户 Key；原来已签发的 `tevc_` 客户端凭证仍按其原权限及有效期处理。详见[开发 Agent 接入](./04-developer-agents.md)。
+
 ## 身份
 
 唯一主体为 `(tenant_id, user_id)`。`user_id` 规则：
@@ -22,12 +24,13 @@ Agent 数据面使用 `Authorization: Bearer tevt_...` 与请求中声明的 `us
 | `POST /internal/agents/context/resolve`、`read`、`remember`、`forget` | Body `user_id` | 检索、读取、个人 Memory 写入与删除 |
 | `POST /internal/agents/context/sessions/start`、`append`、`commit` | Body `user_id` | Context Session |
 | `GET /sync/skills` | Query `user_id` | 团队 Skill bundle |
+| `GET /api/session-intake/push-status` | Query `user_id`、`external_id` | 读取当前租户的上报回执 |
 
 `runtime.type` 用于分析、展示和回放，不参与鉴权。租户 Key 用于 Agent 接入；控制台和运维操作使用各自的管理员权限。
 
 ## 接入顺序
 
-在「设置 → 会话接入 → Runtime 主动上报」取目标租户 Key，选定稳定的 `user_id`，发送 [最小请求](../api/01-session-ingest.md#最小请求)，再在同一页按 Session ID 核对归档。之后按需增加 Skill 拉取、Context 和回放。
+在「设置 → 接入中心 → Runtime 主动上报」取目标租户 Key，选定稳定的 `user_id`，发送 [最小请求](../api/01-session-ingest.md#最小请求)，再在同一页按 Session ID 核对归档。之后按需增加 Skill 拉取、Context 和回放。
 
 ## Schema
 

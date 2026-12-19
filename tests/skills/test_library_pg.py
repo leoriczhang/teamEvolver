@@ -468,6 +468,63 @@ def test_mutations_require_tenant_admin_and_reject_bad_input(pg_env, tmp_path, m
 
 
 @pytest.mark.postgres
+def test_console_delete_reaches_desktop_and_republication_cancels_retirement(pg_env, tmp_path, monkeypatch):
+    from teamEvolver.client import bundles
+    from teamEvolver.client.local import atomic_json, profile_key
+
+    monkeypatch.setenv("TEAMEVOLVER_CLIENT_HOME", str(tmp_path / "client"))
+    root = tmp_path / "installed"
+    atomic_json(profile_key("default") / "config.json", {"user_id": "alice", "features": {
+        "team_skills": {"mode": "auto", "dests": {"codex": str(root)}}}})
+    lib = SkillLibraryRepository(pg_env.tx)
+
+    def publish(tenant, name, mutation):
+        _run(pg_env, tenant, lambda c: lib.commit_bundle(
+            c, tenant_id=tenant, name=name, mutation_id=mutation, bundle={"SKILL.md": _skill_md(name, mutation)},
+            limits=LIMITS))
+
+    publish("alpha", "workflow", "first")
+    publish("default", "other", "other")
+    _run(pg_env, "default", lambda c: lib.commit_delete(c, tenant_id="default", name="other", mutation_id="remove"))
+    with _pod(pg_env, tmp_path, monkeypatch, pod="desktop") as server:
+        agent = {"Authorization": "Bearer tevt_alpha"}
+        monkeypatch.setenv("TEAMEVOLVER_ROOT_API_KEY", "test-admin")
+
+        class DesktopAPI:
+            def request(self, method, path, *, query):
+                res = server.request(method, path, params=query, headers=agent)
+                assert res.status_code == 200, res.text
+                return res.status_code, res.headers, res.json()
+
+        desktop = DesktopAPI()
+        path = root / "workflow" / "SKILL.md"
+        edition = "/sync/skills?user_id=alice"
+        assert bundles.sync_configured("default", desktop, now=1000)["result"][0]["state"] == "installed"
+        first = server.get(edition, headers=agent)
+        assert first.json()["retired_skills"] == []
+        deletion = server.delete("/api/skills/workflow", headers={"Authorization": "Bearer test-admin",
+                                                                  "X-Tenant-Id": "alpha"})
+        assert deletion.status_code == 200, deletion.text
+        deleted = server.get(edition, headers={**agent, "If-None-Match": first.headers["ETag"]})
+        assert deleted.status_code == 200 and deleted.headers["ETag"] != first.headers["ETag"]
+        manifest = deleted.json()
+        assert manifest["retired_skills"] == [{
+            "name": "workflow", "skill_id": first.json()["skills"][0]["skill_id"], "version": 2, "reason": "deleted"}]
+        assert manifest["skills"] == manifest["retired_by_merge"] == []
+        assert server.get(edition, headers={**agent, "If-None-Match": deleted.headers["ETag"]}).status_code == 304
+        assert bundles.fetch(desktop, "default", root, preview=True)[0]["state"] == "would_retire"
+        assert path.exists()
+        assert bundles.sync_configured("default", desktop, now=1299) is None
+        assert bundles.sync_configured("default", desktop, now=1300)["result"][0]["state"] == "retired"
+        assert not path.parent.exists()
+        publish("alpha", "workflow", "again")
+        assert server.get(edition, headers=agent).json()["retired_skills"] == []
+        assert bundles.fetch(desktop, "default", root)[0]["version"] == 3
+        assert not bundles.install("default", root, [], retired=manifest["retired_skills"])
+        assert path.read_bytes() == _skill_md("workflow", "again")
+
+
+@pytest.mark.postgres
 def test_agent_pull_is_tenant_scoped_with_etag(pg_env, tmp_path, monkeypatch):
     lib = SkillLibraryRepository(pg_env.tx)
 

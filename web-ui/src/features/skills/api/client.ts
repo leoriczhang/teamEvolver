@@ -102,6 +102,11 @@ export function recordedCandidateEvaluation(result?: EvalResult | null): EvalRes
 
 export type CandidateFeedbackField = "reviewed" | "adopted" | "rejected";
 
+export interface CandidateRejection {
+  category?: string;
+  reason?: string;
+}
+
 export interface CandidateFeedback {
   reviewed: boolean;
   adopted: boolean;
@@ -116,10 +121,12 @@ export interface CandidateFeedback {
     at: string;
     candidate_revision: number;
     version: number;
+    rejection?: CandidateRejection;
   }>;
 }
 
 export interface Candidate {
+  routing_merge?: import("../SkillConsolidation").MergePlan;
   replay_blockers?: Array<{ connection_id: string; name: string }>;
   job_id: string;
   candidate_revision?: number;
