@@ -15,6 +15,12 @@ async def guard(conn, tx, task, request):
     if (item["revision"] != metadata["revision"] or item["status"] != "validating"
             or item["validate_task_id"] != task.task_id):
         raise CandidateStateError("Cloud publication Candidate changed; preserve the pending proposal")
+    plan = item["detail"].get("routing_merge") or {}
+    if plan.get("connection_id") or metadata.get("ma_routing_merge"):
+        from .consolidation import check_source_drafts
+        if metadata.get("ma_routing_merge") != plan or plan.get("connection_id") != task.subject_id:
+            raise CandidateStateError("方舟归并计划已变化")
+        await check_source_drafts(conn, tx, plan, task.tenant_id)
     if metadata.get("publish_mode") in {"confirm", "force"}:
         if (request.get("source") == "candidate-review" and request.get("actor") != "evolution"
                 and metadata.get("operator_replay_skipped") is True and metadata.get("operator_decision")
@@ -25,7 +31,7 @@ async def guard(conn, tx, task, request):
     evaluation = item.get("evaluation") or {}
     if full_ab_passed(replay):
         return
-    if (metadata.get("validation_method") == "experience_only"
+    if (not plan.get("connection_id") and metadata.get("validation_method") == "experience_only"
             and replay.get("validation_method") == "experience_only"
             and replay.get("verdict") == "accept"
             and (evaluation.get("static_validation") or {}).get("passed") is True):
@@ -44,6 +50,10 @@ async def finalize(conn, tx, task, request, result, binding):
     boundary = await conn.fetchval("SELECT clock_timestamp()")
     binding["evolution_reset_at"] = boundary.isoformat()
     if metadata.get("candidate_id"):
+        if metadata.get("ma_routing_merge"):
+            from .consolidation import archive_sources
+            item = await CandidateRepository(tx).require(conn, metadata["candidate_id"])
+            await archive_sources(conn, tx, task.tenant_id, item, request["actor"])
         decision = {**result, **{key: metadata[key] for key in (
             "review_overridden", "validation_overridden", "validation_verdict", "operator_decision", "publication",
         )

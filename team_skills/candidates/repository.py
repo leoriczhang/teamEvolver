@@ -185,13 +185,24 @@ class CandidateRepository:
         )
         return [self._row(row) for row in rows], int(total or 0)
 
-    async def live_for_skill(self, conn: Any, skill_name: str) -> dict[str, Any] | None:
+    async def live_for_skill(self, conn: Any, skill_name: str, *, for_update: bool = True) -> dict[str, Any] | None:
         row = await conn.fetchrow(
             f"SELECT {self._COLUMNS} FROM {self._schema}.skill_candidates "
-            "WHERE skill_name = $1 AND status IN ('open', 'validating') FOR UPDATE",
+            "WHERE skill_name = $1 AND status IN ('open', 'validating')" + (" FOR UPDATE" if for_update else ""),
             skill_name,
         )
         return self._row(row) if row is not None else None
+
+    async def _guard_routing_source(self, conn, skill_name, *, owner=""):
+        reserved = await conn.fetchval(
+            f"SELECT candidate_id FROM {self._schema}.skill_candidates "
+            "WHERE status='validating' AND candidate_id<>$2 "
+            "AND detail#>>'{routing_merge,connection_id}' <> '' "
+            "AND detail#>'{routing_merge,sources}' @> jsonb_build_array(jsonb_build_object('name',$1::text)) "
+            "LIMIT 1", skill_name, owner,
+        )
+        if reserved:
+            raise CandidateStateError("该 Skill 的候选正在参与方舟归并验证或发布")
 
     async def source_generation_candidates(self, conn, *, limit, offset):
         rows = await conn.fetch(
@@ -408,6 +419,7 @@ class CandidateRepository:
         clean = validate_bundle(skill_name, bundle, limits)
         tree = bundle_metadata(skill_name, clean)["tree_sha256"]
         await lock_key(conn, tenant_id, f"candidate-skill:{skill_name}")
+        await self._guard_routing_source(conn, skill_name)
         live = await self.live_for_skill(conn, skill_name)
         if live is not None:
             return await self._revise(
@@ -452,6 +464,7 @@ class CandidateRepository:
         actor: str,
     ) -> dict[str, Any]:
         candidate_id = item["candidate_id"]
+        await self._guard_routing_source(conn, item["skill_name"])
         if item["detail"].get("routing_merge") and actor in {
             "evolution", "experience-distillation", BASELINE_FUSION_ACTOR,
         }:
@@ -575,6 +588,9 @@ class CandidateRepository:
         """Move a candidate to ``to_status`` along :data:`TRANSITIONS` (audited)."""
         item = await self.require(conn, candidate_id, for_update=True)
         from_status = item["status"]
+        await self._guard_routing_source(conn, item["skill_name"], owner=(
+            (decision or {}).get("merged_into", "") if to_status == "archived" else ""
+        ))
         if to_status not in TRANSITIONS.get(from_status, frozenset()):
             raise CandidateStateError(f"illegal candidate transition {from_status} -> {to_status}")
         self._check_revision(item, expected_revision)

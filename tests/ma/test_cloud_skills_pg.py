@@ -36,6 +36,8 @@ class NativeSkills:
                       "skills": [{"type": "custom", "skill_id": "remote-note", "version": "1"}]}
         self.posts = []
         self.lost_upload = False
+        self.lost_agent_update = False
+        self.child_versions = {}
         self.deleted = False
         self.new = None
         self.titles = {1: "note-craft", 2: "note-craft"}
@@ -121,6 +123,15 @@ class NativeSkills:
             if path == "agents/root":
                 value = json.loads(request.content)
                 self.agent = {**value, "id": "root", "version": self.agent["version"] + 1}
+            if path == "agents/child" and self.child_versions:
+                version = max(self.child_versions) + 1
+                self.child_versions[version] = {**json.loads(request.content), "id": "child", "version": version}
+                if self.lost_agent_update:
+                    self.lost_agent_update = False
+                    raise httpx.ReadTimeout("lost after member update", request=request)
+        if path == "agents/child" and self.child_versions:
+            wanted = request.url.params.get("version")
+            return httpx.Response(200, json=copy.deepcopy(self.child_versions[int(wanted or max(self.child_versions))]))
         if path == "agents/root":
             return httpx.Response(200, json=copy.deepcopy(self.agent))
         if path == "environments/env":
@@ -166,6 +177,122 @@ async def setup(env, remote):
     async with remote.client() as client:
         result = await discover_connection(task, services, client, connection, operation)
     return services, repo, result
+
+
+@pytest.mark.parametrize("outcome", ["published", "source_drift", "resumed"])
+def test_ma_routing_merge_switches_members_and_keeps_native_history(pg_env, monkeypatch, outcome):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from team_skills.config import SkillsModuleConfig
+    from team_skills.evolution import consolidation
+    from team_skills.evolution.candidate_pipeline import run_validation, submit_validation
+    from team_skills.evolution.repository import EvolutionRepository
+    from teamEvolver.managed_agents import MAError
+
+    async def run():
+        tenant, connection_id = "alpha", "notes"
+        token = set_current_tenant(TenantContext(tenant))
+        try:
+            remote = NativeSkills()
+            remote.agent["skills"][0].pop("version")
+            remote.agent["multiagent"] = {"type": "coordinator", "agents": [
+                {"id": "child", "type": "agent", "version": "1"},
+            ]}
+            source = {"id": "remote-source", "name": "notes-review", "latest_version": "1"}
+            remote.other_skills[source["id"]] = (source, skill_zip(name=source["name"], body="From source"))
+            built_in = {"type": "ark", "skill_id": "unrelated"}
+            remote.child_versions[1] = {
+                "id": "child", "name": "reader", "version": 1, "system": "Keep",
+                "skills": [built_in, {"type": "custom", "skill_id": source["id"], "version": "1"}],
+            }
+            services, ma, _ = await setup(pg_env, remote)
+            tx = pg_env.tx
+            candidates = CandidateRepository(tx)
+            config = SkillsModuleConfig(1, {})
+            monkeypatch.setattr("team_skills.evolution.model.model_for", AsyncMock(return_value=SimpleNamespace(
+                chat=AsyncMock(return_value=json.dumps({
+                    "description": "Write and review a note",
+                    "content": "Write a note and check it is ready to share.",
+                })),
+            )))
+            async with skill_scope(services, tenant, connection_id=connection_id):
+                async with tx.tenant_tx(tenant) as conn:
+                    assert await consolidation.catalog(conn, tx) == []
+                    rows = await consolidation.catalog(conn, tx, connection_id)
+                    source_row = next(row for row in rows if row["name"] == source["name"])
+                    draft = await candidates.create(
+                        conn, tenant_id=tenant, skill_name=source["name"], base_version=1, limits=BundleLimits(),
+                        bundle=read_skill_zip(remote.other_skills[source["id"]][1]).files,
+                        detail={"baseline_identity": consolidation.ma_identity(source_row)},
+                    )
+                    rows = await consolidation.catalog(conn, tx, connection_id)
+                    job = await consolidation.enqueue(conn, services, tenant, config, "routing:ma", rows, {
+                        "target": "note-craft", "sources": [source["name"]], "reason": "one notes workflow",
+                    }, "admin", connection_id=connection_id)
+                    command = await EvolutionRepository(tx).command(conn, job["job_id"])
+                    task = await services.tasks.claim(conn, owner_id="test", lease_seconds=300, kinds=["skill.evolve"])
+                await consolidation.run(task, services, command["payload"])
+                assert not remote.posts and remote.agent["multiagent"]["agents"][0]["version"] == "1"
+                async with tx.tenant_tx(tenant) as conn:
+                    command = await EvolutionRepository(tx).command(conn, job["job_id"])
+                    item = await candidates.require(conn, command["result"]["candidate_id"])
+                    assert item["detail"]["baseline_identity"]["skill_id"] == "remote-note"
+                    assert item["base_version"] == 2
+                    assert (await candidates.require(conn, draft["candidate_id"]))["status"] == "open"
+                    await submit_validation(conn, services, tenant_id=tenant, candidate_id=item["candidate_id"],
+                                            command_id="confirm:merge", config=config, actor="admin", revision=1,
+                                            mode="confirm", confirmation_reason="Reviewed the merged package")
+                    validate = await services.tasks.claim(
+                        conn, owner_id="test", lease_seconds=300, kinds=["skill.validate"],
+                    )
+                await run_validation(validate, services)
+                async with tx.tenant_tx(tenant) as conn:
+                    cloud = await services.tasks.claim(conn, owner_id="test", lease_seconds=300, kinds=["ma.skill"])
+                    operation = await ma.operation(conn, cloud.task_id)
+                    connection = await ma.connection(conn, connection_id)
+                    assert operation["input"]["request"]["agents"] == ["child", "root"]
+                    assert (await candidates.require(conn, item["candidate_id"]))["status"] == "validating"
+                    with pytest.raises(ValueError, match="正在参与方舟归并"):
+                        await candidates.transition(conn, tenant_id=tenant, candidate_id=draft["candidate_id"],
+                                                    to_status="rejected", actor="operator")
+            async with remote.client() as client:
+                if outcome == "source_drift":
+                    source["latest_version"] = "2"
+                    with pytest.raises(ValueError, match="来源版本已变化"):
+                        await write_skill(cloud, services, client, connection, operation)
+                    assert not remote.posts
+                    return
+                if outcome == "resumed":
+                    remote.lost_agent_update = True
+                    with pytest.raises(MAError, match="TransportOutcomeUnknown"):
+                        await write_skill(cloud, services, client, connection, operation)
+                    async with tx.tenant_tx(tenant) as conn:
+                        operation = await ma.operation(conn, cloud.task_id)
+                        assert operation["checkpoint"]["routing_merge_version"] == 3
+                        assert (await candidates.require(conn, draft["candidate_id"]))["status"] == "open"
+                result = await write_skill(cloud, services, client, connection, operation)
+                assert result["readback_verified"] and result["routing_decision"]["sources"] == [source["name"]]
+                assert await client.request("GET", f"skills/{source['id']}/versions/1")
+            child = remote.child_versions[2]
+            assert child["skills"] == [built_in, {"type": "custom", "skill_id": "remote-note", "version": "3"}]
+            assert child["system"] == "Keep"
+            assert remote.agent["skills"] == [{"type": "custom", "skill_id": "remote-note"}]
+            assert remote.agent["multiagent"]["agents"][0]["version"] == "2"
+            assert remote.posts == ["skills/remote-note/versions", "agents/child", "agents/root"]
+            async with tx.tenant_tx(tenant) as conn:
+                published = await candidates.require(conn, item["candidate_id"])
+                assert published["status"] == "published" and published["published_version"] == 3
+                archived = await candidates.require(conn, draft["candidate_id"])
+                assert archived["decision"]["merged_into"] == item["candidate_id"]
+                assert archived["status"] == "archived"
+                records = {r["logical_name"]: r["record"] for r in await ma.all_resources(
+                    conn, connection_id, kind="skill",
+                )}
+                assert not records[source["name"]]["agents"] and not records[source["name"]]["deleted"]
+        finally:
+            reset_current_tenant(token)
+    asyncio.run(run())
 
 
 def test_cloud_latest_is_authority_without_importing_a_team_version(pg_env):

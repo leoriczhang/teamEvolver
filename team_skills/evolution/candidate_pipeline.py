@@ -41,6 +41,11 @@ from teamEvolver.runtime import HandlerResult
 async def validation_evidence(conn, tx, item):
     repo = EvolutionRepository(tx)
     evidence = await repo.evidence(conn, item["skill_name"], limit=8)
+    plan = item["detail"].get("routing_merge") or {}
+    if plan.get("connection_id") and (ids := item["detail"].get("session_ids")):
+        sources = [e for row in plan["sources"]
+                   for e in await repo.evidence(conn, row["name"], limit=8, session_ids=ids)]
+        evidence = list({e["session_id"]: e for e in [*sources, *evidence]}.values())[:8]
     source_name = (item["detail"].get("evolution_context") or {}).get("skill_name")
     if source_name and source_name != item["skill_name"]:
         # Creation can rename the no-skill group. Keep the active source
@@ -128,8 +133,10 @@ async def submit_validation(conn, services, *, tenant_id: str, candidate_id: str
     if item["status"] != "open":
         raise CandidateStateError("candidate is already validating or processed")
     if item["detail"].get("routing_merge"):
-        from team_skills.evolution.consolidation import check_sources
+        from team_skills.evolution.consolidation import check_source_drafts, check_sources
         await check_sources(conn, services.tx, item)
+        if item["detail"]["routing_merge"].get("connection_id"):
+            await check_source_drafts(conn, services.tx, item["detail"]["routing_merge"], tenant_id)
     selection = item["detail"].get("change_selection") or {}
     review = item["evaluation"] or {}
     if (confirmation and selection
@@ -143,10 +150,14 @@ async def submit_validation(conn, services, *, tenant_id: str, candidate_id: str
         )
         expected = request["revision"] = item["revision"]
     cloud = snapshot(services.tx)
-    publication_target = (
-        cloud.candidate_target(item["skill_name"], item["detail"])
-        if cloud is not None and cloud.connections and mode != "evaluate" else None
-    )
+    plan = item["detail"].get("routing_merge") or {}
+    publication_target = None
+    if plan.get("connection_id") and mode != "evaluate":
+        publication_target = {"connection_id": plan["connection_id"], "agent_ids": sorted({
+            member for ref in [plan["target_ref"], *plan["sources"]] for member in ref["member_versions"]
+        }), "source_session_ids": item["detail"].get("session_ids") or []}
+    elif cloud is not None and cloud.connections and mode != "evaluate":
+        publication_target = cloud.candidate_target(item["skill_name"], item["detail"])
     bundle = await repo.read_bundle(conn, candidate_id)
     baseline = {}
     if item["base_version"]:
@@ -155,7 +166,7 @@ async def submit_validation(conn, services, *, tenant_id: str, candidate_id: str
                     else await SkillLibraryRepository(services.tx).read_version_bundle(
                         conn, item["skill_name"], item["base_version"], local=True,
                     ))
-    lightweight = experience_only(baseline, bundle)
+    lightweight = not plan.get("connection_id") and experience_only(baseline, bundle)
     if mode == "evaluate" and (not lightweight or release_inputs) and (
         lookup := services.extras.get("ma_disabled_replay_connections")
     ):
@@ -213,10 +224,16 @@ async def submit_validation(conn, services, *, tenant_id: str, candidate_id: str
     } if adapter else None
     active = services.extras.get("ma_active_connections")
     active_connections = await active(tenant_id, conn=conn) if active else None
+    if connection_id := plan.get("connection_id"):
+        active_connections = {connection_id} & (active_connections if active_connections is not None else {
+            connection_id,
+        })
     fingerprints = services.extras.get("ma_automatic_fingerprints")
     current_execution = await fingerprints(tenant_id, conn=conn) if fingerprints else None
     source_dataset_id = None if release_inputs else await request_source_dataset(conn, services, tenant_id, item)
     if release_inputs:
+        if connection_id and release_inputs["replay_sampling"]["connection_id"] != connection_id:
+            raise CandidateStateError("方舟归并必须使用同一连接的回放数据集")
         payload["release_inputs"] = True
         payload["detail"] = {**item["detail"], **release_inputs}
         payload["connection_id"] = release_inputs["replay_sampling"]["connection_id"]
@@ -253,6 +270,8 @@ async def submit_validation(conn, services, *, tenant_id: str, candidate_id: str
                 payload["ma_errors"][case["case_id"]] = str(exc)
         required_query = services.extras.get("ma_required_targets")
         required = await required_query(tenant_id, item["skill_name"], conn=conn) if required_query else []
+        if connection_id:
+            required = [r for r in required if r["connection_id"] == connection_id]
         payload["required_targets"] = required
         policy = dict(payload["detail"].get("runtime_validation_policy") or {})
         policy["required_targets"] = required
@@ -319,7 +338,8 @@ async def _run_selected_validation(task, services, p):
     forced = confirmation and bool(p.get("operator_decision")) and p["actor"] != "evolution"
     bundle = decode_bundle_payload(p["bundle"]) if not confirmation or forced else {}
     baseline = decode_bundle_payload(p["baseline"]) if p.get("baseline") else {}
-    lightweight = experience_only(baseline, bundle)
+    plan = p["detail"].get("routing_merge") or {}
+    lightweight = not plan.get("connection_id") and experience_only(baseline, bundle)
     hands_off = p["actor"] == "evolution" and any(
         experience_path(path) and path in bundle for path in changed_paths(baseline, bundle)
     )
@@ -398,6 +418,12 @@ async def _run_selected_validation(task, services, p):
             await history.finish(conn, task.task_id, result)
         return HandlerResult.succeed(task.task_id)
     replay = services.extras.get("skill_replay")
+    if plan.get("connection_id"):
+        candidate["ma_routing_merge"] = {
+            "connection_id": plan["connection_id"],
+            "routes": [{k: r[k] for k in ("skill_id", "version", "member_versions")}
+                       for r in [plan["target_ref"], *plan["sources"]]],
+        }
     job = {
         **p["detail"], "job_id": p["candidate_id"], "candidate_revision": p["revision"],
         "candidate_skill": candidate, "current_skill": skill_payload(p["skill_name"], baseline),
@@ -613,7 +639,8 @@ async def publish_candidate(conn, task, services, p, item, bundle, verdict, *, s
     decision = {"mode": p["mode"]}
     baseline = decode_bundle_payload(p["baseline"]) if p["baseline"] else {}
     replay = (item.get("evaluation") or {}).get("replay") or {}
-    lightweight = experience_only(baseline, bundle)
+    plan = item["detail"].get("routing_merge") or {}
+    lightweight = not plan.get("connection_id") and experience_only(baseline, bundle)
     forced = p["mode"] in {"confirm", "force"} and bool(p.get("operator_decision")) and p["actor"] != "evolution"
     # Old callers keep their response shape. New confirmation records use the
     # actual Checklist state instead of a synthetic validation verdict.
@@ -639,7 +666,10 @@ async def publish_candidate(conn, task, services, p, item, bundle, verdict, *, s
     decision["publication"] = publication
     mutation_id = f"candidate:{p['candidate_id']}:r{p['revision']}:{task.task_id}"
     routing_metadata = {}
-    if item["detail"].get("routing_merge"):
+    if plan.get("connection_id"):
+        from team_skills.evolution.consolidation import check_sources
+        await check_sources(conn, services.tx, item)
+    elif plan:
         from team_skills.evolution.consolidation import retire_sources
         routing_metadata["routing_decision"] = await retire_sources(
             conn, services.tx, task.tenant_id, item, p["actor"], mutation_id)
@@ -649,6 +679,7 @@ async def publish_candidate(conn, task, services, p, item, bundle, verdict, *, s
         actor=p["actor"], source="candidate-review", base_version=p["base_version"],
         metadata={**routing_metadata, "candidate_id": p["candidate_id"], "revision": p["revision"],
                   "publication_target": p.get("publication_target"),
+                  **({"ma_routing_merge": plan} if plan.get("connection_id") else {}),
                   "validation_method": "operator_override" if forced else replay["validation_method"],
                   **({"operator_replay_skipped": True, "operator_decision": p["operator_decision"]}
                      if forced else {}),
@@ -658,6 +689,8 @@ async def publish_candidate(conn, task, services, p, item, bundle, verdict, *, s
                   "publication": publication, "user_modified": publication["origin"] != "te_original"},
     )
     result = {**commit.to_response(), "status": commit.status, "accepted": True, **decision}
+    if plan.get("connection_id") and commit.status != "accepted":
+        raise CandidateStateError("方舟归并未进入云端发布，未更改团队目录")
     if routing_metadata and commit.status == "accepted":
         raise CandidateStateError("归并目标已切换到云端绑定；未变更团队目录")
     await repo.transition(

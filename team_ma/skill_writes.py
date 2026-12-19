@@ -7,6 +7,7 @@ from team_skills.library.bundle import bundle_tree_sha256, decode_bundle_payload
 from team_skills.library.repository import require_validated_update
 from teamEvolver.managed_agents.membership import member_refs
 
+from . import routing_merge
 from .discovery import agent_graph, graph_postorder, skill_archive
 from .effects import Effects
 from .repository import MARepository
@@ -18,6 +19,10 @@ async def write_skill(task, services, client, connection, operation):
     request = operation["input"]["request"]
     name, ident, base = request["name"], request["skill_id"], request["base_version"]
     action = request["action"]
+    merge = request["metadata"].get("ma_routing_merge")
+    checkpoint = operation["checkpoint"]
+    if merge and (not request["metadata"].get("candidate_id") or action != "update"):
+        raise ValueError("方舟归并必须发布已审阅的保留入口候选")
     if request["metadata"].get("candidate_id") and not request["agents"]:
         raise ValueError("Candidate publication requires at least one target MA member")
     effect_id = task.task_id + ":skill"
@@ -33,6 +38,8 @@ async def write_skill(task, services, client, connection, operation):
                             if r["logical_name"] == name), {})
             if set(current.get("desired_agents") or []) != set(request["agents"]):
                 raise ValueError("MA target members changed after acceptance; reload before binding")
+    if merge:
+        await routing_merge.preflight(client, connection, request, merge, checkpoint)
     reuse_version = action == "bind" or request.get("no_change")
     # A confirmed upload can be resumed even though it already advanced the head.
     if not prior_effect or prior_effect["status"] == "failed":
@@ -177,8 +184,92 @@ async def write_skill(task, services, client, connection, operation):
         if native.get("display_title") != title:
             raise ValueError("Cloud Skill display title readback mismatch")
 
-    graph = await agent_graph(client, connection["config"]["entry_agent_id"])
     targets = set(request["agents"])
+    if merge:
+        if "routing_merge_version" not in checkpoint:
+            async with services.tx.tenant_tx(task.tenant_id) as conn:
+                await services.tasks.require_current(conn, task)
+                checkpoint = {**checkpoint, "routing_merge_version": version}
+                await repo.checkpoint(conn, task.task_id, checkpoint)
+        elif checkpoint["routing_merge_version"] != version:
+            raise ValueError("方舟归并恢复时的目标版本不一致")
+        readback, floating_targets = await routing_merge.deploy(
+            client, effects, connection["config"]["entry_agent_id"], merge, version, task.task_id,
+        )
+    else:
+        readback, floating_targets = await deploy_single(
+            client, effects, connection, task.task_id, name, ident, version, targets, action,
+        )
+    if action == "delete":
+        # MA may reject deletion while attached. Detach and verify the graph
+        # first; durable Agent receipts make this order safe to resume.
+        receipt = await effects.apply(effect_id, "cloud-skill-delete",
+                                      {"skill_id": ident, "base_version": base}, remove, removed)
+    else:
+        remote = await client.request("GET", f"skills/{ident}")
+        if int(remote["latest_version"]) != version:
+            raise ValueError("Cloud Skill advanced during deployment; publication requires review")
+    result = {
+        "name": name, "skill_id": ident, "version": version, "previous_version": base,
+        "action": action,
+        "status": ("bindings_updated" if action == "bind" else
+                   "unchanged" if reuse_version and not merge else "published"),
+        "skill_backend": "managed-agents",
+        "deployment_status": "deleted" if action == "delete" else "bound" if targets else "unbound",
+        "bound_agents": sorted(targets) if action != "delete" else [],
+        "mutation_id": request["mutation_id"], "deleted": action == "delete",
+        "restored_from": request["target_version"], "files": sorted(bundle) if action != "delete" else [],
+        **({"new_version": version} if action == "rollback" else {}),
+        "written": sorted(bundle) if action != "delete" and not reuse_version else [],
+        "cloud": {"synced": True}, "readback_verified": True,
+    }
+    if merge:
+        result["routing_decision"] = {"target": name, "sources": [r["name"] for r in merge["sources"]],
+                                      "reason": merge["reason"], "connection_id": task.subject_id}
+    async with services.tx.tenant_tx(task.tenant_id) as conn:
+        await services.tasks.require_current(conn, task)
+        records = {r["logical_name"]: r["record"] for r in await repo.all_resources(
+            conn, task.subject_id, kind="skill"
+        )}
+        binding = {
+            **records.get(name, {}), "id": ident, "name": name, "version": str(version), "source_version": str(version),
+            "latest_version": str(version), "bound_version": str(version) if targets else None,
+            "bound_versions": {m: str(version) for m in targets - floating_targets}, "agents": sorted(targets),
+            "latest_agents": sorted(floating_targets),
+            "tree_sha256": tree, "skill_backend": "managed-agents", "deleted": action == "delete",
+        }
+        if merge:
+            binding["desired_agents"] = sorted(targets)
+            for route in merge["sources"]:
+                old = records.get(route["name"])
+                if not old or old.get("id") != route["skill_id"]:
+                    raise ValueError("方舟归并来源身份已变化")
+                await repo.bind(conn, tenant_id=task.tenant_id, connection_id=task.subject_id,
+                                kind="skill", name=route["name"], record={
+                                    **old, "version": None, "source_version": None, "bound_version": None,
+                                    "agents": [], "desired_agents": [], "latest_agents": [], "bound_versions": {},
+                                })
+        finalize = services.extras.get("cloud_skill_committed")
+        if finalize and (not reuse_version or request["metadata"].get("candidate_id")):
+            await finalize(conn, task, request, result, binding)
+        await repo.bind(conn, tenant_id=task.tenant_id, connection_id=task.subject_id,
+                        kind="skill", name=name, record=binding)
+        for member, value in readback["agents"].items():
+            await repo.bind(conn, tenant_id=task.tenant_id, connection_id=task.subject_id, kind="agent", name=member,
+                            record={"id": member, "version": str(value["version"]),
+                                    "name": value.get("name"), "snapshot": value})
+        await repo.checkpoint(conn, task.task_id, {**checkpoint, "receipt": receipt}, result)
+    # Reconciliation observes the cloud and records the full graph/environment;
+    # it never uploads a TE library copy.
+    from .commands import enqueue
+    async with services.tx.tenant_tx(task.tenant_id) as conn:
+        await enqueue(conn, services, tenant_id=task.tenant_id, connection_id=task.subject_id,
+                      kind="ma.reconcile", operation_id=task.task_id + ":observe")
+    return result
+
+
+async def deploy_single(client, effects, connection, task_id, name, ident, version, targets, action):
+    graph = await agent_graph(client, connection["config"]["entry_agent_id"])
     if not targets <= set(graph["agents"]):
         raise ValueError("Selected MA members are absent from the current Agent graph")
     # Merge against actual live references, preserving unrelated external edits.
@@ -208,7 +299,7 @@ async def write_skill(task, services, client, connection, operation):
         }
         value = (await update_agent(
             client, effects, member, desired, desired if action != "delete" else {}, versions,
-            {name} if action == "delete" else set(), task.task_id, expected, entry=entry,
+            {name} if action == "delete" else set(), task_id, expected, entry=entry,
         ) if member in affected else current)
         versions[member] = {"id": member, "version": str(value["version"]), "name": value.get("name")}
     readback = await agent_graph(client, connection["config"]["entry_agent_id"])
@@ -220,53 +311,4 @@ async def write_skill(task, services, client, connection, operation):
             (str(r["version"]) if r.get("version") is not None else None) == desired_version for r in refs
         )) or (not wanted and refs):
             raise ValueError("Cloud Skill Agent reference readback mismatch")
-    if action == "delete":
-        # MA may reject deletion while attached. Detach and verify the graph
-        # first; durable Agent receipts make this order safe to resume.
-        receipt = await effects.apply(effect_id, "cloud-skill-delete",
-                                      {"skill_id": ident, "base_version": base}, remove, removed)
-    else:
-        remote = await client.request("GET", f"skills/{ident}")
-        if int(remote["latest_version"]) != version:
-            raise ValueError("Cloud Skill advanced during deployment; publication requires review")
-    result = {
-        "name": name, "skill_id": ident, "version": version, "previous_version": base,
-        "action": action,
-        "status": "bindings_updated" if action == "bind" else "unchanged" if reuse_version else "published",
-        "skill_backend": "managed-agents",
-        "deployment_status": "deleted" if action == "delete" else "bound" if targets else "unbound",
-        "bound_agents": sorted(targets) if action != "delete" else [],
-        "mutation_id": request["mutation_id"], "deleted": action == "delete",
-        "restored_from": request["target_version"], "files": sorted(bundle) if action != "delete" else [],
-        **({"new_version": version} if action == "rollback" else {}),
-        "written": sorted(bundle) if action != "delete" and not reuse_version else [],
-        "cloud": {"synced": True}, "readback_verified": True,
-    }
-    async with services.tx.tenant_tx(task.tenant_id) as conn:
-        await services.tasks.require_current(conn, task)
-        old = next((r["record"] for r in await repo.all_resources(conn, task.subject_id, kind="skill")
-                    if r["logical_name"] == name), {})
-        binding = {
-            **old, "id": ident, "name": name, "version": str(version), "source_version": str(version),
-            "latest_version": str(version), "bound_version": str(version) if targets else None,
-            "bound_versions": {m: str(version) for m in targets - floating_targets}, "agents": sorted(targets),
-            "latest_agents": sorted(floating_targets),
-            "tree_sha256": tree, "skill_backend": "managed-agents", "deleted": action == "delete",
-        }
-        finalize = services.extras.get("cloud_skill_committed")
-        if finalize and (not reuse_version or request["metadata"].get("candidate_id")):
-            await finalize(conn, task, request, result, binding)
-        await repo.bind(conn, tenant_id=task.tenant_id, connection_id=task.subject_id,
-                        kind="skill", name=name, record=binding)
-        for member, value in readback["agents"].items():
-            await repo.bind(conn, tenant_id=task.tenant_id, connection_id=task.subject_id, kind="agent", name=member,
-                            record={"id": member, "version": str(value["version"]),
-                                    "name": value.get("name"), "snapshot": value})
-        await repo.checkpoint(conn, task.task_id, {"receipt": receipt}, result)
-    # Reconciliation observes the cloud and records the full graph/environment;
-    # it never uploads a TE library copy.
-    from .commands import enqueue
-    async with services.tx.tenant_tx(task.tenant_id) as conn:
-        await enqueue(conn, services, tenant_id=task.tenant_id, connection_id=task.subject_id,
-                      kind="ma.reconcile", operation_id=task.task_id + ":observe")
-    return result
+    return readback, floating_targets

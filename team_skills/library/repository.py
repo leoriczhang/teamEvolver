@@ -70,7 +70,7 @@ def require_validated_update(baseline, candidate, source, metadata):
     )) and metadata.get("operator_replay_skipped") is True
             and str(metadata.get("operator_decision") or "").strip()):
         return
-    if experience_only(baseline, candidate):
+    if experience_only(baseline, candidate) and not metadata.get("ma_routing_merge"):
         if (source == "experience-review" and metadata.get("review_type") == "experience_review"
                 and (metadata.get("experience") or {}).get("sources")):
             return

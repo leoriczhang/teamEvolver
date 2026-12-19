@@ -21,6 +21,7 @@ from teamEvolver.managed_agents.membership import member_refs, split_member_conf
 
 from ..artifacts import archived_delivery_hashes, skill_treatment_files, skill_treatment_members
 from ..hooks import AgentObservation, ReplayUnsupported
+from .ma_agent_config import agent_config, routing_members, routing_refs, same_environment
 from .ma_materials import SANDBOX_MATERIAL_ROOT, bootstrap_environment
 from .ma_scratch import scratch_environment, scratch_resource
 
@@ -130,11 +131,6 @@ def _archive(name, files):
     return result
 
 
-def _agent_config(value):
-    return {k: copy.deepcopy(v) for k, v in value.items()
-            if k not in {"id", "type", "version", "created_at", "updated_at", "overridden_fields", "scene"}}
-
-
 def _same_agent_fields(actual, desired, members):
     """Allow native display normalization, while checking expanded execution fields."""
     for key, wanted in desired.items():
@@ -165,14 +161,6 @@ def _same_agent_fields(actual, desired, members):
         elif observed != wanted:
             return False
     return True
-
-
-def _same_environment(actual, desired):
-    # MA omits explicitly cleared TOS in GET readback. No other execution
-    # field is normalized, and any inherited output destination still fails.
-    def normalized(config):
-        return {k: v for k, v in config.items() if k != "tos" or v is not None}
-    return isinstance(actual, dict) and normalized(actual) == normalized(desired)
 
 
 async def _polled_stream(stream):
@@ -411,6 +399,8 @@ class ManagedAgentsSession:
         self.client = await self.cap["client"](self.record)
         self.effects = self.cap["effects"](self.record["connection_id"], self.owner)
         members = skill_treatment_members(self.context.treatment.skill)
+        routing = members[0].get("ma_routing_merge") if len(members) == 1 else None
+        recipients = routing_members(self.record, graph, routing) if routing else set()
         replacement = {}
         for member in members:
             files = skill_treatment_files(member)
@@ -458,14 +448,14 @@ class ManagedAgentsSession:
         visit(entry)
         for ident in ordered:
             agent = graph["agents"][ident]
-            desired = _agent_config(agent)
+            desired = agent_config(agent)
             skills = copy.deepcopy(agent.get("skills") or [])
             for skill in skills:
                 if skill.get("type") == "custom" and skill.get("version") is not None:
                     # MA's Session snapshot includes the resolved version even
                     # for originally dynamic references. Execution must use it.
                     skill.pop("use_latest", None)
-            for name, binding in bindings.items():
+            for name, binding in ({} if routing else bindings).items():
                 remote = binding.get("id")
                 recorded = any(s.get("skill_id") == remote for s in skills)
                 if not recorded and ident not in binding.get("agents", []):
@@ -475,6 +465,8 @@ class ManagedAgentsSession:
                     skills.append(replacement[name])
                 elif name == target_name:
                     skills = [s for s in skills if s.get("skill_id") != remote]
+            if routing:
+                skills = routing_refs(skills, ident, routing, recipients, replacement[members[0]["name"]])
             desired["skills"] = skills
             for child in member_refs(desired, entry=ident == entry):
                 if child.get("type") != "self":
@@ -489,7 +481,7 @@ class ManagedAgentsSession:
                 if config.get("replay_model_id"):
                     root_config["model"] = {"id": config["replay_model_id"]}
                 continue
-            if desired == _agent_config(historical_graph["agents"][ident]):
+            if desired == agent_config(historical_graph["agents"][ident]):
                 refs[ident] = {"type": "agent", "id": ident, "version": agent["version"]}
                 member_configs[(ident, str(agent["version"]))] = desired
                 continue
@@ -652,7 +644,7 @@ class ManagedAgentsSession:
         )
         if actual_env.get("id") != replay_environment["id"]:
             mismatches.append("environment_ref")
-        if not _same_environment(actual_env.get("config"), environment_config):
+        if not same_environment(actual_env.get("config"), environment_config):
             actual_config = actual_env.get("config") or {}
             env_fields = [
                 f"environment.{key}" for key in sorted(actual_config.keys() | environment_config.keys())

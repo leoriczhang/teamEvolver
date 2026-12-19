@@ -164,6 +164,8 @@ class CloudSnapshot:
         record = binding["record"]
         agents = record.get("desired_agents", record.get("agents")) or []
         if (metadata or {}).get("candidate_id"):
+            if metadata.get("ma_routing_merge"):
+                agents = publication_target["agent_ids"]
             if not record.get("id") and "desired_agents" not in record and not agents:
                 agents = (publication_target.get("agent_ids")
                           or [binding["connection"]["config"]["entry_agent_id"]])

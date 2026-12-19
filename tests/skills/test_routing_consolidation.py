@@ -69,11 +69,22 @@ def test_admin_selects_published_and_candidate_and_stale_form_cannot_enqueue(pg_
             c, tenant_id="default", skill_name="verify", bundle={"SKILL.md": _skill_md("verify")},
             limits=BundleLimits()))
         previous = client.get("/api/skill-consolidation", headers=H).json()
+        assert previous["can_create_target"] is True
         body = {"fingerprint": previous["fingerprint"], "target": "deploy", "sources": ["verify"],
                 "reason": "Verify deployment as part of the delivery"}
         publish("third")
         assert client.post("/api/skill-consolidation", headers=H, json=body).status_code == 409
-        body["fingerprint"] = client.get("/api/skill-consolidation", headers=H).json()["fingerprint"]
+        monkeypatch.setattr("team_skills.api.consolidation.snapshot", lambda _: SimpleNamespace(
+            connections=[{"connection_id": "ma", "enabled": True, "config": {"display_name": "MA"}}],
+        ))
+        current = client.get("/api/skill-consolidation", headers=H).json()
+        assert current["can_create_target"] is False
+        body["fingerprint"] = current["fingerprint"]
+        forbidden = client.post("/api/skill-consolidation", headers=H, json={
+            **body, "target": "delivery", "sources": ["deploy", "verify"],
+        })
+        assert forbidden.status_code == 409
+        assert "请选择已有的 Skill" in forbidden.json()["detail"]
         accepted = client.post("/api/skill-consolidation", headers=H, json=body)
         assert accepted.status_code == 202, accepted.text
         assert client.get(accepted.json()["status_url"], headers=H).json()["status"] == "queued"

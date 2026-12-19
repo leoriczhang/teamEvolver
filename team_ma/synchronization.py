@@ -109,9 +109,11 @@ async def ensure_release_environment(client, effects, release_id, connection_id,
 
 
 async def update_agent(client, effects, ident, expected, skill_versions, child_versions, removed, release_id,
-                       previous_bindings=None, *, entry=True):
+                       previous_bindings=None, *, entry=True, verify_current=None):
     for attempt in range(3):
         current = await client.request("GET", f"agents/{ident}")
+        if verify_current:
+            verify_current(current)
         current_skills = copy.deepcopy(current.get("skills") or [])
         for name, binding in (previous_bindings or expected).items():
             if ident not in binding.get("agents", []):
@@ -137,7 +139,11 @@ async def update_agent(client, effects, ident, expected, skill_versions, child_v
             if name in skill_versions:
                 if ident not in expected[name].get("agents", []):
                     continue
-                ref = {**ref, "version": skill_versions[name]["version"]}
+                ref = {**ref}
+                if skill_versions[name]["version"] is None:
+                    ref.pop("version", None)
+                else:
+                    ref["version"] = skill_versions[name]["version"]
             skills.append(ref)
         for name, version in skill_versions.items():
             if (ident in expected[name].get("agents", [])
