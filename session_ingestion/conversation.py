@@ -90,8 +90,9 @@ async def store_batch(conn, services, payload, session, ref, digest):
 
 
 def current_request(payload):
-    return payload.pull.get("client_conversation") if payload.source == "push" and payload.ingestion_id.startswith(
-        "cv_") else None
+    if payload.ingestion_id.startswith("cv_") and payload.source == "push":
+        return payload.pull.get("client_conversation")
+    return None
 
 
 async def still_current(conn, services, payload):
