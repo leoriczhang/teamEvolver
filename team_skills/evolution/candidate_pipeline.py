@@ -422,7 +422,7 @@ async def _run_selected_validation(task, services, p):
         candidate["ma_routing_merge"] = {
             "connection_id": plan["connection_id"],
             "routes": [{k: r[k] for k in ("skill_id", "version", "member_versions")}
-                       for r in [plan["target_ref"], *plan["sources"]]],
+                       for r in [plan["target_ref"], *plan["sources"]] if r["skill_id"]],
         }
     job = {
         **p["detail"], "job_id": p["candidate_id"], "candidate_revision": p["revision"],

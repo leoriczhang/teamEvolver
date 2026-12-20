@@ -1,0 +1,24 @@
+.merge-workspace { --merge-ink:var(--foreground,#20363b); --merge-accent:#247466; border:1px solid var(--border,#d6e1de); border-radius:16px; overflow:hidden; background:var(--card,#fff); color:var(--merge-ink); }
+.merge-banner,.merge-heading,.merge-event,.merge-heading>span,.merge-result button,.merge-destination h4 {display:flex;align-items:center;gap:.6rem}
+.merge-banner {gap:14px;padding:16px 20px;background:linear-gradient(110deg,rgba(81,160,142,.13),transparent 72%)}
+.merge-banner>div {flex:1}.merge-banner h3 {font-size:1.02rem;font-weight:650}.merge-banner p,.merge-destination p,.merge-rename p {font-size:.8rem;color:var(--muted-foreground,#596b70);margin:3px 0}
+.merge-symbol {padding:9px;border-radius:13px;background:rgba(86,154,138,.14);color:var(--merge-accent)}
+.merge-form,.merge-rename {padding:16px 20px;border-top:1px solid var(--border,#d6e1de)}
+.merge-columns {display:grid;grid-template-columns:minmax(190px,.75fr) minmax(240px,1.25fr);gap:20px;margin:16px 0}
+.merge-destination {display:grid;align-content:start;gap:9px}.merge-destination h4,.merge-sources legend {font-size:.87rem;font-weight:650}
+.merge-form select,.merge-form input:not([type=checkbox]),.merge-form textarea,.merge-rename input {border:1px solid var(--border,#cddbd6);border-radius:8px;background:var(--background,#fff);padding:7px 9px;font-size:.84rem}
+.merge-destination select,.merge-destination input,.merge-destination textarea,.merge-rename input {display:block;width:100%;margin-top:5px}.merge-form label,.merge-rename label {font-size:.84rem}
+.merge-link,.merge-result button,.merge-heading button {color:var(--merge-accent);font-size:.8rem;justify-self:start}
+.merge-sources {min-width:0}.merge-sources legend {margin-bottom:7px}.merge-sources label {display:flex;align-items:flex-start;gap:8px;padding:8px 10px;border:1px solid transparent;border-bottom-color:var(--border,#d6e1de);overflow-wrap:anywhere}.merge-sources input {margin-top:4px;accent-color:var(--merge-accent)}.merge-sources small {display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}.merge-sources label[data-selected=true]{background:rgba(86,154,138,.1);border-color:rgba(86,154,138,.36);border-radius:8px}
+.merge-history {border-top:1px solid var(--border,#d6e1de);padding:12px 20px}.merge-heading {justify-content:space-between;font-size:.85rem;font-weight:600}
+.merge-event {align-items:flex-start;padding:12px 0;border-bottom:1px solid var(--border,#d6e1de);gap:9px}.merge-event:last-of-type{border-bottom:0}.merge-event>svg {margin-top:3px;color:var(--merge-accent)}.merge-event>div:first-of-type{flex:1;min-width:0;overflow-wrap:anywhere}.merge-event small {display:block;color:var(--muted-foreground,#596b70);font-size:.74rem}.merge-event strong {font-size:.88rem}.merge-event p,.merge-notice {font-size:.8rem}.merge-result {display:grid;justify-items:end;gap:3px}.merge-result span {padding:2px 7px;border-radius:5px;font-size:.72rem;background:rgba(130,140,140,.12)}.merge-result span[data-state=candidate],.merge-notice {color:var(--merge-accent)}.merge-result span[data-state=failed],.merge-result span[data-state=blocked]{color:#a34832;background:rgba(200,125,100,.1)}.merge-notice {padding:6px 20px}
+.merge-rename {display:grid;gap:8px;grid-template-columns:auto 1fr}.merge-rename label,.merge-rename p {grid-column:span 2}.merge-rename button{justify-self:start;font-size:.82rem}
+@media(max-width:720px){.merge-columns{grid-template-columns:1fr}.merge-banner,.merge-form,.merge-history{padding:12px}.merge-banner p{max-width:28ch}.merge-result button{white-space:nowrap}}
+.merge-form fieldset,.merge-columns>*,.merge-banner>div,.merge-sources label>span {min-inline-size:0}
+@media(max-width:720px){
+  .merge-form>fieldset>label:first-child{display:grid;gap:4px}
+  .merge-form select,.merge-form textarea,.merge-form input:not([type=checkbox]){min-width:0;max-width:100%;width:100%;box-sizing:border-box;margin-left:0}
+  .merge-columns{grid-template-columns:minmax(0,1fr)}
+  .merge-event{display:grid;grid-template-columns:16px minmax(0,1fr)}
+  .merge-event .merge-result{grid-column:2;display:flex;align-items:center;justify-content:flex-start;flex-wrap:wrap;gap:8px}
+}

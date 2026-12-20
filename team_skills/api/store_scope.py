@@ -28,7 +28,9 @@ def install(router, services):
                 "/api/skill-candidates", "/api/skill-candidates/release-batch", "/api/skill-evolution/preview",
             }:
                 return await endpoint(request)
-            if path == "/api/skill-evolution/experience" or path.startswith("/api/skill-evolution/jobs/"):
+            if path in {"/api/skill-evolution/experience", "/api/skill-consolidation/jobs"} or path.startswith(
+                "/api/skill-evolution/jobs/"
+            ):
                 return await endpoint(request)
             # Dataset edits and historical reads use PG snapshots only. A
             # cloud outage must not block inspecting an existing experiment.
@@ -66,7 +68,8 @@ def install(router, services):
                     # An existing cloud Skill's identity belongs to the candidate.
                     # The console filter only selects a target for unbound proposals.
                     origin = candidate["detail"].get("baseline_identity") or {}
-                    selected = origin.get("connection_id") or selected
+                    selected = (origin.get("connection_id") or
+                                (candidate["detail"].get("routing_merge") or {}).get("connection_id") or selected)
                 async with skill_scope(services, tenant, versions=versions, connection_id=selected):
                     response = await endpoint(request)
                 import json

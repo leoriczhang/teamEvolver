@@ -3,76 +3,64 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, expect, it, vi } from "vitest";
 import SkillConsolidation from "./SkillConsolidation";
 
-const { command, api } = vi.hoisted(() => ({ command: vi.fn(), api: vi.fn() }));
-vi.mock("@/api/client", () => ({ api }));
-vi.mock("./api/skillJobs", () => ({ runSkillCommand: command }));
-afterEach(() => {
-  cleanup();
-  vi.resetAllMocks();
-});
+const { api } = vi.hoisted(() => ({ api:vi.fn() }));
+vi.mock("@/api/client",()=>({api,getActiveTenantId:()=>"video-studio"}));
+afterEach(()=>{cleanup();sessionStorage.clear();vi.resetAllMocks();});
+const rows=[{name:"compose",version:1,revision:2},{name:"post",version:3,revision:1}];
+const job={job_id:"routing:1",target:"delivery",sources:["compose","post"],connection_id:"a2v",
+  created_at:"2026-12-19T13:35:00Z",worker_status:"running"};
+function server(options:{jobs?:object[];teamOnly?:boolean;empty?:boolean}={}) {
+  const jobs=options.jobs||[];
+  api.mockImplementation(async(path:string, init?:RequestInit)=>{
+    if(path.includes("/jobs?"))return {jobs,has_more:false};
+    if(init?.method==="POST"){jobs.unshift(job);return {job_id:job.job_id};}
+    const native=path.includes("connection_id=a2v");
+    return {fingerprint:"cat",can_create_target:native,connections:options.teamOnly?[]:[{id:"a2v",name:"Anything2Video"}],
+      entries:!options.empty && (options.teamOnly||native)?rows:[]};
+  });
+}
 
-it("explains the empty team catalog without offering a merge form", async () => {
-  api.mockResolvedValue({ fingerprint: "empty", entries: [], connections: [], can_create_target: false });
-  render(<SkillConsolidation onReady={vi.fn()} />);
+it("explains the empty catalog",async()=>{
+  server({teamOnly:true,empty:true});render(<SkillConsolidation onReady={vi.fn()}/>);
   fireEvent.click(screen.getByText("归并 Skill"));
   expect(await screen.findByText(/团队库没有可参与归并的 Skill/)).toBeTruthy();
-  expect(screen.queryByLabelText("保留入口")).toBeNull();
   expect(screen.queryByText("生成归并候选")).toBeNull();
 });
 
-it("keeps existing team destinations available but hides the new destination when unsupported", async () => {
-  api.mockResolvedValue({ fingerprint: "mixed", can_create_target: false, connections: [], entries: [
-    { name: "delivery", version: 1, revision: 0 },
-    { name: "config-sync", version: 1, revision: 0 },
-  ] });
-  render(<SkillConsolidation onReady={vi.fn()} />);
+it("only offers supported destination modes",async()=>{
+  server({teamOnly:true});render(<SkillConsolidation onReady={vi.fn()}/>);
   fireEvent.click(screen.getByText("归并 Skill"));
-  expect(await screen.findByLabelText("保留入口")).toBeTruthy();
-  expect(screen.getByRole("option", { name: "delivery" })).toBeTruthy();
-  expect(screen.queryByRole("option", { name: "为共同任务命名新入口" })).toBeNull();
+  expect(await screen.findByLabelText("主 Skill 名称")).toBeTruthy();
+  expect(screen.queryByText(/使用全新名称/)).toBeNull();
 });
 
-it("freezes mixed published and pending entries and opens the reviewable result", async () => {
-  api.mockResolvedValue({ fingerprint: "reviewed", can_create_target: true, connections: [], entries: [
-    { name: "proposal-review", version: 1, revision: 0 },
-    { name: "config-sync", version: 0, revision: 2 },
-  ] });
-  command.mockResolvedValue({ candidate_id: "combined-r1" });
-  const onReady = vi.fn();
-  render(<SkillConsolidation onReady={onReady} />);
+it("restores an unfinished form and fetches durable history after leaving",async()=>{
+  server();const onReady=vi.fn();const view=render(<SkillConsolidation onReady={onReady}/>);
   fireEvent.click(screen.getByText("归并 Skill"));
-  fireEvent.change(await screen.findByLabelText("保留入口"), { target: { value: "+" } });
-  fireEvent.change(screen.getByLabelText("新入口名称"), { target: { value: "delivery" } });
-  fireEvent.click(screen.getByLabelText(/proposal-review · 线上 v1/));
-  fireEvent.click(screen.getByLabelText(/config-sync · 候选 r2/));
-  fireEvent.change(screen.getByLabelText("归并理由"), { target: { value: "一个交付流程" } });
+  fireEvent.click(await screen.findByText("＋ 使用全新名称"));
+  fireEvent.change(screen.getByLabelText("新名称"),{target:{value:"delivery"}});
+  fireEvent.click(screen.getByLabelText(/compose · 线上/));fireEvent.click(screen.getByLabelText(/post · 线上/));
+  fireEvent.change(screen.getByLabelText("归并理由"),{target:{value:"统一交付"}});
+  view.unmount();const returned=render(<SkillConsolidation onReady={onReady}/>);
+  expect((await screen.findByLabelText("新名称") as HTMLInputElement).value).toBe("delivery");
   fireEvent.click(screen.getByText("生成归并候选"));
-  await waitFor(() => expect(onReady).toHaveBeenCalledWith("combined-r1"));
-  expect(JSON.parse(command.mock.calls[0][1].body)).toEqual({
-    fingerprint: "reviewed", target: "delivery", sources: ["proposal-review", "config-sync"], reason: "一个交付流程",
-  });
+  expect(await screen.findByText("生成中")).toBeTruthy();
+  expect(api.mock.calls.find(([,init])=>init?.method==="POST")?.[0]).toContain("connection_id=a2v");
+  returned.unmount();sessionStorage.clear();
+  server({jobs:[{...job,worker_status:"succeeded",outcome:"candidate",candidate_id:"c",candidate_status:"open"},
+    {...job,job_id:"routing:2",worker_status:"failed",error_code:"retries_exhausted"}]});
+  render(<SkillConsolidation onReady={onReady}/>);
+  fireEvent.click(await screen.findByText("查看候选"));expect(onReady).toHaveBeenCalledWith("c");
+  expect(screen.getByText("生成失败")).toBeTruthy();expect(screen.getByText("更改主 Skill 名称")).toBeTruthy();
 });
 
-it("opens the only MA connection when the team catalog is empty and submits in that connection", async () => {
-  const connections = [{ id: "a2v", name: "Anything2Video" }];
-  api.mockResolvedValueOnce({ entries: [], connections }).mockResolvedValueOnce({
-    fingerprint: "native", can_create_target: false, connections, entries: [
-      { name: "video-compose", version: 4, revision: 1 },
-      { name: "video-post", version: 3, revision: 2 },
-    ],
-  });
-  command.mockResolvedValue({ candidate_id: "merge-native" });
-  const onReady = vi.fn();
-  render(<SkillConsolidation onReady={onReady} />);
+it("keeps the server response error and draft visible without another post",async()=>{
+  server(); const original=api.getMockImplementation()!;
+  api.mockImplementation((p,i)=>i?.method==="POST"?Promise.reject(new Error("已有归并任务正在处理")):original(p,i));
+  render(<SkillConsolidation onReady={vi.fn()}/>);
   fireEvent.click(screen.getByText("归并 Skill"));
-  fireEvent.change(await screen.findByLabelText("保留入口"), { target: { value: "video-compose" } });
-  expect(screen.getByRole("option", { name: "方舟 MA · Anything2Video" })).toBeTruthy();
-  fireEvent.click(screen.getByLabelText(/video-post · 线上 v3 · 候选 r2/));
-  fireEvent.change(screen.getByLabelText("归并理由"), { target: { value: "统一交付" } });
-  fireEvent.click(screen.getByText("生成归并候选"));
-  await waitFor(() => expect(onReady).toHaveBeenCalledWith("merge-native"));
-  expect(command.mock.calls[0][0]).toBe("/api/skill-consolidation?connection_id=a2v");
-  expect(JSON.parse(command.mock.calls[0][1].body)).toEqual({
-    fingerprint: "native", target: "video-compose", sources: ["video-post"], reason: "统一交付",
-  });
+  fireEvent.change(await screen.findByLabelText("主 Skill 名称"),{target:{value:"compose"}});
+  fireEvent.click(screen.getByLabelText(/post · 线上/));fireEvent.change(screen.getByLabelText("归并理由"),{target:{value:"交付"}});
+  fireEvent.click(screen.getByText("生成归并候选"));await waitFor(()=>expect(screen.getByRole("alert").textContent).toContain("已有归并任务"));
+  expect((screen.getByLabelText("主 Skill 名称") as HTMLSelectElement).value).toBe("compose");
 });

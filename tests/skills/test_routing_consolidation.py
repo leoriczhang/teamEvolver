@@ -36,8 +36,31 @@ def test_new_route_requires_a_read_task_and_comparison_with_the_published_altern
 def test_conflicting_supporting_files_are_not_overwritten():
     packages = {n: ({}, {"SKILL.md": _skill_md(n), "setup.py": n.encode()}) for n in ["design", "verify"]}
     with pytest.raises(CandidateStateError, match="setup.py"):
-        merge.compose_bundle("delivery", ["delivery", "design", "verify"], packages,
-                             {"content": "Unified workflow", "description": "Development delivery"})
+        merge.compose_project("delivery", ["delivery", "design", "verify"], packages, {
+            "content": "Unified workflow", "description": "Development delivery",
+            "file_plan": [{"action": "keep", "inputs": ["design/setup.py", "verify/setup.py"],
+                           "path": "setup.py", "reason": "shared entry"}]})
+
+
+def test_project_merge_requires_all_inputs_rewrites_script_retires_old_doc_and_preserves_bytes():
+    packages = {"assemble": ({}, {"SKILL.md": _skill_md("assemble"), "scripts/run.py": b"mode='delegate'\n",
+                                  "references/old.md": b"Delegate the review", "asset.bin": b"\xff\0"}),
+                "send": ({}, {"SKILL.md": _skill_md("send"), "references/old.md": b"Deliver the result."})}
+    names = ["assemble", "send"]
+    plan = [{"action": "write", "inputs": ["assemble/scripts/run.py"], "path": "scripts/run.py",
+             "base": "assemble/scripts/run.py", "edits": [{"old": "'delegate'", "new": "'self'"}], "reason": "self"},
+            {"action": "drop", "inputs": ["assemble/references/old.md"], "reason": "superseded"},
+            {"action": "keep", "inputs": ["send/references/old.md"], "path": "references/delivery.md",
+             "reason": "rename"}]
+    written = {"description": "Self review", "content": "[Deliver](references/delivery.md)", "file_plan": plan}
+    with pytest.raises(CandidateStateError, match="asset.bin"):
+        merge.compose_project(names[0], names, packages, written)
+    plan.append({"action": "keep", "inputs": ["assemble/asset.bin"], "path": "asset.bin", "reason": "resource"})
+    output, audit = merge.compose_project(names[0], names, packages, written)
+    assert output["asset.bin"] == b"\xff\0" and output["scripts/run.py"] == b"mode='self'\n"
+    assert "references/old.md" not in output and len(audit) == 4
+    with pytest.raises(CandidateStateError, match="不存在"):
+        merge.compose_project(names[0], names, packages, {**written, "content": "[Old](references/old.md)"})
 
 
 @pytest.mark.asyncio
@@ -88,6 +111,9 @@ def test_admin_selects_published_and_candidate_and_stale_form_cannot_enqueue(pg_
         accepted = client.post("/api/skill-consolidation", headers=H, json=body)
         assert accepted.status_code == 202, accepted.text
         assert client.get(accepted.json()["status_url"], headers=H).json()["status"] == "queued"
+        jobs = client.get("/api/skill-consolidation/jobs", headers=H).json()["jobs"]
+        assert [(j["job_id"], j["worker_status"]) for j in jobs] == [(accepted.json()["job_id"], "queued")]
+        assert client.post("/api/skill-consolidation", headers=H, json=body).status_code == 409
 
 
 @pytest.mark.postgres
@@ -120,7 +146,8 @@ def test_worker_stages_mixed_merge_and_publication_is_atomic(pg_env, monkeypatch
     task = SimpleNamespace(task_id=key, tenant_id=tenant)
     responses = [
         {"target": "delivery", "sources": names, "reason": "one completed delivery"},
-        {"description": "Deliver the verified integration", "content": "Prepare, implement and verify delivery."},
+        {"description": "Deliver the verified integration", "content": "Prepare, implement and verify delivery.",
+         "file_plan": [{"action": "keep", "inputs": ["inventory/data.txt"], "path": "data.txt", "reason": "input"}]},
         {"routes": [{"id": "s1:1", "before": "verify", "after": "delivery"}]},
     ]
     llm = SimpleNamespace(chat=AsyncMock(side_effect=[json.dumps(x) for x in responses]))
@@ -136,11 +163,32 @@ def test_worker_stages_mixed_merge_and_publication_is_atomic(pg_env, monkeypatch
     assert not _run(pg_env, "beta", lambda c: merge.catalog(c, tx))
     bundle = _run(pg_env, tenant, lambda c: repo.read_bundle(c, cid))
     assert bundle["data.txt"] == b"retained"
+    if not stale:
+        selection = dict(target="delivery", sources=names, reason="one completed delivery",
+                         rebuild={k: item[k] for k in ("candidate_id", "revision", "tree_sha256")})
+        async def rebuild(conn):
+            unlocked = await merge.rebuild_inputs(conn, tx, await merge.catalog(conn, tx), selection, "")
+            return await merge.enqueue(conn, services, tenant, cfg, "routing:second", unlocked, selection, "admin")
+        second = _run(pg_env, tenant, rebuild)
+        other = _run(pg_env, tenant, lambda c: history.command(c, second["job_id"]))
+        llm.chat.side_effect = [json.dumps(x) for x in [
+            {**responses[1], "file_plan": [{"inputs": ["inventory/data.txt", "delivery/data.txt"], "action": "write",
+                                            "reason": "integrate both", "path": "data.txt", "content": "v2"}]},
+            responses[2]]]
+        tx.pool.run(merge.run(SimpleNamespace(task_id=second["job_id"], tenant_id=tenant), services, other["payload"]))
+        updated = _run(pg_env, tenant, lambda c: repo.require(c, cid))
+        assert updated["revision"] == 2 and not updated["detail"].get("user_modified")
+        assert _run(pg_env, tenant, lambda c: repo.read_bundle(c, cid))["data.txt"] == b"v2"
+        with pytest.raises(CandidateStateError, match="已变化"):
+            _run(pg_env, tenant, rebuild)
+        item = updated
+        bundle = _run(pg_env, tenant, lambda c: repo.read_bundle(c, cid))
 
     async def publish(conn):
         return await publish_candidate(conn, task, services, {
             "mode": "confirm", "actor": "operator", "operator_decision": "reviewed merged package",
-            "candidate_id": cid, "skill_name": "delivery", "revision": 1, "base_version": 0, "baseline": {},
+            "candidate_id": cid, "skill_name": "delivery", "revision": item["revision"],
+            "base_version": 0, "baseline": {},
             "config_revision": cfg.revision, "config": cfg.config,
         }, item, bundle, "not_run")
 

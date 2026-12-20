@@ -260,6 +260,7 @@ class EvolutionRepository:
             "AND b.command_id=e.command_id AND b.session_ids @> ARRAY[s.session_id] "
             "AND b.result #>> '{experience,status}'='no_eligible_sessions') missed ON e.command_id IS NOT NULL "
             "WHERE s.content_ref<>'' AND s.content_hash<>'' "
+            "AND NOT (s.meta ? 'analysis_owner' OR s.meta ? 'analysis_pending') "
             "AND (s.decision='valuable' OR (s.decision='skipped' AND s.judge->>'source'='llm' "
             "AND s.filter_audit->>'mode'='merged')) "
             "AND (e.command_id IS NULL OR missed.skills IS NOT NULL) "
@@ -402,7 +403,10 @@ class EvolutionRepository:
         from team_skills.library.queries import evolution_boundary
         boundary = await evolution_boundary(conn, self.tx, name)
         rows = await conn.fetch(
-            f"SELECT projection FROM {self.schema}.skill_evidence WHERE skill_name=$1 "
+            f"SELECT projection FROM {self.schema}.skill_evidence e WHERE skill_name=$1 "
+            f"AND NOT EXISTS (SELECT 1 FROM {self.schema}.sessions s WHERE s.session_id=e.session_id "
+            "AND (s.meta ? 'analysis_owner' OR s.meta ? 'analysis_pending' "
+            "OR (s.source='conversation' AND s.content_hash<>e.content_hash))) "
             "AND archived_at IS NULL AND ($3::timestamptz IS NULL OR captured_at>$3) "
             "AND ($4::text[] IS NULL OR session_id=ANY($4)) "
             "ORDER BY captured_at DESC,session_id LIMIT $2", name, min(200, max(1, limit)), boundary, session_ids,
@@ -437,7 +441,12 @@ class EvolutionRepository:
             f"INSERT INTO {self.schema}.skill_evidence "
             "(tenant_id,skill_name,session_id,content_hash,projection,captured_at) "
             "VALUES ($1,$2,$3,$4,$5::jsonb,clock_timestamp()) "
-            "ON CONFLICT (tenant_id,skill_name,session_id) DO NOTHING", projections,
+            "ON CONFLICT (tenant_id,skill_name,session_id) DO UPDATE SET content_hash=EXCLUDED.content_hash, "
+            "projection=EXCLUDED.projection,captured_at=EXCLUDED.captured_at "
+            f"WHERE {self.schema}.skill_evidence.archived_at IS NULL AND EXISTS "
+            f"(SELECT 1 FROM {self.schema}.sessions s WHERE s.session_id=EXCLUDED.session_id "
+            "AND s.source='conversation' AND NOT s.meta ? 'analysis_pending' AND s.content_hash=EXCLUDED.content_hash) "
+            f"AND {self.schema}.skill_evidence.content_hash<>EXCLUDED.content_hash", projections,
         )
 
     async def history(self, conn, *, session_id: str = "", limit: int = 20) -> list[dict]:

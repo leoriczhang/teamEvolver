@@ -69,6 +69,7 @@ def scoped_handler(handler):
                 if payload.get("operation") == DRAFT_OPERATION:
                     return await handler(task, services)
                 connection_id = (payload.get("connection_id") or
+                                 (payload.get("detail", {}).get("routing_merge") or {}).get("connection_id") or
                                  payload.get("detail", {}).get("baseline_identity", {}).get("connection_id", ""))
         async with skill_scope(services, task.tenant_id, versions=versions, connection_id=connection_id):
             return await handler(task, services)

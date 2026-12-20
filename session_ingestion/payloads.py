@@ -20,6 +20,12 @@ class SessionPayloads:
     def put_payload_json(self, ref, payload_json, session):
         self._put(ref, {"payload": payload_json, "session": session})
 
+    async def put_envelope(self, conn, tenant, ref, payload, session):
+        store = PostgresObjectStore(self.tx, tenant)
+        raw = json.dumps({"payload": payload.to_json(), "session": session}, ensure_ascii=False,
+                         sort_keys=True, default=_json_default).encode()
+        await self._put_once(conn, store, ref, raw)
+
     def get_payload_json(self, ref):
         return self._read(ref)["payload"]
 

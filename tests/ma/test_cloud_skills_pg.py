@@ -179,7 +179,7 @@ async def setup(env, remote):
     return services, repo, result
 
 
-@pytest.mark.parametrize("outcome", ["published", "source_drift", "resumed"])
+@pytest.mark.parametrize("outcome", ["published", "source_drift", "resumed", "new_name", "renamed", "new_resumed"])
 def test_ma_routing_merge_switches_members_and_keeps_native_history(pg_env, monkeypatch, outcome):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
@@ -227,8 +227,12 @@ def test_ma_routing_merge_switches_members_and_keeps_native_history(pg_env, monk
                         detail={"baseline_identity": consolidation.ma_identity(source_row)},
                     )
                     rows = await consolidation.catalog(conn, tx, connection_id)
+                    direct = outcome in ("new_name", "new_resumed")
+                    new = direct or outcome == "renamed"
+                    target_name = "complete-notes" if direct else "note-craft"
+                    sources = ["note-craft", source["name"]] if direct else [source["name"]]
                     job = await consolidation.enqueue(conn, services, tenant, config, "routing:ma", rows, {
-                        "target": "note-craft", "sources": [source["name"]], "reason": "one notes workflow",
+                        "target": target_name, "sources": sources, "reason": "one notes workflow",
                     }, "admin", connection_id=connection_id)
                     command = await EvolutionRepository(tx).command(conn, job["job_id"])
                     task = await services.tasks.claim(conn, owner_id="test", lease_seconds=300, kinds=["skill.evolve"])
@@ -237,8 +241,21 @@ def test_ma_routing_merge_switches_members_and_keeps_native_history(pg_env, monk
                 async with tx.tenant_tx(tenant) as conn:
                     command = await EvolutionRepository(tx).command(conn, job["job_id"])
                     item = await candidates.require(conn, command["result"]["candidate_id"])
-                    assert item["detail"]["baseline_identity"]["skill_id"] == "remote-note"
-                    assert item["base_version"] == 2
+                    if outcome == "renamed":
+                        from team_skills.api.consolidation import jobs as merge_jobs
+                        old_id = item["candidate_id"]
+                        item = await consolidation.rename_candidate(conn, tx, tenant, connection_id, old_id,
+                                    item["revision"], "complete-notes", "admin", BundleLimits())
+                        assert (await candidates.require(conn, old_id))["status"] == "archived"
+                        latest = (await merge_jobs(conn, tx))[0]
+                        assert latest["candidate_id"] == item["candidate_id"] and latest["target"] == "complete-notes"
+                        assert set(latest["sources"]) == {"note-craft", source["name"]}
+                    if new:
+                        assert item["skill_name"] == "complete-notes" and item["base_version"] == 0
+                        assert not remote.posts
+                    else:
+                        assert item["detail"]["baseline_identity"]["skill_id"] == "remote-note"
+                        assert item["base_version"] == 2
                     assert (await candidates.require(conn, draft["candidate_id"]))["status"] == "open"
                     await submit_validation(conn, services, tenant_id=tenant, candidate_id=item["candidate_id"],
                                             command_id="confirm:merge", config=config, actor="admin", revision=1,
@@ -263,26 +280,28 @@ def test_ma_routing_merge_switches_members_and_keeps_native_history(pg_env, monk
                         await write_skill(cloud, services, client, connection, operation)
                     assert not remote.posts
                     return
-                if outcome == "resumed":
+                if outcome in ("resumed", "new_resumed"):
                     remote.lost_agent_update = True
                     with pytest.raises(MAError, match="TransportOutcomeUnknown"):
                         await write_skill(cloud, services, client, connection, operation)
                     async with tx.tenant_tx(tenant) as conn:
                         operation = await ma.operation(conn, cloud.task_id)
-                        assert operation["checkpoint"]["routing_merge_version"] == 3
+                        assert operation["checkpoint"]["routing_merge_version"] == (1 if new else 3)
                         assert (await candidates.require(conn, draft["candidate_id"]))["status"] == "open"
                 result = await write_skill(cloud, services, client, connection, operation)
-                assert result["readback_verified"] and result["routing_decision"]["sources"] == [source["name"]]
+                assert result["readback_verified"] and set(result["routing_decision"]["sources"]) == (
+                    {"note-craft", source["name"]} if new else {source["name"]})
                 assert await client.request("GET", f"skills/{source['id']}/versions/1")
             child = remote.child_versions[2]
-            assert child["skills"] == [built_in, {"type": "custom", "skill_id": "remote-note", "version": "3"}]
+            ident, ver = ("remote-new", "1") if new else ("remote-note", "3")
+            assert child["skills"] == [built_in, {"type": "custom", "skill_id": ident, "version": ver}]
             assert child["system"] == "Keep"
-            assert remote.agent["skills"] == [{"type": "custom", "skill_id": "remote-note"}]
+            assert remote.agent["skills"] == [{"type": "custom", "skill_id": ident}]
             assert remote.agent["multiagent"]["agents"][0]["version"] == "2"
-            assert remote.posts == ["skills/remote-note/versions", "agents/child", "agents/root"]
+            assert remote.posts == ["skills" if new else "skills/remote-note/versions", "agents/child", "agents/root"]
             async with tx.tenant_tx(tenant) as conn:
                 published = await candidates.require(conn, item["candidate_id"])
-                assert published["status"] == "published" and published["published_version"] == 3
+                assert published["status"] == "published" and published["published_version"] == int(ver)
                 archived = await candidates.require(conn, draft["candidate_id"])
                 assert archived["decision"]["merged_into"] == item["candidate_id"]
                 assert archived["status"] == "archived"

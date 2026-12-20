@@ -17,6 +17,7 @@ export interface SessionListFilters {
 }
 
 export interface UseSessionListOptions {
+  grouped?: boolean;
   /** Server-side filters; identity of individual fields matters, not the object. */
   filters?: SessionListFilters;
   pageSize?: number;
@@ -61,6 +62,7 @@ export function useSessionList({
   pageSize = 20,
   pollMs = 0,
   enabled = true,
+  grouped = false,
 }: UseSessionListOptions = {}): SessionListState {
   const [rows, setRows] = useState<LedgerRow[] | null>(null);
   const [total, setTotal] = useState(0);
@@ -83,7 +85,7 @@ export function useSessionList({
   const scopeCommitted = useRef(false);
   const emptyCheckTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const { search, status, decision, case: caseFilter, skill, start, end, sort_by, order } = filters;
-  const filterScope = [search, status, decision, caseFilter, skill, start, end, sort_by, order]
+  const filterScope = [grouped, search, status, decision, caseFilter, skill, start, end, sort_by, order]
     .map((v) => String(v ?? ""))
     .join("|");
   const hasNoFilters = !search && !status && !decision && !caseFilter && !skill && !start && !end;
@@ -107,6 +109,7 @@ export function useSessionList({
       setLoading(true);
       try {
         const qs = new URLSearchParams();
+        if (grouped) qs.set("grouped", "true");
         qs.set("limit", String(pageSize));
         qs.set("offset", String((Math.max(1, currentPage) - 1) * pageSize));
         if (force) qs.set("refresh", "true");
@@ -190,13 +193,13 @@ export function useSessionList({
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [enabled, pageSize, search, status, decision, caseFilter, skill, start, end, sort_by, order]
+    [enabled, pageSize, grouped, search, status, decision, caseFilter, skill, start, end, sort_by, order]
   );
 
   // Reset to first page whenever filters change.
   useEffect(() => {
     setPage(1);
-  }, [search, status, decision, caseFilter, skill, start, end, sort_by, order]);
+  }, [grouped, search, status, decision, caseFilter, skill, start, end, sort_by, order]);
 
   useEffect(() => {
     if (!enabled) return;

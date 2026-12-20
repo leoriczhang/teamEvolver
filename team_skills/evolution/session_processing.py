@@ -67,6 +67,10 @@ def independent_session_id(session):
     """MA ranges and semantic splits share one real parent Session identity."""
     if session.get("_independent_session_id"):
         return session["_independent_session_id"]
+    if str(session.get("session_id", "")).startswith("conversation_") and (session.get("meta") or {}).get(
+        "analysis_revision"
+    ):
+        return session["session_id"]
     runtime = session.get("runtime") or {}
     if runtime.get("type") == "managed-agents":
         context = session.get("runtime_context") or {}

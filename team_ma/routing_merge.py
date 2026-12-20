@@ -22,15 +22,17 @@ def graph_expectations(plan, version):
     for route in [target, *sources]:
         for agent, pin in route["member_versions"].items():
             before.setdefault(agent, {})[route["skill_id"]] = pin
-    after = {agent: {target["skill_id"]: (
-        None if agent in target["member_versions"] and target["member_versions"][agent] is None else str(version)
-    )} for agent in before}
+    def follows_latest(agent):
+        if target["version"]:
+            return agent in target["member_versions"] and target["member_versions"][agent] is None
+        return all(pin is None for pin in before[agent].values())
+    after = {agent: {target["skill_id"]: None if follows_latest(agent) else str(version)} for agent in before}
     return before, after
 
 
 def check_graph(graph, plan, *, version=None, finished=False):
     before, after = graph_expectations(plan, version)
-    ids = {r["skill_id"] for r in [plan["target_ref"], *plan["sources"]]}
+    ids = {r["skill_id"] for r in [plan["target_ref"], *plan["sources"]] if r["skill_id"]}
     if not before.keys() <= graph["agents"].keys():
         raise ValueError("方舟归并涉及的成员已不在当前挂载图中")
     for member, agent in graph["agents"].items():
@@ -60,7 +62,12 @@ async def preflight(client, connection, request, plan, checkpoint):
         raise ValueError("方舟归并发布与原候选不一致")
     await validate_sources(client, plan)
     graph = await agent_graph(client, connection["config"]["entry_agent_id"])
-    check_graph(graph, plan, version=checkpoint.get("routing_merge_version"))
+    check_graph(graph, resolved(plan, checkpoint.get("routing_merge_id")),
+                version=checkpoint.get("routing_merge_version"))
+
+
+def resolved(plan, ident):
+    return {**plan, "target_ref": {**plan["target_ref"], "skill_id": ident or plan["target_ref"]["skill_id"]}}
 
 
 async def deploy(client, effects, entry_id, plan, version, task_id):

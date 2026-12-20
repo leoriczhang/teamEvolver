@@ -22,6 +22,10 @@ See the [Session Schema](../../schemas/agent-session-v2.schema.json) for all fie
 
 Coding clients can supply a stable 64-character hexadecimal fingerprint of the original runtime Session as `runtime_context.client_source_id`. Later ranges use different report IDs but share one independent Session identity for evidence thresholds. A tenant key can query `push-status` within its own tenant. User-bound clients can read only their own receipts.
 
+For these clients the report is a transport receipt. TE groups received turns by tenant, user, runtime and source fingerprint, orders them by occurrence and analyzes the conversation under a stable ID. New and late turns refresh its judgment, summary and trace analysis. SOP discovery, experience extraction and Skill evolution use the current analyzed revision, with citations to the original batches. Turns never received are outside this analysis.
+
+Current clients include a `client_turn_id` per native turn and bind the batch ID to its range. `GET /api/sessions/page?grouped=true` pages original conversations before expanding their archive batches. The default API remains archive-based. For coverage, `GET /api/session-intake/push-status` additionally accepts `batch_starts` (up to 40 comma-separated legacy starting IDs), optional `source_id`, and `after_batch` for pagination; `external_id` is the first starting ID. `received` and `archived` contain turn fingerprints, never messages. A local preview is neither a receipt nor an archive.
+
 ### context_usage
 
 After reading content through [Agent Context](./02-context-workspace.md), record `context_snapshot_id`, `memory_refs` and `skill_refs` in the turn's `context_usage`. Each reference uses `context_ref` and `operation` (`retrieved`, `injected`, `read` or `selected`). References must belong to the current tenant, user and supplied snapshot.

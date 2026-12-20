@@ -83,6 +83,21 @@ def test_developer_key_isolated_by_identity_method_and_tenant(pg_env, tmp_path):
     pg_env.tx.pool.run(run_worker())
     archived = client.get("/api/session-intake/push-status", headers=headers, params=params).json()["items"][0]
     assert archived["status"] == "archived" and archived["session_id"]
+    # Only the owning identity can reconcile. Inspect the stored original and final archives, never echo text.
+    start = "te-client-" + "a" * 64
+    native = {**payload, "session_id": start, "runtime_context": {"user_id": "alice", "client_source_id": "b" * 64}}
+    assert client.post("/ingest_session", headers=headers, json=native).status_code == 202
+    assert client.post("/ingest_session", headers=headers, json={**native, "turns": native["turns"] * 2}
+                       ).status_code == 409
+    query = {"external_id": start, "user_id": "alice", "batch_starts": start, "source_id": "b" * 64}
+    coverage = client.get("/api/session-intake/push-status", headers=headers, params=query).json()["coverage"]
+    assert len(coverage[0]["received"]) == 1 and not coverage[0]["archived"]
+    pg_env.tx.pool.run(run_worker())
+    coverage = client.get("/api/session-intake/push-status", headers=headers, params=query).json()["coverage"]
+    assert coverage[0]["received"] == coverage[0]["archived"]
+    assert "Fix the build" not in json.dumps(coverage)
+    assert client.get("/api/session-intake/push-status", headers=headers, params={**query, "user_id": "bob"}
+                      ).status_code == 403
     assert client.get("/api/session-intake/push-status", headers=headers,
                       params={**params, "user_id": "bob"}).status_code == 403
     machine = {**scope, "Authorization": "Bearer tevt_alpha"}

@@ -16,6 +16,31 @@ from tests.support.postgres import _run
 pytestmark = pytest.mark.postgres
 
 
+def test_archive_groups_precede_pagination_and_keep_original_ids_and_users(pg_env, monkeypatch):
+    monkeypatch.setenv("TEAMEVOLVER_ROOT_API_KEY", "test-root")
+    async def seed(conn):
+        repo = SessionIngestionRepository(pg_env.tx)
+        for i, (n, user) in enumerate([(1, "a"), (1, "a"), (4, "a"), (1, "a"), (1, "a"), (1, "b")]):
+            await repo.write_session(conn, tenant_id="alpha", session_id=f"batch{i}", user_id=user, source="push",
+                                     business_time=f"2026-12-18T12:00:0{i}+00:00",
+                                     meta={"client_source_id": "5" * 64, "runtime_type": "codex",
+                                           "num_turns": n, "title": f"title{i}", "skill_versions_revision": 1})
+    _run(pg_env, "alpha", seed)
+    cfg = TeamEvolverConfig(storage_pg_enabled=True, storage_pg_dsn=os.environ["TEAMEVOLVER_TEST_PG_DSN"],
+                            storage_pg_schema=pg_env.schema, storage_pg_ssl="disable")
+    with TestClient(create_app(services=build_role_services(role="api", tx=pg_env.tx, config=cfg))) as client:
+        headers = {"Authorization": "Bearer test-root", "X-Tenant-Id": "alpha"}
+        path = "/api/sessions/page"
+        assert client.get(path, headers=headers).json()["total"] == 6
+        params = {"grouped": "true", "limit": 1}
+        page = client.get(path, headers=headers, params=params).json()
+        assert page["total"] == 2 and page["has_more"] and page["sessions"][0]["user_id"] == "b"
+        group = client.get(path, headers=headers, params={**params, "offset": 1}).json()["sessions"][0]
+        assert group["num_turns"] == 8 and [b["num_turns"] for b in group["batches"]] == [1, 1, 4, 1, 1]
+        found = client.get(path, headers=headers, params={**params, "search": "title2"}).json()
+        assert found["total"] == 1 and found["sessions"] == [group]
+
+
 def test_content_displays_historical_versions_after_cloud_binding_replacement(pg_env, monkeypatch):
     monkeypatch.setenv("TEAMEVOLVER_ROOT_API_KEY", "test-root")
     session = {

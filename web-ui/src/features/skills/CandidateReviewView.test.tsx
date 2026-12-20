@@ -4,7 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import CandidateReviewView from "./CandidateReviewView";
 
 const mocks = vi.hoisted(() => ({ api: vi.fn() }));
-vi.mock("@/api/client", () => ({ api: mocks.api, tenantHeaders: () => new Headers() }));
+vi.mock("@/api/client", () => ({
+  api: (path:string,...args:unknown[]) => path.startsWith("/api/skill-consolidation/jobs?")
+    ? Promise.resolve({jobs:[],has_more:false}) : mocks.api(path,...args),
+  tenantHeaders: () => new Headers(), getActiveTenantId: () => "review-test",
+}));
 vi.mock("@/features/ma/CandidateTargets", () => ({ default: () => null }));
 vi.stubGlobal("ResizeObserver", class {
   observe() {}

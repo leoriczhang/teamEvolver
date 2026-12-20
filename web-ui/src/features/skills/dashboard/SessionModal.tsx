@@ -1,4 +1,4 @@
-import { api } from "@/api/client";
+import { api, getActiveTenantId } from "@/api/client";
 import { EntityReferences, type MASessionReference } from "@/components/EntityReferences";
 import {
 Empty,
@@ -326,13 +326,13 @@ function DetailBody({ d, archiveId }: { d: SessionDetail | null; archiveId: stri
       <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
         {[
           ["交互轮次", metrics.interaction_turns ?? summary.num_turns ?? 0],
-          ["工具调用", metrics.tool_call_count ?? 0],
-          ["Total Tokens", metrics.total_tokens ?? 0],
-          ["API 调用", metrics.api_call_count ?? 0],
+          ["工具调用", metrics.tool_call_count ?? (d.turns_available ? turns.reduce((n,t) => n+(t.tool_calls?.length || 0),0) : null)],
+          ["Total Tokens", metrics.total_tokens],
+          ["API 调用", metrics.api_call_count],
         ].map(([label, value]) => (
           <div key={String(label)} className="rounded-lg border border-border bg-surface-subtle p-2.5">
             <div className="text-[11px] font-semibold text-muted-foreground">{label}</div>
-            <div className="mt-1 text-lg font-bold">{Number(value).toLocaleString()}</div>
+            <div className="mt-1 text-lg font-bold">{value == null ? "—" : Number(value).toLocaleString()}</div>
           </div>
         ))}
       </div>
@@ -374,6 +374,11 @@ function DetailBody({ d, archiveId }: { d: SessionDetail | null; archiveId: stri
                       {t.turn_num != null ? t.turn_num : "?"}
                     </span>
                     <span className="text-xs font-semibold">第 {t.turn_num != null ? t.turn_num : "?"} 轮</span>
+                    {t.archive_sources?.map((ref, j) => <a key={`${ref.session_id}:${ref.turn_num}`}
+                      href={`?${new URLSearchParams({view:"dashboard",tenant:getActiveTenantId(),session_ref:ref.session_id})}`}
+                      target="_blank" rel="noopener noreferrer" className="link text-xs">
+                      {t.archive_sources!.length > 1 ? `来源 ${j+1}` : "原始批次"} · 第 {ref.turn_num} 轮
+                    </a>)}
                   </div>
                   <div className="text-[11px] text-muted-foreground">
                     工具调用 {t.tool_calls?.length || 0}

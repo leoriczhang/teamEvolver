@@ -2,15 +2,18 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
+import re
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Query, Request
 from starlette.exceptions import HTTPException
 
 from teamEvolver.admin.authorization import require_tenant_admin
 from teamEvolver.security.agent_principal import normalize_user_id
 from teamEvolver.tenants.registry import current_tenant_id
 
+from ..conversation_page import combine, conversation_page
 from ..identifiers import tenant_user_session_id
 from ..projections import session_list_meta
 from ..repository import SessionIngestionRepository
@@ -28,7 +31,10 @@ def create_router(services):
         summary="核对外部会话的上报状态",
         description="用外部会话标识 external_id 和用户标识 user_id 查询对应的接入记录。",
     )
-    async def push_status(request: Request, external_id: str, user_id: str):
+    async def push_status(request: Request, external_id: str, user_id: str,
+                          batch_starts: str | None = Query(None, description="逗号分隔的候选起始批次 ID，最多 40 项。"),
+                          source_id: str = Query("", description="原生会话指纹；对账时纳入其已知批次。"),
+                          after_batch: str = Query("", description="上一页回执返回的 next_batch 游标。")):
         if getattr(request.state, "tenant_source", "") not in {"client", "token"}:
             require_tenant_admin(getattr(request.state, "console_user", None))
         tenant_id = current_tenant_id()
@@ -40,6 +46,50 @@ def create_router(services):
         if (getattr(request.state, "tenant_source", "") == "client"
                 and normalized_user_id != getattr(request.state, "agent_user_id", None)):
             raise HTTPException(403, "CLIENT_USER_MISMATCH")
+        if batch_starts is not None:
+            starts = batch_starts.split(",")
+            if ((source_id and not re.fullmatch("[a-f0-9]{64}", source_id)) or len(after_batch) > 160 or
+                    not 1 <= len(starts) <= 40 or starts[0] != external_id or
+                    any(not re.fullmatch(r"te-client-[0-9a-f]{64}", s) for s in starts)):
+                raise HTTPException(400, "invalid client batch range")
+            async with tx.tenant_tx(tenant_id) as conn:
+                rows = await conn.fetch(
+                    f"SELECT ingestion_id,payload_ref,external_id,status FROM {tx.pool.schema}.ingestions "
+                    "WHERE tenant_id=$1 AND user_id=$2 AND source='push' AND dedupe_key='push:'||external_id "
+                    "AND ingestion_id>$5 AND (split_part(external_id,':',1)=ANY($3::text[]) "
+                    "OR ($4<>'' AND (split_part(external_id,':',2)=$4 OR ingestion_id IN ("
+                    f"SELECT split_part(ingestion_id,':split:',1) FROM {tx.pool.schema}.sessions WHERE "
+                    "user_id=$2 AND source='push' AND meta->>'client_source_id'=$4)))) ORDER BY ingestion_id LIMIT 41",
+                    tenant_id, normalized_user_id, starts, source_id, after_batch,
+                )
+                next_batch = rows[39]["ingestion_id"] if len(rows) > 40 else None
+                rows = rows[:40]
+                repo = SessionIngestionRepository(tx)
+                grouped = [(r, await repo.push_status(conn, tenant_id=tenant_id, external_id=r["external_id"],
+                                                      user_id=normalized_user_id)) for r in rows]
+                archive_ids = [i["session_id"] for _, items in grouped for i in items if i["session_id"]]
+                archived = {r["session_id"]: r["content_ref"] for r in await conn.fetch(
+                    f"SELECT session_id,content_ref FROM {tx.pool.schema}.sessions "
+                    "WHERE user_id=$1 AND session_id=ANY($2::text[])", normalized_user_id, archive_ids)}
+
+            def evidence(doc):
+                return [{"key": t.get("client_turn_id"), "signature": hashlib.sha256(json.dumps(
+                    [t.get(k) for k in ("timestamp", "prompt_text", "response_text")],
+                    ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()} for t in doc["turns"]]
+
+            def read_coverage():
+                result = []
+                get = services.extras["session_payloads"].get_session
+                for row, items in grouped:
+                    original = get(row["payload_ref"])
+                    result.append({"ingestion_id": row["ingestion_id"], "external_id": row["external_id"],
+                                   "source": (original.get("runtime_context") or {}).get("client_source_id"),
+                                   "status": row["status"],
+                                   "received": evidence(original), "archived": [
+                                       t for i in items if i["session_id"] in archived
+                                       for t in evidence(get(archived[i["session_id"]]))]})
+                return result
+            return {"coverage": await asyncio.to_thread(read_coverage), "next_batch": next_batch}
         async with tx.tenant_tx(tenant_id) as conn:
             items = await SessionIngestionRepository(tx).push_status(
                 conn, tenant_id=tenant_id, external_id=external_id, user_id=normalized_user_id,
@@ -49,7 +99,7 @@ def create_router(services):
         return {"items": items}
 
     async def listing(request, limit, offset, search="", decision="", skill="", start="", end="",
-                      *, oldest_first=False, connection_id=None, readable_only=False):
+                      *, oldest_first=False, connection_id=None, readable_only=False, grouped=False):
         _require_tenant_admin(request)
         if not 1 <= limit <= 200 or offset < 0:
             raise HTTPException(400, "invalid Session page")
@@ -63,14 +113,18 @@ def create_router(services):
         )
         params = (search, decision, skill, start, end, connection_id, readable_only)
         direction = "ASC" if oldest_first else "DESC"
+        if not grouped:
+            where += " AND source<>'conversation'"
         async with tx.tenant_tx(current_tenant_id()) as conn:
-            rows = await conn.fetch(
-                f"SELECT session_id,user_id,source,decision,judge,meta,content_ref,content_hash,"
-                f"business_time,ingested_at "
-                f"FROM {tx.pool.schema}.sessions {where} "
-                f"ORDER BY business_time {direction} NULLS LAST, session_id {direction} "
-                "LIMIT $8 OFFSET $9", *params, limit, offset)
-            total = await conn.fetchval(f"SELECT count(*) FROM {tx.pool.schema}.sessions {where}", *params)
+            if grouped:
+                rows, total = await conversation_page(conn, tx.pool.schema, where, params, direction, limit, offset)
+            else:
+                rows = await conn.fetch(
+                    f"SELECT session_id,user_id,source,decision,judge,meta,content_ref,content_hash,"
+                    f"business_time,ingested_at FROM {tx.pool.schema}.sessions {where} "
+                    f"ORDER BY business_time {direction} NULLS LAST, session_id {direction} "
+                    "LIMIT $8 OFFSET $9", *params, limit, offset)
+                total = await conn.fetchval(f"SELECT count(*) FROM {tx.pool.schema}.sessions {where}", *params)
 
         semaphore = asyncio.Semaphore(8)
         name_reader = services.extras.get("ma_session_skill_names")
@@ -90,6 +144,8 @@ def create_router(services):
 
         async def present(row):
             item = dict(row)
+            for key in ("gid", "matched", "total"):
+                item.pop(key, None)
             for key in ("judge", "meta"):
                 item[key] = json.loads(item[key]) if isinstance(item[key], str) else item[key]
             content_ref = item.get("content_ref", "")
@@ -120,8 +176,10 @@ def create_router(services):
             return item
 
         values = await asyncio.gather(*(present(row) for row in rows))
+        if grouped:
+            values = combine(rows, values)
         return {"sessions": values, "total": total, "limit": limit, "offset": offset,
-                "has_more": offset + len(rows) < total}
+                "has_more": offset + len(values) < total}
 
     @router.get(
         "/api/sessions/page",
@@ -130,10 +188,11 @@ def create_router(services):
     )
     async def page(request: Request, limit: int = 20, offset: int = 0, search: str = "", decision: str = "",
                    skill: str = "", start: str = "", end: str = "", sort_by: str = "", order: str = "",
-                   connection_id: str | None = None, readable_only: bool = False):
+                   connection_id: str | None = None, readable_only: bool = False,
+                   grouped: bool = Query(False, description="先按原会话分组再分页，保留可打开的归档批次。")):
         return await listing(request, limit, offset, search, decision, skill, start, end,
                              oldest_first=sort_by == "time" and order == "asc",
-                             connection_id=connection_id, readable_only=readable_only)
+                             connection_id=connection_id, readable_only=readable_only, grouped=grouped)
 
     @router.get(
         "/api/sessions/analysis",
@@ -144,6 +203,7 @@ def create_router(services):
         _require_tenant_admin(request)
         async with tx.tenant_tx(current_tenant_id()) as conn:
             rows = await conn.fetch(f"SELECT decision,count(*) AS count FROM {tx.pool.schema}.sessions "
+                                    "WHERE NOT (meta ? 'analysis_owner' OR meta ? 'analysis_pending') "
                                     "GROUP BY decision")
         return {"stats": {"total": sum(r["count"] for r in rows),
                           "decisions": {r["decision"]: r["count"] for r in rows}, "modes": {"model": sum(

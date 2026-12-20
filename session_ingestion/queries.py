@@ -136,7 +136,9 @@ class SessionQueries:
             f"FROM {self._schema}.sessions WHERE (decision='valuable' "
             "OR ($5 AND decision='skipped' AND content_ref<>'' AND content_hash<>'' "
             "AND judge->>'source'='llm' AND filter_audit->>'mode'='merged')) "
-            "AND ($1::text[] IS NULL OR session_id=ANY($1)) "
+            "AND NOT (meta ? 'analysis_owner' OR meta ? 'analysis_pending') "
+            f"AND ($1::text[] IS NULL OR session_id=ANY($1) OR session_id IN (SELECT meta->>'analysis_owner' "
+            f"FROM {self._schema}.sessions WHERE session_id=ANY($1))) "
             "AND ($2::timestamptz IS NULL OR (ingested_at,session_id)>($2,$3)) "
             "AND ($6::text IS NULL OR meta->>'ma_connection_id'=$6) "
             "ORDER BY ingested_at,session_id LIMIT $4",
@@ -149,7 +151,8 @@ class SessionQueries:
         """Public read contract for model-authored lessons in archived Sessions."""
         rows = await conn.fetch(
             f"SELECT session_id,user_id,judge,business_time,ingested_at FROM {self._schema}.sessions "
-            "WHERE ingested_at <= $1 AND ($2::timestamptz IS NULL OR ingested_at >= $2) "
+            "WHERE NOT (meta ? 'analysis_owner' OR meta ? 'analysis_pending') "
+            "AND ingested_at <= $1 AND ($2::timestamptz IS NULL OR ingested_at >= $2) "
             "AND ($3::timestamptz IS NULL OR (ingested_at,session_id)>($3,$4)) "
             "ORDER BY ingested_at,session_id LIMIT $5",
             until, since, after[0] if after else None, after[1] if after else "", _clamp_limit(limit),
@@ -163,6 +166,7 @@ class SessionQueries:
             "SELECT DISTINCT ON (native_id) session_id,content_hash,business_time,ingested_at,"
             "COALESCE(NULLIF(meta->>'ma_parent_session_id',''),session_id) AS native_id "
             f"FROM {self._schema}.sessions WHERE business_time >= $2 AND content_hash<>'' AND content_ref<>'' "
+            "AND NOT (meta ? 'analysis_owner' OR meta ? 'analysis_pending') "
             "AND jsonb_typeof(meta->'num_turns')='number' AND meta->'num_turns'>='3'::jsonb "
             "AND (meta->'available_skills' ? $1 OR meta->'used_skills' ? $1) "
             "ORDER BY native_id,ingested_at DESC,session_id DESC"
@@ -177,6 +181,7 @@ class SessionQueries:
             f"FROM {self._schema}.sessions "
             "WHERE ($1='' OR decision=$1) AND ($2='' OR session_id ILIKE '%'||$2||'%' "
             "OR meta::text ILIKE '%'||$2||'%') "
+            "AND source<>'conversation' "
             "AND ($3::text='' OR business_time >= $3::timestamptz) "
             "AND ($4::text='' OR business_time <= $4::timestamptz) "
             "AND ($5='' OR meta::text ILIKE '%'||$5||'%') "

@@ -18,6 +18,8 @@ from . import (
     discovery,
     onboarding,
     operations,
+    receipts,
+    repair,
     reporting,
     transcripts,
     update_state,
@@ -273,8 +275,13 @@ def project_capture(a):
     if a.action == "recent":
         cursor_dir = profile_key(a.profile) / "capture-cursors"
         entries = [read_json(path, {}) for path in cursor_dir.glob("*.json")]
+        binding = [cfg["url"], cfg["tenant"], cfg["user_id"]]
+        records = [read_json(path) for path in (profile_key(a.profile) / "session-receipts").glob("*/*.json")]
+        history = {r["external_id"]: r for r in records if r.get("binding") == binding and r.get("accepted_at")}
+        entries = [*history.values(), *(r for r in entries if r.get("external_id") not in history)]
         entries.sort(key=lambda item: item.get("accepted_at", 0), reverse=True)
-        return {"receipts": [{k: row.get(k) for k in ("external_id", "ingestion_id", "accepted_at", "runtime")}
+        return {"receipts": [{k: row.get(k) for k in ("external_id", "ingestion_id", "accepted_at", "runtime",
+                                                      "pre_authorization_turns")}
                              for row in entries[:20]]}
     if a.action in {"allow", "deny"}:
         if a.action == "allow":
@@ -297,7 +304,18 @@ def project_capture(a):
         atomic_json(profile_key(a.profile) / "config.json", cfg)
         return {"runtime": a.runtime, "source_root": str(root)}
     if a.action == "flush":
-        return capture.drain(a.profile, service_api(a.profile))
+        api = service_api(a.profile)
+        return {**capture.drain(a.profile, api),
+                "reconciliation": repair.sweep(a.profile, api, time.time(), force=True)}
+    if a.action == "gaps":
+        base = profile_key(a.profile)
+        info = read_json(base / "capture-reconciliation.json", {})
+        return {"checked_at": info.get("checked_at"), "outcome": info.get("outcome", {}), "sessions": [
+            {**{k: v for k, v in state.items() if k != "stamp"},
+             **{k: v for k, v in read_json(base / "capture-sources" / f"{marker}.json", {}).items()
+                if k in ("runtime", "id", "path")}} for marker, state in info.get("files", {}).items()
+            if state.get("before_authorization") or state.get("needs_review")],
+            "recorded_issues": [read_json(p) for p in (base / "capture-issues").glob("*.json")]}
     if a.action == "run":
         base = profile_key(a.profile)
         if not 2 <= a.interval <= 300:
@@ -309,6 +327,8 @@ def project_capture(a):
                 try:
                     api = service_api(a.profile)
                     outcome = capture.drain(a.profile, api)
+                    if repaired := repair.sweep(a.profile, api, time.time()):
+                        outcome["reconciliation"] = repaired
                     skills_sync = None
                     try:
                         skills_sync = bundles.sync_configured(a.profile, api)
@@ -366,6 +386,8 @@ def enable_project_capture(a, cfg):
 
 
 def session(a, cfg):
+    if a.action == "reconcile":
+        return receipts.reconcile(service_api(a.profile, cfg), a.profile, cfg, a)
     if a.action == "status":
         return service_api(a.profile, cfg).request("GET", "/api/session-intake/push-status",
                                                    query={"user_id": cfg["user_id"], "external_id": a.id})[2]
@@ -381,20 +403,32 @@ def session(a, cfg):
         if not isinstance(payload, dict) or (payload.get("runtime_context") or {}).get("user_id") != cfg["user_id"]:
             raise ClientError("Invalid Session preview")
         acknowledge(f"Upload the reviewed preview {a.preview.resolve()} to {cfg['tenant']} at {cfg['url']}?")
-        return service_api(a.profile, cfg).request("POST", "/ingest_session", body=payload)[2]
+        with capture.exclusive(profile_key(a.profile) / "capture.lock", wait=True):
+            if config(a.profile) != cfg:
+                raise ClientError("Connection changed after preview confirmation")
+            return receipts.submit_preview(service_api(a.profile, cfg), a.profile, cfg, body, a.preview)
     mode = cfg.get("tool_content", "text")
     if a.action == "preview-import":
         payload = transcripts.import_envelope(read_json(a.file), cfg["user_id"], mode)
     else:
         turns = transcripts.parse(a.file, a.runtime, a.id)
-        if a.from_turn < 1 or a.to_turn < a.from_turn:
+        if a.from_turn < 1 or (a.to_turn is not None and a.to_turn < a.from_turn):
             raise ClientError("Invalid completed-turn range")
-        turns = [t for t in turns if t.start and any(t.prompts) and t.response][a.from_turn - 1:a.to_turn]
+        turns = [t for t in turns if t.start and t.completed >= t.start and any(t.prompts) and t.response]
+        if a.to_turn is not None and a.to_turn > len(turns):
+            raise ClientError(f"Only {len(turns)} completed turns; requested range is incomplete")
+        turns = turns[a.from_turn - 1:a.to_turn]
         payload = transcripts.envelope(a.runtime, a.id, cfg["user_id"], turns,
                                        known=bundles.skill_observer(a.profile), tool_content=mode)
     if a.out.exists() or a.out.is_symlink():
         raise ClientError("Choose a new preview output file")
-    atomic_json(a.out, {"binding": [cfg["url"], cfg["tenant"], cfg["user_id"]], "session": payload})
+    doc = {"binding": [cfg["url"], cfg["tenant"], cfg["user_id"]], "session": payload}
+    if a.action == "preview":
+        source = payload["runtime_context"]["client_source_id"]
+        from .local import fingerprint
+        doc["batch_starts"] = ["te-client-" + fingerprint(cfg["user_id"], source, t.key) for t in turns]
+    atomic_json(a.out, doc)
+    receipts.journal(a.profile, cfg, payload, preview=a.out)
     return {"preview": str(a.out), "session_id": payload["session_id"], "turns": len(payload["turns"]),
             "tool_content": mode, "uploaded": False}
 
@@ -572,6 +606,7 @@ def build_parser():
     q.add_argument("--tenant", required=True, help="Expected tenant ID of the existing connection")
     actions.add_parser("projects")
     actions.add_parser("recent", help="List the most recent background acceptance receipts, not Session content")
+    actions.add_parser("gaps", help="List locally observed reporting gaps and original file paths; no upload")
     actions.add_parser("flush")
     for action in ("allow", "deny"):
         actions.add_parser(action).add_argument("project", type=Path)
@@ -595,6 +630,13 @@ def build_parser():
     actions = p.add_subparsers(dest="action", required=True)
     actions.add_parser("status").add_argument("id")
     actions.add_parser("submit").add_argument("preview", type=Path)
+    q = actions.add_parser("reconcile", help="Compare completed native turns with TE; never upload")
+    q.add_argument("file", type=Path, nargs="?")
+    q.add_argument("--runtime", choices=transcripts.RUNTIMES)
+    q.add_argument("--id")
+    q.add_argument("--source-id", help="Locate a TE Session fingerprint on its original Codex or Claude Code computer")
+    q.add_argument("--preview-dir", type=Path, help="Prepare only missing ranges for manual review")
+    q.add_argument("--include-history", action="store_true", help="Allow local previews before the authorization date")
     q = actions.add_parser("report", help="Submit a Skill-selected conversation segment")
     q.add_argument("--runtime", choices=configure.RUNTIME_KEYS, required=True)
     q.add_argument("--project", type=Path, required=True, help="Authorized project directory")
@@ -607,7 +649,7 @@ def build_parser():
             q.add_argument("--runtime", choices=transcripts.RUNTIMES, required=True)
             q.add_argument("--id", required=True)
             q.add_argument("--from-turn", type=int, default=1)
-            q.add_argument("--to-turn", type=int, default=10000)
+            q.add_argument("--to-turn", type=int)
     p = main.add_parser("skills", help="Install the TE entrypoint and published team Skills")
     actions = p.add_subparsers(dest="action", required=True)
     actions.add_parser("list")

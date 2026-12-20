@@ -16,6 +16,7 @@ from teamEvolver.runtime import HandlerResult
 from teamEvolver.runtime.repository import ClaimedTask
 
 from ..adapters.repository import AdapterRepository
+from ..conversation import assemble, current_request, still_current, store_batch
 from ..projections import session_list_meta
 from ..repository import SessionIngestionRepository
 from ..schemas import (
@@ -130,12 +131,15 @@ async def handle_normalize(task: ClaimedTask, services) -> HandlerResult:
     except Exception as exc:  # noqa: BLE001 - transient upstream/model errors retry
         await _record_failed(repo, task, "normalize", exc)
         return HandlerResult.retry(error_code=f"normalize_failed:{type(exc).__name__}")
-    ref, _ = await asyncio.to_thread(deps.payloads.put_session, payload.ingestion_id, normalized, stage="normalize")
+    ref, digest = await asyncio.to_thread(
+        deps.payloads.put_session, payload.ingestion_id, normalized, stage="normalize")
     async with services.tx.tenant_tx(task.tenant_id) as conn:
         await repo.record_stage(
             conn, tenant_id=task.tenant_id, ingestion_id=payload.ingestion_id,
             stage="normalize", status="succeeded", result_ref=ref,
         )
+        if await store_batch(conn, services, payload, normalized, ref, digest):
+            return HandlerResult.succeed(result_ref=ref)
         await repo.set_status(conn, ingestion_id=payload.ingestion_id, status="processing")
     await _enqueue_next(services, task, kind=KIND_SPLIT, payload=payload)
     return HandlerResult.succeed(result_ref=ref)
@@ -175,7 +179,17 @@ async def _load_or_create_split_plan(deps, repo, tx, task, payload):
             return _validated_segments(document.get("segments")), existing["result_ref"]
 
     session = await asyncio.to_thread(deps.payloads.get_session, task.payload_ref)
-    segments = _validated_segments(await deps.stage_runner.split(session, payload=payload))
+    if current_request(payload):
+        whole = await asyncio.to_thread(assemble, payload, session, deps.payloads.get_session)
+        segments = _validated_segments([whole])
+        assembled, _ = await asyncio.to_thread(
+            deps.payloads.put_session, payload.ingestion_id, whole, stage="normalize")
+        async with tx.tenant_tx(task.tenant_id) as conn:
+            await repo.record_stage(conn, tenant_id=task.tenant_id, ingestion_id=payload.ingestion_id,
+                                    stage="normalize", status="succeeded", result_ref=assembled,
+                                    detail={"scope": "conversation", "batches": len(session["inputs"])})
+    else:
+        segments = _validated_segments(await deps.stage_runner.split(session, payload=payload))
     document = {"schema_version": _SPLIT_PLAN_SCHEMA, "segments": segments}
     ref, _ = await asyncio.to_thread(
         deps.payloads.put_session,
@@ -305,6 +319,9 @@ async def handle_analyze(task: ClaimedTask, services) -> HandlerResult:
     repo = SessionIngestionRepository(services.tx)
     payload = await _load_payload(deps, task)
     async with services.tx.tenant_tx(task.tenant_id) as conn:
+        if current_request(payload) and not await still_current(conn, services, payload):
+            await repo.set_status(conn, ingestion_id=payload.ingestion_id, status="skipped")
+            return HandlerResult.succeed()
         stages = {
             row["stage"]: row for row in await repo.stage_results(conn, ingestion_id=payload.ingestion_id)
             if row["status"] == "succeeded" and row.get("result_ref")
@@ -389,7 +406,8 @@ async def handle_archive(task: ClaimedTask, services) -> HandlerResult:
 
     decision = str(archived.get("decision") or "")
     archived_session = archived.get("session") or session
-    formal_session_id = archived_session_id(archived_session, payload.ingestion_id)
+    whole = current_request(payload)
+    formal_session_id = whole or archived_session_id(archived_session, payload.ingestion_id)
     runtime = archived_session.get("runtime") if isinstance(archived_session.get("runtime"), dict) else {}
     runtime_context = (
         archived_session.get("runtime_context")
@@ -428,6 +446,12 @@ async def handle_archive(task: ClaimedTask, services) -> HandlerResult:
         from ..skill_versions import snapshot_skill_ids
         names = await name_reader(task.tenant_id, managed_connection, snapshot_skill_ids(archived_session))
     async with services.tx.tenant_tx(task.tenant_id) as conn:
+        if whole:
+            await services.tasks.require_current(conn, task)
+            if not await still_current(conn, services, payload):
+                # Preserve the old model result as history, never overwrite a newer revision.
+                await repo.set_status(conn, ingestion_id=payload.ingestion_id, status="skipped")
+                return HandlerResult.succeed(result_ref=content_ref)
         if runtime.get("type") == "managed-agents":
             await repo.correct_ingestion_user(conn, ingestion_id=payload.ingestion_id, user_id=payload.user_id)
         if decision == "valuable" or (decision == "skipped" and archived.get("persist_skipped", True)):
@@ -436,7 +460,7 @@ async def handle_archive(task: ClaimedTask, services) -> HandlerResult:
                 tenant_id=task.tenant_id,
                 session_id=formal_session_id,
                 ingestion_id=payload.ingestion_id,
-                source=payload.source,
+                source="conversation" if whole else payload.source,
                 external_id=payload.external_id,
                 user_id=payload.user_id,
                 account_id=payload.account_id,

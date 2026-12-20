@@ -122,6 +122,7 @@ async def _legacy_counts(conn, schema):
     return await conn.fetchrow(
             "SELECT count(DISTINCT CASE WHEN s.meta->>'ma_parent_session_id' IS NOT NULL "
             "THEN 'ma:'||(s.meta->>'ma_connection_id')||':'||(s.meta->>'ma_parent_session_id') "
+            "WHEN s.source='conversation' THEN s.session_id "
             "WHEN s.meta->>'client_source_id' IS NOT NULL THEN 'client:'||(s.meta->>'client_source_id') "
             "ELSE s.session_id END) AS sessions,count(DISTINCT s.user_id) FILTER "
             "(WHERE s.user_id<>'' AND s.user_id NOT LIKE 'unknown.%' AND "
@@ -134,7 +135,8 @@ async def _legacy_counts(conn, schema):
             "AS anonymous_ma_sessions "
             f"FROM {schema}.sessions s WHERE (s.decision='valuable' OR "
             "(s.decision='skipped' AND s.content_ref<>'' AND s.content_hash<>'' "
-            "AND s.judge->>'source'='llm' AND s.filter_audit->>'mode'='merged')) AND NOT EXISTS ("
+            "AND s.judge->>'source'='llm' AND s.filter_audit->>'mode'='merged')) "
+            "AND NOT (s.meta ? 'analysis_owner' OR s.meta ? 'analysis_pending') AND NOT EXISTS ("
             f"SELECT 1 FROM {schema}.skill_evolution_sessions e "
             "WHERE e.session_id=s.session_id AND e.content_hash=s.content_hash)"
         )

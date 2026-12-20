@@ -148,7 +148,8 @@ async def update_agent(client, effects, ident, expected, skill_versions, child_v
         for name, version in skill_versions.items():
             if (ident in expected[name].get("agents", [])
                     and not any(s.get("skill_id") == version["id"] for s in skills)):
-                skills.append({"type": "custom", "skill_id": version["id"], "version": version["version"]})
+                skills.append({"type": "custom", "skill_id": version["id"],
+                               **({"version": version["version"]} if version["version"] is not None else {})})
         if len(skills) > 50:
             raise ValueError("Agent exceeds 50 Skill references")
         desired["skills"] = skills

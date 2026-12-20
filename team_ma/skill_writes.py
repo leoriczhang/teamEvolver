@@ -21,7 +21,8 @@ async def write_skill(task, services, client, connection, operation):
     action = request["action"]
     merge = request["metadata"].get("ma_routing_merge")
     checkpoint = operation["checkpoint"]
-    if merge and (not request["metadata"].get("candidate_id") or action != "update"):
+    if merge and (not request["metadata"].get("candidate_id") or
+                  action != ("update" if merge["target_ref"]["version"] else "publish")):
         raise ValueError("方舟归并必须发布已审阅的保留入口候选")
     if request["metadata"].get("candidate_id") and not request["agents"]:
         raise ValueError("Candidate publication requires at least one target MA member")
@@ -140,7 +141,10 @@ async def write_skill(task, services, client, connection, operation):
         else:
             intent["title"] = name
             if not ident:
-                intent["existing_skill_ids"] = sorted(s["id"] for s in await client.listing("skills", source="custom"))
+                native_skills = await client.listing("skills", source="custom")
+                if merge and any(s.get("name") == name for s in native_skills):
+                    raise ValueError("方舟已有同名 Skill，请更换归并名称")
+                intent["existing_skill_ids"] = sorted(s["id"] for s in native_skills)
         title = intent["title"] if not ident else name
 
         async def recover(row):
@@ -189,12 +193,13 @@ async def write_skill(task, services, client, connection, operation):
         if "routing_merge_version" not in checkpoint:
             async with services.tx.tenant_tx(task.tenant_id) as conn:
                 await services.tasks.require_current(conn, task)
-                checkpoint = {**checkpoint, "routing_merge_version": version}
+                checkpoint = {**checkpoint, "routing_merge_version": version, "routing_merge_id": ident}
                 await repo.checkpoint(conn, task.task_id, checkpoint)
         elif checkpoint["routing_merge_version"] != version:
             raise ValueError("方舟归并恢复时的目标版本不一致")
         readback, floating_targets = await routing_merge.deploy(
-            client, effects, connection["config"]["entry_agent_id"], merge, version, task.task_id,
+            client, effects, connection["config"]["entry_agent_id"], routing_merge.resolved(merge, ident),
+            version, task.task_id,
         )
     else:
         readback, floating_targets = await deploy_single(

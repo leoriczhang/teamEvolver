@@ -22,6 +22,10 @@ curl --fail-with-body -X POST http://127.0.0.1:52010/ingest_session \
 
 开发客户端可以在 `runtime_context.client_source_id` 提供同一运行时 Session 的稳定 64 位十六进制指纹。后续范围使用不同上报 ID，但独立 Session 门槛仍按原始 Session 计数。租户 Key 可以查询本租户的 `push-status`。绑定用户的客户端凭证只能查询自己的回执。
 
+对带该指纹的开发客户端，批次是传输回执。TE 按租户、提交人、运行时和原会话指纹，将已收到的轮次按发生时间拼成一个分析输入。续聊或补传后仍沿用同一个会话分析 ID；新的判定、摘要和逐轮分析完成后才供 SOP、经验与 Skill 进化使用。会话页的「查看整段会话分析」打开综合结果，各批原文仍可核对。未上报的轮次不在分析范围内。
+
+新版客户端以 `client_turn_id` 标识原生轮次，并按实际范围生成批次 ID。会话页使用 `GET /api/sessions/page?grouped=true` 先归组再分页，普通 API 默认仍按归档返回。`GET /api/session-intake/push-status` 可额外传 `batch_starts`（逗号分隔的最多 40 个旧格式起始 ID）、`source_id` 和翻页用的 `after_batch`，`external_id` 取首个起始 ID。`received` 和 `archived` 分别返回已受理、已归档的轮次指纹，不返回正文。本地预览不计入任一状态。
+
 ### context_usage
 
 通过 [Agent Context](./02-context-workspace.md) 读取内容后，可在对应轮次的 `context_usage` 记录 `context_snapshot_id`、`memory_refs` 和 `skill_refs`。每条引用使用 `context_ref` 和 `operation`（`retrieved`、`injected`、`read` 或 `selected`）。引用需属于当前租户、用户及提供的快照。

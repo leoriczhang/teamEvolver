@@ -103,6 +103,7 @@ export default function DashboardView({
   };
   const [sessFilters, setSessFilters] = useState<SessionListFilters>(readFiltersFromUrl);
   const [selectedSessIds, setSelectedSessIds] = useState<string[]>([]);
+  const [grouped, setGrouped] = useState(true);
   const [datasetSelection, setDatasetSelection] = useState<{ selection: DatasetSelection; count: number } | null>(null);
   const [exportFormat, setExportFormat] = useState<"csv" | "json">("csv");
 
@@ -119,6 +120,7 @@ export default function DashboardView({
   }, [sessFilters]);
 
   const sessions = useSessionList({
+    grouped,
     filters: sessFilters,
     pageSize: PAGE_SIZE,
     pollMs: POLL_MS,
@@ -230,7 +232,11 @@ export default function DashboardView({
       />}
         <OverviewAnalysis sessions={sessions} />
       <Panel
-        title="会话"
+        title={<label>{grouped ? "会话" : "归档批次"} <select aria-label="会话显示方式"
+          className="ml-2 rounded border px-2 py-1 text-sm" value={grouped ? "conversation" : "batch"}
+          onChange={e => { setSelectedSessIds([]); setGrouped(e.target.value === "conversation"); }}>
+          <option value="conversation">按原会话</option><option value="batch">按归档批次</option>
+        </select></label>}
         className="overview-sessions"
         count={
           sessions.rows
@@ -247,7 +253,7 @@ export default function DashboardView({
           onApply={setSessFilters}
           skillOptions={sessions.skillCounts}
         />
-        <details className="overview-batch">
+        {!grouped && <details className="overview-batch">
           <summary>批量操作与导出{selectedSessIds.length > 0 && ` · 已选 ${selectedSessIds.length} 条`}</summary>
           <div className="flex flex-wrap items-center gap-2">
               <Button variant="outline" size="sm" disabled={!selectedSessIds.length}
@@ -295,7 +301,7 @@ export default function DashboardView({
                 </Button>
               )}
           </div>
-        </details>
+        </details>}
         {sessions.stats && (
           <div className="border-b border-line px-4 py-2 text-xs text-muted-foreground">
             <span>
@@ -318,12 +324,12 @@ export default function DashboardView({
           }
           onOpen={(sid, tab) => setSessModal({ sid, tab })}
           selectedIds={selectedSessIds}
-          onToggleSelect={(sid, checked) =>
+          onToggleSelect={!grouped ? (sid, checked) =>
             setSelectedSessIds((prev) =>
               checked ? [...new Set([...prev, sid])] : prev.filter((id) => id !== sid)
             )
-          }
-          onSelectAll={(checked) =>
+          : undefined}
+          onSelectAll={!grouped ? (checked) =>
             setSelectedSessIds((prev) => {
               const pageIds = (sessions.rows || [])
                 .map((r) => r.session_id)
@@ -333,7 +339,7 @@ export default function DashboardView({
               }
               return prev.filter((id) => !pageIds.includes(id));
             })
-          }
+          : undefined}
         />
         <PaginationControls {...sessPager} onPageChange={sessions.setPage} />
       </Panel>

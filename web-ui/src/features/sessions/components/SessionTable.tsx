@@ -10,6 +10,7 @@ export type SessTab = "detail" | "process";
 const GOOD_CASE_THRESHOLD = 0.6;
 
 function StatusBadge({ status }: { status?: string }) {
+  if (status === "archived") return <Pill tone="gray">已归档</Pill>;
   if (status === "consumed") return <Pill tone="green">已消费</Pill>;
   if (status === "queued") return <Pill tone="amber">排队中</Pill>;
   if (status === "skipped") return <Pill tone="gray">已跳过</Pill>;
@@ -131,7 +132,7 @@ export default function SessionTable({
     const ingested = <div className="mt-1 text-[11px] opacity-75" title="拉取入库时间">
       拉取 {fmtTime(r.ingested_at)}
     </div>;
-    const status = <span
+    const status = r.batches ? <StatusBadge status={r.status} /> : <span
       className={onOpen ? "link inline-flex" : "inline-flex"}
       title={onOpen ? "点击查看进化过程明细" : undefined}
       onClick={onOpen ? () => onOpen(sid, "process") : undefined}
@@ -157,21 +158,39 @@ export default function SessionTable({
           </Td>
         )}
         <Td>
-          <div
+          {r.analysis_state === "ready" && <button type="button" className="link"
+            onClick={() => onOpen?.(sid, "detail")}>查看整段会话分析</button>}
+          {r.analysis_state === "pending" && <div className="text-xs text-muted-foreground">
+            整段会话尚无最新分析
+          </div>}
+          {r.batches ? <details>
+            <summary className="cursor-pointer text-accent">{r.title || sid} · {r.batches.length} 个批次</summary>
+            <ol className="mt-2 space-y-2 pl-4">{r.batches.map((b, index) => <li key={b.session_id}>
+              <button type="button" className="link text-left" onClick={() => onOpen?.(b.session_id, "detail")}>
+                第 {index + 1} 批 · {b.num_turns ?? "未知"} 轮 · {b.title || b.session_id}
+              </button>
+              <div className="text-xs text-muted-foreground">发生 {fmtTime(b.timestamp)} · 入库 {fmtTime(b.ingested_at)}</div>
+            </li>)}</ol>
+          </details> : <div
             className="link max-w-[360px] truncate text-accent"
             title={"点击查看会话内容：" + (r.title || sid)}
             onClick={onOpen ? () => onOpen(sid, "detail") : undefined}
           >
             {r.title || sid || "(无标题会话)"}
-          </div>
+          </div>}
           <div className="mono mt-1 max-w-[360px] truncate text-[11px] text-muted-foreground">
             {sid}
           </div>
+          {r.meta?.client_source_id && <details className="mt-1 text-xs text-muted-foreground">
+            <summary className="cursor-pointer">在原电脑核对缺失轮次</summary>
+            <code className="block max-w-[360px] select-all break-all">te session reconcile --source-id {r.meta.client_source_id}</code>
+          </details>}
           {compact && <div className="session-compact-meta" title={[
             r.meta?.user_id ? `User ID：${r.meta.user_id}` : "",
             r.meta?.trace_id ? `Trace ID：${r.meta.trace_id}` : "",
           ].filter(Boolean).join("\n") || undefined}>
-            {r.user_alias || "anonymous"}{r.num_turns != null ? ` · ${r.num_turns} 轮` : ""}
+            {r.user_alias || "anonymous"}{r.num_turns != null
+              ? ` · ${r.turn_count_basis === "batch_sum" ? "各批合计 " : "已归档 "}${r.num_turns} 轮` : ""}
             {r.meta?.user_attribution === "connection_default" ? " · 默认归属" : ""}
           </div>}
         </Td>

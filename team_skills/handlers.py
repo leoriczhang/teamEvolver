@@ -26,9 +26,30 @@ async def evolve(task, services):
         return HandlerResult.succeed(task.task_id)
     with prompt_context(payload.get("config", {})):
         operation = payload.get("operation")
+        if operation == "routing_dependencies":
+            from team_skills.candidates.repository import CandidateRepository, CandidateStateError
+            from team_skills.evolution import merge_dependencies as deps
+            from team_skills.evolution.consolidation import finish
+            try:
+                return await deps.run(task, services, payload)
+            except CandidateStateError as exc:
+                result = {"status": "blocked", "job_id": task.task_id, "revision": payload["anchor"]["revision"],
+                          "reason": str(exc)}
+                async with services.tx.tenant_tx(task.tenant_id) as conn:
+                    item = await CandidateRepository(services.tx).require(conn, payload["anchor"]["candidate_id"],
+                                                                         for_update=True)
+                    active = item["detail"].get("routing_merge", {}).get("dependencies") or {}
+                    if active.get("job_id") == task.task_id:
+                        await deps.report(conn, services.tx, item, result)
+                    return await finish(conn, services, task, result)
         if operation == "routing_consolidation":
-            from team_skills.evolution.consolidation import run
-            return await run(task, services, payload)
+            from team_skills.candidates.repository import CandidateStateError
+            from team_skills.evolution.consolidation import finish, run
+            try:
+                return await run(task, services, payload)
+            except CandidateStateError as exc:
+                async with services.tx.tenant_tx(task.tenant_id) as conn:
+                    return await finish(conn, services, task, {"status": "blocked", "reason": str(exc)})
         if operation == "tracing_test":
             import os
 

@@ -11,6 +11,7 @@ export interface PageResponse<T> {
 }
 
 export interface SessionMeta {
+  client_source_id?: string;
   runtime_type?: string;
   user_id?: string;
   user_attribution?: string;
@@ -20,6 +21,9 @@ export interface SessionMeta {
 }
 
 export interface LedgerRow {
+  batches?: Pick<LedgerRow, "session_id" | "title" | "timestamp" | "ingested_at" | "num_turns">[];
+  turn_count_basis?: "distinct" | "batch_sum" | "conversation";
+  analysis_state?: "ready" | "pending";
   session_id: string;
   source?: string;
   title?: string;
@@ -120,6 +124,7 @@ export interface SessionDetail {
     total_tokens?: number;
   };
   turns?: {
+    archive_sources?: { session_id: string; turn_num: number }[];
     turn_num?: number | null;
     prompt_text?: string;
     response_text?: string;

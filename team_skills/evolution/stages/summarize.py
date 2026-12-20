@@ -261,6 +261,8 @@ def _build_session_payload(session: dict) -> dict[str, Any]:
             "response": (t.get("response_text") or "")[:_SUMMARY_RESPONSE_MAX_CHARS],
             "prm_score": t.get("prm_score"),
         }
+        if t.get("archive_sources"):
+            interaction["turn_num"] = t["turn_num"]
         for key in ("trace_id", "session_thread_id", "agent_name", "parent_trace_id", "parent_turn_num",
                     "used_skills"):
             if t.get(key):

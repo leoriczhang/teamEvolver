@@ -61,6 +61,12 @@ Install only the Hooks you need. In interactive Codex, use `/hooks` to review an
 
 By default, the client submits locally redacted prompts, replies, and tool calls including arguments and result text. It omits attachments, reasoning, and raw transcript files. If a project must not send tool text, choose the tool-name-only policy in `configure` or use `--tool-content omit` at connection time. Redaction is best effort; do not enable projects whose source or task content you cannot share with TE. To inspect the projected content first, use `te session preview` or `te session preview-import`, then confirm with `te session submit`. The client only records observed usage of a managed Skill and leaves unverified versions unknown.
 
+### Verify and recover missing turns
+
+The Sessions page groups client batches by original conversation. Expand a conversation to inspect each archive; switch to archive batches to export or select records for a dataset. Counts from legacy batches without native turn IDs are labeled as sums.
+
+The Codex and Claude Code worker rechecks idle transcripts previously observed by an authorized hook every five minutes. It repairs only missing turns within the current authorization. It retains file-based pending markers across network outages longer than 72 hours. `te capture gaps` shows local evidence of gaps and pre-authorization turns. On the original computer, run `te session reconcile --source-id FINGERPRINT` to compare completed native turns with TE receipts. Add `--preview-dir ./review --include-history` to **prepare** missing authorized-project history locally. Review each preview and use `te session submit FILE` to confirm its transfer. Reconcile again to distinguish accepted turns from archived turns. A missing source, conflicting evidence or unavailable receiver does not count as a successful repair.
+
 ### Trae and other coding Agents (Skill-triggered reporting)
 
 Selecting Trae with `auto` installs the `te-connect` Skill into `~/.trae-cn/skills/te-connect` and saves project or global authorization. New Trae Sessions need no local Hook: the Skill chooses natural completion moments—such as after a substantive multi-turn exchange or explicit user acceptance/thanks—and reports only real observed prompts, final replies, and observable tool calls from a private temporary JSON file:

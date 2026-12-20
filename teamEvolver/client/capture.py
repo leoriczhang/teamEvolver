@@ -14,7 +14,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import bundles, transcripts
+from . import bundles, receipts, transcripts
 from .http import ApiError
 from .local import (
     ClientError,
@@ -203,6 +203,10 @@ def _queue(profile, cfg, runtime, source, ident, rule, *, terminal=False, turn_k
     atomic_json(path, {"runtime": runtime, "path": str(source), "id": ident, "root": root,
                        "since": since, "recorded_at": time.time(), "terminal": terminal, "key": marker,
                        "turn_key": turn_key, "answer_digest": answer_digest})
+    if runtime in {"codex", "claude-code"}:
+        tracked = profile_key(profile) / "capture-sources" / f"{marker}.json"
+        if not tracked.exists():
+            atomic_json(tracked, {"runtime": runtime, "path": str(source), "id": ident, "root": root, "since": since})
     return True
 
 
@@ -272,6 +276,8 @@ def _process(profile, item, api, *, quiet, now):
         return "disabled"
     if runtime in MANAGED_HOOK_RUNTIMES and not _runtime_auto(cfg, runtime):
         return "disabled"
+    if (profile_key(profile) / "repair-pending" / f"{item['key']}.json").is_file():
+        return "repair_wait"
     if not item["terminal"]:
         try:
             modified = source.stat().st_mtime
@@ -307,26 +313,48 @@ def _process(profile, item, api, *, quiet, now):
     pending = read_json(pending_path)
     last = turns[-1].key
     newest = last
+    if not pending:
+        # A reviewed historical preview may already have filled part of this waiting hook batch.
+        folder = receipts.receipt_directory(profile, cfg, fingerprint(runtime, item["id"]))
+        manual = set()
+        for path in folder.glob("*.json"):
+            saved = read_json(path)
+            if saved.get("preview") and saved.get("ingestion_id"):
+                manual.update(saved["turns"])
+        if manual:
+            missing = [receipts.signature(transcripts.adapt_turn(t, 1, "omit", lambda *args: None)) not in manual
+                       for t in turns]
+            if not any(missing):
+                return "empty"
+            begin = missing.index(True)
+            end = missing.index(False, begin) if False in missing[begin:] else len(turns)
+            turns = turns[begin:end]
+            last = turns[-1].key
     if pending:
         # A timeout may have accepted this exact batch. Don't fold in additional turns on retries.
         matching = [i for i, turn in enumerate(turns) if turn.key == pending["last"]]
-        if not matching or turns[0].key != pending["first"]:
+        first = next((i for i, t in enumerate(turns) if t.key == pending["first"]), None)
+        if not matching or first is None or first > matching[0] or (first and not pending.get("range_version")):
             return "source_changed"
-        turns, last = turns[:matching[0] + 1], pending["last"]
+        turns, last = turns[first:matching[0] + 1], pending["last"]
     if project_rule(profile, root, runtime=runtime) != (root, since):
         return "disabled"
     payload = transcripts.envelope(item["runtime"], item["id"], cfg["user_id"], turns,
-                                   known=bundles.skill_observer(profile), tool_content=cfg.get("tool_content", "text"))
+                                   known=bundles.skill_observer(profile), tool_content=cfg.get("tool_content", "text"),
+                                   legacy=bool(pending and not pending.get("range_version")))
     if project_rule(profile, root, runtime=runtime) != (root, since):
         return "disabled"
     payload_hash = fingerprint(json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":")))
     if pending and pending.get("payload_hash") != payload_hash:
         return "source_changed"
     if not pending:
-        atomic_json(pending_path, {"first": turns[0].key, "last": last, "payload_hash": payload_hash})
+        atomic_json(pending_path, {"first": turns[0].key, "last": last, "payload_hash": payload_hash,
+                                   "range_version": 2})
     _, _, result = api.request("POST", "/ingest_session", body=payload)
     if not isinstance(result, dict) or not result.get("ingestion_id"):
         raise ClientError("TE did not return a Session receipt")
+    receipts.journal(profile, cfg, payload, receipt=result, pre_scope=sum(
+        t.start < since for t in transcripts.project_turns(parsed, root, 0)))
     atomic_json(cursor_path, {"turn": last, "external_id": payload["session_id"],
                               "ingestion_id": result["ingestion_id"], "accepted_at": now, "runtime": item["runtime"]})
     pending_path.unlink(missing_ok=True)
@@ -350,13 +378,14 @@ def drain(profile, api, *, quiet=QUIET_SECONDS, now=None):
             counts[state] = count
         files = sorted((base / "capture-inbox").glob("*.json"))
         for path in files:
+            item = None
             try:
                 with exclusive(base / "inbox.lock"):
                     original = path.stat()
                     item = read_json(path)
                 if not item:
                     continue
-                if now - item["recorded_at"] > MAX_WAIT_SECONDS:
+                if now - item["recorded_at"] > MAX_WAIT_SECONDS and item["runtime"] not in {"codex", "claude-code"}:
                     state = "expired"
                 elif _superseded(path, item):
                     state = "superseded"
@@ -374,7 +403,12 @@ def drain(profile, api, *, quiet=QUIET_SECONDS, now=None):
             except (ClientError, OSError, TypeError, KeyError):
                 state = "unsupported"
             counts[state] = counts.get(state, 0) + 1
-            if state not in {"waiting", "more"}:
+            if state in {"source_changed", "rejected", "expired", "unsupported"} and isinstance(item, dict):
+                atomic_json(base / "capture-issues" / path.name, {
+                    "runtime": item.get("runtime"), "session_id": item.get("id"),
+                    "state": state, "observed_at": now,
+                })
+            if state not in {"waiting", "more", "repair_wait"}:
                 try:
                     with exclusive(base / "inbox.lock"):
                         if path.stat().st_ino == original.st_ino:

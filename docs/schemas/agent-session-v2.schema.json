@@ -27,6 +27,8 @@
       "items": {
         "type": "object",
         "properties": {
+          "client_turn_id": {"type": "string", "pattern": "^[0-9a-f]{64}$",
+            "description": "Optional stable native turn fingerprint, independent of report batches."},
           "context_usage": {
             "type": "object",
             "properties": {

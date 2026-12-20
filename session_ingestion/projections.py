@@ -65,6 +65,9 @@ def session_list_meta(session: Mapping, meta: Mapping | None = None, *, skill_na
     source = runtime_context.get("client_source_id")
     if isinstance(source, str) and len(source) == 64 and all(c in "0123456789abcdef" for c in source):
         result["client_source_id"] = source
+        keys = [t.get("client_turn_id") for t in turns]
+        if keys and all(isinstance(k, str) and len(k) == 64 and all(c in "0123456789abcdef" for c in k) for k in keys):
+            result["client_turn_ids"] = keys
     if runtime.get("type") == "managed-agents":
         result.update({
             "ma_connection_id": runtime.get("connection_id"),

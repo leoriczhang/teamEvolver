@@ -442,7 +442,7 @@ def adapt_turn(turn, num, mode, known):
     return result
 
 
-def envelope(runtime, ident, user, turns, *, known=lambda *args: None, tool_content="text"):
+def envelope(runtime, ident, user, turns, *, known=lambda *args: None, tool_content="text", legacy=False):
     if not turns:
         raise ClientError("No completed user/assistant turns in the selected range")
     refs = {}
@@ -465,6 +465,10 @@ def envelope(runtime, ident, user, turns, *, known=lambda *args: None, tool_cont
     if refs:
         doc["runtime"]["agent_graph"] = {"entry_agent_id": "main", "agents": {
             "main": {"name": runtime, "skills": list(refs.values())}}}
+    if not legacy:
+        for row, turn in zip(doc["turns"], turns):
+            row["client_turn_id"] = fingerprint(source, turn.key)
+        doc["session_id"] += ":" + source + ":" + fingerprint(doc["turns"])
     return check_size(doc)
 
 
@@ -492,7 +496,7 @@ def import_envelope(raw, user, tool_content, *, known=None, project=None):
         if not isinstance(prompt, str) or not prompt.strip() or not isinstance(answer, str) or not answer.strip():
             raise ClientError(f"Import turn {i} needs observed prompt_text and response_text")
         started = timestamp(row.get("timestamp")) or start
-        turn = Turn(str(i), started, prompts=[prompt], response=answer, completed=started)
+        turn = Turn(fingerprint(started, prompt, answer), started, prompts=[prompt], response=answer, completed=started)
         if project:
             turn.cwd = project
             turn.paths.add(project)

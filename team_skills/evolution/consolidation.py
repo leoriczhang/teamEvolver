@@ -5,8 +5,8 @@ from team_skills.candidates.repository import CandidateRepository, CandidateStat
 from team_skills.commands import enqueue_command
 from team_skills.config import SkillsModuleConfig
 from team_skills.evolution.agent.contract import extract_json_object
-from team_skills.evolution.kernel.bundle_changes import select_editable_files
 from team_skills.evolution.kernel.helpers import parse_skill_content
+from team_skills.evolution.merge_bundle import compose_project, describe, inventory
 from team_skills.evolution.repository import EvolutionRepository, digest, lock_key
 from team_skills.library.bundle import diff_skill_bundles, encode_bundle_payload
 from team_skills.library.render import build_skill_md
@@ -96,6 +96,16 @@ async def ma_catalog(conn, tx, cloud, connection_id):
                                     or draft["base_version"] != head["version"])),
             "reserved": (detail.get("routing_merge") or {}).get("sources") or [],
         })
+    # A new destination has no MA resource until publication. It already owns its sources.
+    for r in await conn.fetch(
+        f"SELECT skill_name,candidate_id,revision,tree_sha256,detail->'routing_merge' plan "
+        f"FROM {tx.pool.schema}.skill_candidates WHERE status IN ('open','validating') AND base_version=0 "
+        "AND detail#>>'{routing_merge,connection_id}'=$1", connection_id,
+    ):
+        if not any(e["name"] == r["skill_name"] for e in entries):
+            plan = json.loads(r["plan"]) if isinstance(r["plan"], str) else r["plan"]
+            entries.append({**plan["target_ref"], "busy": True, "candidate_id": r["candidate_id"],
+                            "revision": r["revision"], "draft_tree": r["tree_sha256"], "reserved": plan["sources"]})
     return reserve(entries)
 
 
@@ -111,6 +121,8 @@ def select(rows, target, sources, *, can_create=True):
     if target not in index and len(sources) >= 2:
         index[target] = {"name": target, "version": 0, "head_tree": "", "candidate_id": "", "revision": 0,
                          "draft_tree": "", "description": "", "busy": False}
+        if rows and rows[0].get("connection_id"):
+            index[target].update(connection_id=rows[0]["connection_id"], skill_id="", member_versions={})
     names = [target, *sources]
     if any(n not in index or index[n]["busy"] or index[n].get("reserved_by") for n in names):
         raise CandidateStateError("所选 Skill 已变化或正在处理，请刷新")
@@ -230,22 +242,51 @@ def check_routes(value, queries, before, after):
     return [{**r, "query": queries[r["id"]]} for r in routes]
 
 
-def compose_bundle(target, selected, bundles, written):
-    original = (bundles.get(target) or next(bundles[n] for n in selected if n in bundles))[1]
-    skill = parse_skill_content(target, original["SKILL.md"].decode())
-    if not all(isinstance(written.get(k), str) and written[k].strip() for k in ("description", "content")):
-        raise ValueError("归并结果缺少触发说明或正文")
-    output = {"SKILL.md": build_skill_md({**skill, **{k: written[k] for k in ("description", "content")}}).encode()}
-    for name in selected:
-        if name not in bundles:
+async def project_build(llm, names, bundles, contexts, selection, cfg):
+    _, files = inventory(names, bundles)
+    inputs = []
+    for n in names:
+        if n not in contexts:
             continue
-        for path, blob in bundles[name][1].items():
-            if path == "SKILL.md":
-                continue
-            if path in output and output[path] != blob:
-                raise CandidateStateError(f"归并输入存在同路径不同内容：{path}；请先处理冲突")
-            output[path] = blob
-    return output
+        base, draft = bundles[n]
+        inputs.append({"name": n, "entry": contexts[n]["entry"],
+                       "published_files_changed_in_draft": {p: describe(p, b) for p, b in base.items()
+                                                            if draft.get(p) != b},
+                       "files": [r for key, r in files.items() if key.startswith(n + "/")]})
+    request = {"decision": selection, "inputs": inputs,
+               "external_callers": {n: [line for line in c["entry"].splitlines()
+                                        if any(k in line for k in names)]
+                                    for n, c in contexts.items() if n not in names}}
+    for attempt in range(3):
+        written = await ask(llm, routing.COMPOSE, request, cfg, "compose")
+        try:
+            output, audit = compose_project(names[0], names, bundles, written)
+            for k in ("external_conflicts", "excluded"):
+                if not isinstance(written.get(k, []), list) or not all(isinstance(x, str) for x in written.get(k, [])):
+                    raise CandidateStateError(f"{k} 须为字符串列表")
+            return output, written, audit
+        except (ValueError, CandidateStateError) as exc:
+            if attempt == 2:
+                raise CandidateStateError(str(exc)) from exc
+            request["correction"] = str(exc)
+
+
+async def rebuild_inputs(conn, tx, rows, selection, connection):
+    """Only unlock the selected candidate and the sources it already reserves, for this revision."""
+    anchor = selection.get("rebuild")
+    if not anchor:
+        return rows
+    live = await CandidateRepository(tx).require(conn, anchor["candidate_id"])
+    plan = live["detail"].get("routing_merge") or {}
+    if (live["status"] != "open" or live["revision"] != anchor["revision"]
+            or live["tree_sha256"] != anchor["tree_sha256"] or live["skill_name"] != selection["target"]
+            or plan.get("connection_id", "") != connection or plan.get("reason") != selection["reason"]
+            or [r["name"] for r in plan["sources"]] != selection["sources"]):
+        raise CandidateStateError("归并候选或来源已变化，请刷新后重试")
+    await check_sources(conn, tx, live)
+    return [{**r, "busy": False} if r["candidate_id"] == live["candidate_id"] else
+            {k: v for k, v in r.items() if k != "reserved_by"} if r.get("reserved_by") == live["skill_name"]
+            else r for r in rows]
 
 
 async def run(task, services, p):
@@ -256,11 +297,11 @@ async def run(task, services, p):
     connection_id = p.get("connection_id", "")
     async with tx.tenant_tx(tenant) as conn:
         rows = await catalog(conn, tx, connection_id)
+        rows = await rebuild_inputs(conn, tx, rows, selection, connection_id)
         stale = rows != p["catalog"]
         if selection and stale:
             target, sources = selection["target"], selection["sources"]
-            stale = (select(rows, target, sources, can_create=not connection_id)
-                     != select(p["catalog"], target, sources, can_create=not connection_id))
+            stale = select(rows, target, sources) != select(p["catalog"], target, sources)
         if stale:
             return await finish(conn, services, task, {"status": "stale", "reason": "归并目录已更新"})
         usable = [r for r in rows if not r["busy"] and not r.get("reserved_by")]
@@ -273,27 +314,16 @@ async def run(task, services, p):
         if selection.get("sources") == []:
             async with tx.tenant_tx(tenant) as conn:
                 return await finish(conn, services, task, {"status": "no_merge", "reason": selection.get("reason")})
-    picked = select(rows, selection.get("target"), selection.get("sources"), can_create=not connection_id)
+    picked = select(rows, selection.get("target"), selection.get("sources"))
     if not isinstance(selection.get("reason"), str) or not selection["reason"].strip():
         raise CandidateStateError("归并需要说明共同任务及理由")
     names = [i["name"] for i in picked]
     target = names[0]
     new_target = target not in contexts
     cloud = snapshot(tx)
-    if new_target and cloud and cloud.connections:
+    if new_target and cloud and cloud.connections and not connection_id:
         raise CandidateStateError("新入口会被发布到 MA，请选择现有团队入口")
-    inputs = []
-    for n in names:
-        if n not in contexts:
-            continue
-        base, draft = bundles[n]
-        inputs.append({**{k: v for k, v in contexts[n].items() if k != "execution_provenance"},
-                       **({"published_entry": base["SKILL.md"].decode()} if base and base != draft else {}),
-                       "references": select_editable_files(draft, extensions=["md"],
-                           max_file_bytes=cfg.get("bundle_edit_max_bytes"),
-                           max_prompt_bytes=cfg.get("bundle_prompt_max_bytes"))})
-    written = await ask(llm, routing.COMPOSE, {"decision": selection, "inputs": inputs}, p["config"], "compose")
-    output = compose_bundle(target, names, bundles, written)
+    output, written, audit = await project_build(llm, names, bundles, contexts, selection, p["config"])
     excluded = written.get("excluded", [])
     if not isinstance(excluded, list) or not all(isinstance(x, str) for x in excluded):
         raise ValueError("未并入内容必须为文本列表")
@@ -309,25 +339,32 @@ async def run(task, services, p):
         checks.extend(check_routes(verdict, part, before, after))
     plan = {"target": target, "sources": picked[1:], "reason": selection["reason"], "requested_by": p["actor"],
             "excluded": excluded, "route_checks": checks, "command_id": task.task_id,
-            "remaining": selection.get("remaining") or {}}
+            "remaining": selection.get("remaining") or {}, "file_plan": audit,
+            "external_conflicts": written.get("external_conflicts", [])}
+    if anchor := selection.get("rebuild"):
+        plan["rebuilt_from"] = anchor
     ids = sorted({sid for n in names if n in contexts for sid in contexts[n]["session_ids"]})
     native_detail = {}
     if connection_id:
         plan.update(connection_id=connection_id, target_ref=picked[0])
-        provenance = {digest(p): p for n in names for p in contexts[n]["execution_provenance"]}
-        native_detail = {"baseline_identity": ma_identity(picked[0]),
-                         "baseline_bundle": encode_bundle_payload(bundles[target][0]),
+        provenance = {digest(p): p for n in names if n in contexts for p in contexts[n]["execution_provenance"]}
+        native_detail = {**({"publication_target": {"connection_id": connection_id}} if not picked[0]["version"] else
+                            {"baseline_identity": ma_identity(picked[0])}),
+                         "baseline_bundle": encode_bundle_payload(bundles.get(target, ({}, {}))[0]),
                          "execution_provenance": list(provenance.values()), "change_selection": {},
                          "selected_methodology_ids": [], "replay_cases": [], "file_changes": [],
                          "manual_reprocess": {}}
-        for name in names:
+        for name in names[int(not picked[0]["version"]):]:
             await cloud.provider.refresh(cloud, name)
     async with tx.tenant_tx(tenant) as conn:
         await services.tasks.require_current(conn, task)
         await lock_inputs(conn, tx, tenant, picked)
-        if new_target and await SkillLibraryRepository(tx).get_skill(conn, target, include_deleted=True):
+        if new_target and (await SkillLibraryRepository(tx).get_skill(conn, target, include_deleted=True)
+                           or await CandidateRepository(tx).live_for_skill(conn, target)
+                           or (connection_id and cloud.managed(target))):
             raise CandidateStateError("入口名称已有版本历史，请选择其他名称")
-        if select(await catalog(conn, tx, connection_id), target, names[1:], can_create=not connection_id) != picked:
+        current = await rebuild_inputs(conn, tx, await catalog(conn, tx, connection_id), selection, connection_id)
+        if select(current, target, names[1:]) != picked:
             raise CandidateStateError("归并生成期间输入发生变化，请刷新后重试")
         item = await CandidateRepository(tx).create(conn, tenant_id=tenant, skill_name=target, bundle=output,
             limits=cfg.bundle_limits, base_version=picked[0]["version"],
@@ -336,6 +373,8 @@ async def run(task, services, p):
                     "rationale": f"将 {', '.join(names[1:])} 归入 {target}：{selection['reason']}",
                     "bundle_diff": diff_skill_bundles(bundles.get(target, ({}, {}))[0], output),
                     "generation": {"actor": "evolution", "command_id": task.task_id}})
+        from team_skills.evolution.merge_dependencies import enqueue as enqueue_dependencies
+        await enqueue_dependencies(conn, services, tenant, cfg, item)
         return await finish(conn, services, task, {"status": "candidate", "candidate_id": item["candidate_id"]})
 
 
@@ -344,6 +383,46 @@ async def lock_inputs(conn, tx, tenant, rows):
     for name in sorted({r["name"] for r in rows}):
         await lib.lock_evolution_head(conn, name)
         await lock_key(conn, tenant, f"candidate-skill:{name}")
+
+
+async def rename_candidate(conn, tx, tenant, connection, candidate_id, revision, target, actor, limits):
+    """Move reviewed merge bytes to a new proposal, preserving every live MA resource."""
+    validate_skill_name(target)
+    repo, cloud = CandidateRepository(tx), snapshot(tx)
+    original = await repo.require(conn, candidate_id)
+    plan = original["detail"].get("routing_merge") or {}
+    if (not connection or plan.get("connection_id") != connection or not cloud or cloud.selected != connection
+            or target in [original["skill_name"], *(r["name"] for r in plan.get("sources", []))]):
+        raise CandidateStateError("请选择当前连接中的归并候选，并使用尚未占用的新名称")
+    await lock_inputs(conn, tx, tenant, [plan["target_ref"], *plan["sources"], {"name": target}])
+    original = await repo.require(conn, candidate_id, for_update=True)
+    if original["revision"] != revision or original["status"] != "open":
+        raise CandidateStateError("候选已变化，请重新打开后更名")
+    await check_sources(conn, tx, original)
+    if (cloud.managed(target) or await repo.live_for_skill(conn, target)
+            or await SkillLibraryRepository(tx).get_skill(conn, target, include_deleted=True)):
+        raise CandidateStateError("新名称已被占用，请使用其他名称")
+    bundle = await repo.read_bundle(conn, candidate_id)
+    skill = parse_skill_content(target, bundle["SKILL.md"].decode())
+    bundle["SKILL.md"] = build_skill_md(skill).encode()
+    await repo.transition(conn, tenant_id=tenant, candidate_id=candidate_id, to_status="archived", actor=actor,
+                          expected_revision=revision, reason=f"归并候选更名为 {target}，未发布")
+    names = [r["name"] for r in plan["sources"]]
+    if plan["target_ref"]["version"]:
+        names.insert(0, original["skill_name"])
+    picked = select(await catalog(conn, tx, connection), target, names)
+    updated = {**plan, "target": target, "target_ref": picked[0], "sources": picked[1:], "route_checks": [],
+               "renamed_from": original["skill_name"], "previous_candidate_id": candidate_id}
+    updated.pop("dependencies", None)
+    detail = original["detail"]
+    return await repo.create(conn, tenant_id=tenant, skill_name=target, bundle=bundle, limits=limits,
+                             proposed_action="create", base_version=0, actor=actor, detail={
+                                 "routing_merge": updated, "publication_target": {"connection_id": connection},
+                                 "execution_provenance": detail.get("execution_provenance", []),
+                                 "session_ids": detail.get("session_ids", []), "rationale": plan["reason"],
+                                 "bundle_diff": diff_skill_bundles({}, bundle),
+                                 "generation": detail.get("generation", {}), "change_selection": {},
+                                 "file_changes": [], "replay_cases": [], "selected_methodology_ids": []})
 
 
 async def finish(conn, services, task, result):

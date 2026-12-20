@@ -61,6 +61,22 @@ te capture run
 
 默认上报经过本地规则脱敏的用户输入、回复、工具调用（含参数与结果正文，脱敏为 `[redacted]`）；不发送附件、模型推理和原始 Session 文件。若项目不允许发送工具文本，可在 `configure` 页面选择“仅工具名”，或在连接时显式使用 `--tool-content omit`。脱敏不是保密证明；不要给无权转交源码、敏感任务正文或密钥的项目开启自动采集。可先用 `te session preview` 或 `te session preview-import` 在本地核对将发送的内容，再用 `te session submit` 确认上报。客户端只在观察到对已安装团队 Skill 的可核对读取时记录使用；证据不能核实版本时不补猜。
 
+### 对账及补齐历史轮次
+
+会话页默认按原会话分页展示。展开查看各批正文、发生和入库时间；切到「按归档批次」可以导出或建数据集。旧数据没有可验证的原会话标识就单列；没有逐轮标识的合计显示为「各批合计」。
+
+Codex 和 Claude Code 的后台进程每五分钟检查曾经由已授权 Hook 记录、现已空闲的原文件。如果授权仍有效且文件仍在，只补服务端尚未接收的授权内轮次。旧版游标只有与现有授权和原文件精确匹配才接管。这两类文件的断网待发标记不会因超过 72 小时被丢弃。`te capture gaps` 查看本机观察到的授权前轮数及需要复查的异常；这些数字不是服务器掌握的总轮数。
+
+在原电脑上运行以下命令。只对账时不写 `--preview-dir`；要预览授权起点之前的缺口，额外加 `--include-history`。对账和创建预览均不会上传正文。
+
+```bash
+te session reconcile --source-id 原会话指纹 --preview-dir ./te-review --include-history
+te session submit ./te-review/实际生成的预览文件.json
+te session reconcile --source-id 原会话指纹
+```
+
+也可用 `te session reconcile 原文件 --runtime codex --id 原生会话ID` 指定来源。`accepted` 表示已受理，`archived` 表示轮次已在归档中核对到；`before_authorization` 不会自动补传，`needs_review` 不会猜测覆盖范围。提交前会再次检查是否已受理，部分重叠须重新对账。来源文件已删除、授权已撤销，或服务端不可达时不宣告补齐。
+
 ### Trae 与其他 Coding Agent（Skill 自主上报）
 
 选择 Trae 并以 `auto` 保存后，客户端把 `te-connect` Skill 安装到 `~/.trae-cn/skills/te-connect`，并保存所选项目或全局范围的授权。之后新开的 Trae 会话无需任何本机 Hook：Skill 会在合适的完成时机（例如用户已完成多轮实际交互，或明确肯定/接受/感谢交付结果）自主上报；其他 Coding Agent 也可以使用同一种方式。Agent 只把真实发生的用户消息、最终回复和可核对的工具调用写入私有临时 JSON，并执行：

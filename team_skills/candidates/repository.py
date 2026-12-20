@@ -465,7 +465,12 @@ class CandidateRepository:
     ) -> dict[str, Any]:
         candidate_id = item["candidate_id"]
         await self._guard_routing_source(conn, item["skill_name"])
-        if item["detail"].get("routing_merge") and actor in {
+        rebuild = ((detail or {}).get("routing_merge") or {}).get("rebuilt_from")
+        same_merge = (rebuild == {"candidate_id": candidate_id, "revision": item["revision"],
+                                  "tree_sha256": item["tree_sha256"]} and item["status"] == "open" and
+                      (detail or {}).get("routing_merge", {}).get("sources") ==
+                      (item["detail"].get("routing_merge") or {}).get("sources"))
+        if not same_merge and item["detail"].get("routing_merge") and actor in {
             "evolution", "experience-distillation", BASELINE_FUSION_ACTOR,
         }:
             raise CandidateStateError("已有待审归并；请先发布或驳回，避免覆盖归并范围")

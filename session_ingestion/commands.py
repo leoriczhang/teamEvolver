@@ -89,6 +89,11 @@ async def accept(services, *, tenant_id, source, external_id, user_id, account_i
             existing = await repo.get_ingestion(conn, ingestion_id=accepted_id) or {}
             if source == "push" and existing.get("user_id") not in (None, user_id):
                 raise PushIdentityConflict
+            if (source == "push" and external_id.startswith("te-client-")
+                    and (session.get("runtime_context") or {}).get("client_source_id")
+                    and existing.get("payload_hash") != payload.payload_hash):
+                # A legacy ID names the first turn only. Never acknowledge a different range.
+                raise PushIdentityConflict
             return AcceptedJob(accepted_id, str(existing.get("task_id") or f"{accepted_id}:{kind}"),
                                str(existing.get("status") or "accepted"), True)
         await services.tasks.enqueue(

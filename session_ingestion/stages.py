@@ -58,7 +58,8 @@ class SessionStages:
             raise ValueError("split stage must provide exactly one Session for analysis")
         session.clear()
         session.update(segments[0])
-        session["_te_session_id"] = archived_session_id(session, payload.ingestion_id)
+        from .conversation import current_request
+        session["_te_session_id"] = current_request(payload) or archived_session_id(session, payload.ingestion_id)
         try:
             with prompt_context(getattr(payload, "prompt_config", None)):
                 return await self.analyze_call(session)

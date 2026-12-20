@@ -8,7 +8,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import bundles, transcripts
+from . import bundles, receipts, transcripts
 from .local import ClientError, fingerprint, project_path, project_rule
 
 SESSION_ID = re.compile(r"[A-Za-z0-9._:-]{1,160}")
@@ -111,6 +111,7 @@ def report_session(api, profile, cfg, *, runtime, project, source, now=None):
     _, _, result = api.request("POST", "/ingest_session", body=payload)
     if not isinstance(result, dict) or not result.get("ingestion_id"):
         raise ClientError("TE did not return a Session receipt")
+    receipts.journal(profile, cfg, payload, receipt=result)
     return {
         "reported": True,
         "runtime": runtime,
