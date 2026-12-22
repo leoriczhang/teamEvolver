@@ -8,6 +8,7 @@ CLIENT_PREFIX = "tevc_"
 CLIENT_TOKEN = re.compile(r"tevc_[A-Za-z0-9_-]{43}")
 TOKEN_HASH = re.compile(r"[0-9a-f]{64}")
 CLIENT_PERMISSIONS = {
+    ("POST", "/internal/agents/users/register"),
     ("POST", "/ingest_session"),
     ("GET", "/sync/skills"),
     ("GET", "/api/session-intake/push-status"),

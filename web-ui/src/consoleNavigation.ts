@@ -17,6 +17,7 @@ type NavItem = {
 export const NAV_SECTIONS = [
   { id: "home", label: "工作台", items: [
     { key: "home", label: "工作台", icon: LayoutDashboard },
+    { key: "my-agents", label: "我的 Agent", icon: DownloadCloud },
     { key: "evolution-calendar", label: "进化日历", icon: CalendarDays, shortcut: true },
     { key: "daily-evolution-report", label: "进化日报", icon: CalendarDays, adminOnly: true, shortcut: true },
   ] },

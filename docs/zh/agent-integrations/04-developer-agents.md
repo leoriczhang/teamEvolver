@@ -10,6 +10,8 @@
 
 ## 2. 安装并引导式配置 Skill
 
+**普通成员**：选择所属租户，打开「工作台 → 我的 Agent」，下载本页的 `te-connect` 并生成个人 Key。在本机配置向导中填入页面显示的 TE 地址、租户 ID、Agent 用户 ID 和个人 Key，选择 Runtime 后保存。回到「我的 Agent」刷新列表，核对机器和 Runtime。个人 Key 仅授权本人在当前租户接入，有效期 90 天，可在同页撤销。下文「接入中心」的租户 Key 路径供管理员使用。
+
 优先使用 `te-connect.zip`，其中包含 Skill 和同版本的客户端，不需要另装 CLI、配置 PATH 或安装 TE 服务端依赖。接入机需有 Python 3.10+。离线发布包 `app.tar` 包含该 ZIP，也可以在 TE 仓库构建：
 
 ```bash

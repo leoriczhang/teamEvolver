@@ -21,6 +21,7 @@ export interface SessionMeta {
 }
 
 export interface LedgerRow {
+  models?: string[];
   batches?: Pick<LedgerRow, "session_id" | "title" | "timestamp" | "ingested_at" | "num_turns">[];
   turn_count_basis?: "distinct" | "batch_sum" | "conversation";
   analysis_state?: "ready" | "pending";
@@ -98,6 +99,7 @@ export interface SessionDetail {
   runtime_context?: { source_session_id?: string };
   /** Conversation summary (title / submitter / status / turns). */
   summary?: {
+    models?: string[];
     title?: string;
     user_alias?: string;
     status?: string;
@@ -124,6 +126,7 @@ export interface SessionDetail {
     total_tokens?: number;
   };
   turns?: {
+    models?: string[];
     archive_sources?: { session_id: string; turn_num: number }[];
     turn_num?: number | null;
     prompt_text?: string;

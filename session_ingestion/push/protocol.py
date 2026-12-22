@@ -46,6 +46,9 @@ def normalize_session_envelope(payload: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(turns, list) or not turns or any(not isinstance(turn, dict) for turn in turns):
         raise AgentProtocolError("V2 session turns must be a non-empty list of objects")
     for turn in turns:
+        if "models" in turn and (not isinstance(turn["models"], list) or
+                                 any(not isinstance(m, str) or not m.strip() for m in turn["models"])):
+            raise AgentProtocolError("turn.models must be a list of model names")
         usage = turn.get("context_usage")
         if usage is not None and not isinstance(usage, dict):
             raise AgentProtocolError("context_usage must be an object")
@@ -68,7 +71,7 @@ def client_session_envelope(body: dict[str, Any]) -> dict[str, Any]:
         raise AgentProtocolError("CLIENT_RUNTIME_NOT_ALLOWED")
     fields = ("schema_version", "protocol_version", "session_id", "business_time", "turns", "metrics")
     turn_fields = {"turn_num", "client_turn_id", "timestamp", "prompt_text", "response_text", "tool_calls",
-                   "tool_results", "used_skills", "skill_refs", "context_usage"}
+                   "tool_results", "used_skills", "skill_refs", "context_usage", "models"}
     context = body["runtime_context"]
     return {
         **{key: body[key] for key in fields if key in body},

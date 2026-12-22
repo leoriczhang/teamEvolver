@@ -8,6 +8,7 @@ For API calls and read-back steps, see [Evolve, Evaluate and Publish](../api/05-
 
 - In **Settings → Evolution Settings → Run Policy**, check the eligible Session count, minimum independent Session and user counts, and the manual or automatic evolution policy. **Run Evolution Now** starts one batch.
 - Skill evolution gathers evidence by relevant Skill and proposes changes. A group can still be skipped after meeting the minimum counts. See **Operations and Audit → Evolution Audit** for the reason.
+- When new Sessions alone fall short, automatic evolution can use previously consumed conversations from the same tenant and developer runtime if neither used a team Skill. The model must identify a shared method and check whether published Skills or open Candidates already cover it. The original receipt and independent Session and user thresholds stay unchanged. If no shared method is found, the new Session remains pending.
 - Experience distillation can run independently. See the [three trigger modes](../guides/01-configuration.md#how-do-the-three-experience-distillation-modes-differ). Notes live in `references/experience/` inside the Skill, with an entry in `SKILL.md` pointing to notes by use case. They go into the same Skill's pending Candidate and ship with its new version.
 
 ## From Candidate to published version

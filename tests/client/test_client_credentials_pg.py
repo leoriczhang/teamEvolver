@@ -24,7 +24,7 @@ class Identity:
 
 
 @pytest.mark.postgres
-def test_developer_key_isolated_by_identity_method_and_tenant(pg_env, tmp_path):
+def test_developer_key_isolated_by_identity_method_and_tenant(pg_env, tmp_path, monkeypatch):
     async def setup(conn):
         for user in ("alice", "bob"):
             await conn.execute(f"INSERT INTO {pg_env.schema}.console_users(id, record) VALUES($1,$2)",
@@ -54,6 +54,36 @@ def test_developer_key_isolated_by_identity_method_and_tenant(pg_env, tmp_path):
 
     headers = {**scope, "Authorization": f"Bearer {token}"}
     client = TestClient(browser.app)
+    path = "/internal/agents/users/register"
+    device = {"user_id": "alice", "runtimes": ["codex"], "machine": "work-laptop"}
+    assert client.post(path, headers=headers, json={**device, "user_id": "bob"}).status_code == 403
+    assert client.post(path, headers=headers, json={**device, "password": "not-allowed"}).status_code == 403
+    registered = client.post(path, headers=headers, json=device)
+    assert registered.status_code == 200, registered.text
+    assert not registered.json()["membership_created"] and not registered.json()["created"]
+    mine = browser.get("/api/agent-connections?mine=true", headers=scope).json()["agents"]
+    assert [(d["user_id"], d["machine"], d["runtime"]) for d in mine] == [("alice", "work-laptop", "codex")]
+    # Exercise the local wizard using the real application routes and temporary profile.
+    from teamEvolver.client import ui
+
+    class LocalAPI:
+        def __init__(self, url, tenant, *, token, certificate):
+            self.headers = {"X-Tenant-Id": tenant, "Authorization": f"Bearer {token}"}
+
+        def request(self, method, path, *, query=None, body=None):
+            resp = client.request(method, path, headers=self.headers, params=query, json=body)
+            resp.raise_for_status()
+            return resp.status_code, resp.headers, resp.json()
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("TEAMEVOLVER_CLIENT_HOME", str(tmp_path / "client"))
+    monkeypatch.setattr(ui, "API", LocalAPI)
+    monkeypatch.setattr(ui, "require_ready", lambda *args: None)
+    outcome = ui.apply_payload("default", {"url": "http://127.0.0.1:52010", "tenant": "alpha", "user_id": "alice",
+                                           "key": token, "runtimes": ["doubao-work"], "pull_skills": False})
+    assert outcome["runtimes"] == ["doubao-work"]
+    assert {d["runtime"] for d in browser.get("/api/agent-connections?mine=true", headers=scope).json()["agents"]
+            } == {"codex", "doubao-work"}
     assert client.get("/sync/skills", headers=headers, params={"user_id": "alice"}).status_code == 200
     assert client.get("/sync/skills", headers=headers, params={"user_id": "bob"}).status_code == 403
     assert client.get("/sync/skills", headers={**headers, "X-Tenant-Id": "default"},

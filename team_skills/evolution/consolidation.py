@@ -1,6 +1,7 @@
 """Review a team routing catalog and stage a semantic merge. No retirement before publication."""
 import json
 
+from team_ma.queries import team_catalog_ownership
 from team_skills.candidates.repository import CandidateRepository, CandidateStateError
 from team_skills.commands import enqueue_command
 from team_skills.config import SkillsModuleConfig
@@ -44,9 +45,10 @@ async def catalog(conn, tx, connection_id=""):
         "OR jsonb_path_exists(d.detail,'$.execution_provenance[*] ? (@.type == \"managed-agents\")'), false) "
         "ORDER BY name"
     )
-    entries = [dict(r) for r in rows if not cloud or not (
-        r["name"] in cloud.ambiguous or cloud.managed(r["name"]) or (not r["version"] and cloud.connections)
-    )]
+    if not rows:
+        return []
+    connected, managed = await team_catalog_ownership(conn, tx, [r["name"] for r in rows])
+    entries = [dict(r) for r in rows if r["name"] not in managed and (r["version"] or not connected)]
     return reserve(entries)
 
 

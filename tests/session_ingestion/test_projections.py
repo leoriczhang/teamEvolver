@@ -1,4 +1,10 @@
-from session_ingestion.projections import session_list_meta
+from session_ingestion.projections import session_list_meta, turn_models
+
+
+def test_models_are_attributed_to_source_turns_not_session_defaults_or_judges():
+    turns = [{"_langfuse": {"models": ["A", "A", "B"]}}, {"models": ["B"]}, {"judge": {"model": "judge"}}]
+    assert [turn_models(t) for t in turns] == [["A", "B"], ["B"], []]
+    assert session_list_meta({"turns": turns, "model": "B"})["models"] == ["A", "B"]
 
 
 def test_session_list_meta_prefers_explicit_title_and_normalizes_whitespace():

@@ -19,6 +19,7 @@ from .http import ApiError
 from .local import (
     ClientError,
     atomic_json,
+    capture_global_policy,
     capture_policy,
     config,
     fingerprint,
@@ -370,9 +371,11 @@ def _superseded(path, item):
 
 
 def drain(profile, api, *, quiet=QUIET_SECONDS, now=None):
+    from .reporting import retry_reports
+
     now = time.time() if now is None else now
     base = profile_key(profile)
-    counts = {}
+    counts = retry_reports(profile, api)
     with exclusive(base / "capture.lock"):
         for state, count in discover_harness(profile, now).items():
             counts[state] = count
@@ -385,9 +388,7 @@ def drain(profile, api, *, quiet=QUIET_SECONDS, now=None):
                     item = read_json(path)
                 if not item:
                     continue
-                if now - item["recorded_at"] > MAX_WAIT_SECONDS and item["runtime"] not in {"codex", "claude-code"}:
-                    state = "expired"
-                elif _superseded(path, item):
+                if _superseded(path, item):
                     state = "superseded"
                 else:
                     state = _process(profile, item, api, quiet=quiet, now=now)
@@ -571,13 +572,17 @@ def discover_harness(profile, now):
     cfg = config(profile)
     watch_root = (cfg.get("transcript_roots") or {}).get("deepseek-harness")
     rules = capture_policy(profile, runtime="deepseek-harness")
-    if not watch_root or not rules:
+    cutoffs = list(rules.values())
+    global_since = capture_global_policy(profile).get("deepseek-harness")
+    if global_since is not None:
+        cutoffs.append(global_since)
+    if not watch_root or not cutoffs:
         return {}
     watch_root = Path(watch_root).resolve()
     state_path = profile_key(profile) / "harness-watch.json"
     prior = read_json(state_path, {})
     touched, visited, skipped = {}, 0, 0
-    since = max(min(rules.values()), cfg.get("harness_watch_since", 0), now - MAX_WAIT_SECONDS)
+    since = max(min(cutoffs), cfg.get("harness_watch_since", 0), now - MAX_WAIT_SECONDS)
     from itertools import islice
 
     try:

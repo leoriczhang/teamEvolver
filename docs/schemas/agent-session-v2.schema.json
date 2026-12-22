@@ -27,6 +27,8 @@
       "items": {
         "type": "object",
         "properties": {
+          "models": {"type": "array", "items": {"type": "string", "minLength": 1},
+            "description": "Observed model names for this turn; omit if the runtime did not report them."},
           "client_turn_id": {"type": "string", "pattern": "^[0-9a-f]{64}$",
             "description": "Optional stable native turn fingerprint, independent of report batches."},
           "context_usage": {

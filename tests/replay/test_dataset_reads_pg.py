@@ -52,6 +52,15 @@ def test_dataset_page_and_history_do_not_load_session_snapshots(pg_env, tmp_path
         _login(client, bootstrap=True)
         path = "/api/datasets/ds-test"
 
+        from teamEvolver.managed_agents import MAError
+
+        async def unavailable(*args, **kwargs):
+            raise MAError(503, "Offline")
+
+        monkeypatch.setattr(client.app.state.services.extras["cloud_skill_provider"], "load", unavailable)
+        listing = client.get("/api/datasets", headers=H)
+        assert listing.status_code == 200 and listing.json()["total"] == 1
+
         def page(**params):
             response = client.get(path, headers=H, params=params)
             assert response.status_code == 200, response.text[:300]
@@ -81,6 +90,7 @@ def test_dataset_page_and_history_do_not_load_session_snapshots(pg_env, tmp_path
         assert len(loads) == 1
         assert client.get(path + "/cases/missing", headers=H).status_code == 404
         assert client.get(path, headers={"X-Tenant-Id": "alpha"}).status_code == 404
+        assert client.post(path + "/runs", headers=H, json={}).status_code == 503
 
 
 @pytest.mark.postgres

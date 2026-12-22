@@ -7,7 +7,6 @@ from fastapi import APIRouter, Request
 from starlette.exceptions import HTTPException
 
 from team_replay.commands import enqueue
-from team_replay.config import run_options
 from team_replay.datasets.repository import DatasetRepository
 from team_replay.datasets.schema import normalize_document
 from team_replay.datasets.selection import select_cases
@@ -301,7 +300,7 @@ def create_router(services):
         }:
             raise HTTPException(400, "expected skill_id, dataset_id, candidate_skill_md and optional files/limits")
         try:
-            options = run_options({k: raw[k] for k in ("timeout_seconds", "max_interactions") if k in raw})
+            options = {k: raw[k] for k in ("timeout_seconds", "max_interactions") if k in raw}
             run_id = identity(request, "workbench")
             async with tx.tenant_tx(current_tenant_id()) as conn:
                 frozen = await datasets.freeze(conn, raw["dataset_id"])

@@ -26,6 +26,8 @@ curl --fail-with-body -X POST http://127.0.0.1:52010/ingest_session \
 
 新版客户端以 `client_turn_id` 标识原生轮次，并按实际范围生成批次 ID。会话页使用 `GET /api/sessions/page?grouped=true` 先归组再分页，普通 API 默认仍按归档返回。`GET /api/session-intake/push-status` 可额外传 `batch_starts`（逗号分隔的最多 40 个旧格式起始 ID）、`source_id` 和翻页用的 `after_batch`，`external_id` 取首个起始 ID。`received` 和 `archived` 分别返回已受理、已归档的轮次指纹，不返回正文。本地预览不计入任一状态。
 
+每轮可在 `turns[].models` 上报实际调用记录中的模型名称数组。同一轮使用多个模型时全部列出。会话页汇总各轮模型，详情按轮展示；没有调用证据的轮次显示「未记录」，不会沿用会话级模型或分析模型。
+
 ### context_usage
 
 通过 [Agent Context](./02-context-workspace.md) 读取内容后，可在对应轮次的 `context_usage` 记录 `context_snapshot_id`、`memory_refs` 和 `skill_refs`。每条引用使用 `context_ref` 和 `operation`（`retrieved`、`injected`、`read` 或 `selected`）。引用需属于当前租户、用户及提供的快照。

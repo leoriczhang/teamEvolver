@@ -79,34 +79,6 @@ export async function setTenantStatus(
   );
 }
 
-export interface TenantConfigResp {
-  tenant_id: string;
-  display_name: string;
-  // Flat TeamEvolverConfig-field-name overrides stored in tenants.config.
-  config_overrides: Record<string, unknown>;
-  secret_presence?: Record<string, boolean>;
-  // Every key the server accepts in a config update (field names + quotas).
-  editable_keys: string[];
-}
-
-export async function getTenantConfig(tenantId: string): Promise<TenantConfigResp> {
-  return api<TenantConfigResp>(`/api/tenants/${encodeURIComponent(tenantId)}/config`);
-}
-
-export async function updateTenantConfig(
-  tenantId: string,
-  overrides: Record<string, unknown>,
-): Promise<{ tenant_id: string; config_overrides: Record<string, unknown>; secret_presence?: Record<string, boolean> }> {
-  return api<{ tenant_id: string; config_overrides: Record<string, unknown>; secret_presence?: Record<string, boolean> }>(
-    `/api/tenants/${encodeURIComponent(tenantId)}/config`,
-    {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ overrides }),
-    },
-  );
-}
-
 export interface TenantRuntimeConfig {
   collection_concurrency: number | null;
   ingestion_concurrency: number | null;

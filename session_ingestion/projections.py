@@ -12,6 +12,30 @@ def _clean_title(value) -> str:
     return request_title(value)
 
 
+def turn_models(turn: Mapping) -> list[str]:
+    """Only use names attributed to this turn by the originating runtime."""
+    names = []
+    for record in [turn, *(turn.get("agent_threads") or [])]:
+        if not isinstance(record, Mapping):
+            continue
+        trace = record.get("_langfuse")
+        for values in (record.get("models"), trace.get("models") if isinstance(trace, Mapping) else None):
+            if isinstance(values, list):
+                names.extend(values)
+        names.append(record.get("model"))
+        names.extend(m.get("model") for m in record.get("messages") or []
+                     if isinstance(m, Mapping) and m.get("role") == "assistant")
+    return list(dict.fromkeys(n.strip() for n in names if isinstance(n, str) and n.strip()))
+
+
+def session_models(session: Mapping) -> list[str]:
+    names = [n for t in session.get("turns") or [] if isinstance(t, Mapping) for n in turn_models(t)]
+    model = session.get("model")
+    if isinstance(model, str) and model.strip():
+        names.append(model.strip())
+    return list(dict.fromkeys(names))
+
+
 def _session_title(session: Mapping, meta: Mapping) -> str:
     for value in (meta.get("title"), session.get("title")):
         title = _clean_title(value)
@@ -84,6 +108,7 @@ def session_list_meta(session: Mapping, meta: Mapping | None = None, *, skill_na
         ) if str(value or "").strip()
     ), "")
     result.update(num_turns=len(turns), used_skills=used_skills)
+    result["models"] = session_models(session)
     if available_skills:
         result["available_skills"] = available_skills
     title = _session_title(session, result)

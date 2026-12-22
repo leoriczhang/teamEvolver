@@ -67,6 +67,15 @@ describe("SessionModal archived conversation", () => {
     expect(mocks.api).toHaveBeenCalledExactlyOnceWith("/api/sessions/versioned/content");
   });
 
+  it("shows all recorded models without attributing them to an unknown turn", async () => {
+    mocks.api.mockResolvedValueOnce({summary: {models: ["A","B"]}, turns_available: true,
+      turns: [{turn_num: 1, models: ["A","B"]}, {turn_num: 2, models: []}]});
+    render(<SessionModal sid="models" initialTab="detail" open onClose={vi.fn()} />);
+    expect(await screen.findByText("会话模型：A、B")).toBeTruthy();
+    expect(screen.getByText("调用模型：A、B")).toBeTruthy();
+    expect(screen.getByText("调用模型：未记录")).toBeTruthy();
+  });
+
   it("shows missing version evidence explicitly", async () => {
     mocks.api.mockResolvedValueOnce({
       summary: { title: "Old session" }, turns: [],

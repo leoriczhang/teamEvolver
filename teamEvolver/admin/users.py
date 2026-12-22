@@ -103,7 +103,7 @@ def _normalize_agent_connections(
 ) -> list[dict[str, Any]]:
     source = raw if isinstance(raw, list) else (existing or [])
     connections: list[dict[str, Any]] = []
-    seen: set[tuple[str, str]] = set()
+    seen: set[tuple[str, str, str, str]] = set()
     for item in source:
         if not isinstance(item, dict):
             continue
@@ -112,11 +112,13 @@ def _normalize_agent_connections(
         machine = str(item.get("machine") or "").strip()[:200]
         if not runtime_type or not username:
             continue
-        key = (runtime_type, machine, username)
+        tenant = str(item.get("tenant_id") or "")
+        key = (tenant, runtime_type, machine, username)
         if key in seen:
             continue
         seen.add(key)
         connections.append({
+            **({"tenant_id": tenant} if tenant else {}),
             "runtime": runtime_type,
             "username": username,
             "machine": machine,

@@ -15,7 +15,7 @@ def selected_connection(request):
     return request.query_params.get("connection_id", "") or request.headers.get("x-ma-connection-id", "")
 
 
-def install(router, services):
+def install(router, services, *, only=None):
     def wrap(endpoint):
         async def call(request):
             params = request.path_params
@@ -101,7 +101,8 @@ def install(router, services):
             return
         visited.add(id(current))
         for route in current.routes:
-            if isinstance(route, APIRoute) and not isinstance(route, ScopedRoute):
+            if (isinstance(route, APIRoute) and not isinstance(route, ScopedRoute)
+                    and (only is None or any((method, route.path) in only for method in route.methods))):
                 route.__class__ = ScopedRoute
                 route.app = request_response(route.get_route_handler())
             # FastAPI 0.143 keeps included routers as references rather than

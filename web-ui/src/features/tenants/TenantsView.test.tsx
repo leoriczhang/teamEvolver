@@ -41,6 +41,8 @@ it("loads independent capacity and saves it against the loaded revision", async 
   expect(JSON.parse(String(write?.[1]?.body))).toMatchObject({
     expected_revision: 7, config: { analysis_concurrency: 4 },
   });
+  expect(screen.queryByLabelText("每日 Evolution 上限")).toBeNull();
+  expect(vi.mocked(api).mock.calls.some(([path]) => path.endsWith("/config"))).toBe(false);
 });
 
 it("rejects a model queue smaller than model concurrency before writing", async () => {

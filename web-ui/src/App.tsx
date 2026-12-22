@@ -29,6 +29,7 @@ import PromptEvolution from "@/features/skills/PromptEvolution";
 import type { CalendarEvent } from "@/features/skills/calendarEvents";
 import { type TenantsResp } from "@/features/tenants/api/client";
 import SettingsWorkspace from "@/features/settings/SettingsWorkspace";
+import MyAgents from "@/features/settings/MyAgents";
 import { hasOpenVikingConfiguration } from "@/lib/sharing";
 import { toastErr,toastOk } from "@/lib/toast";
 import { cn } from "@/lib/utils";
@@ -66,6 +67,11 @@ type StandalonePageConfig = {
 };
 
 const STANDALONE_PAGES: StandalonePageConfig[] = [
+  {
+    key: "my-agents", title: "我的 Agent", description: "把本机 Agent 连接到当前租户，查看我的接入记录。",
+    badge: "个人接入", scope: "tenant",
+    render: ({ activeTenantId, user }) => <MyAgents tenantId={activeTenantId!} userId={user!.id} />,
+  },
   {
     key: "system-prompt-evolution", title: "System Prompt 进化",
     description: "查看 Agent 职责与默认交付的改动，或在保留原有要求的前提下规范 Prompt。",
@@ -289,6 +295,7 @@ export default function App() {
   const tenants = auth?.available_tenants || [];
   const canView = (key: ViewKey) => {
     const item = navSections.flatMap(s => s.items).find(i => i.key === key);
+    if (key === "my-agents") return hasTenant && !!auth?.user?.tenant_role;
     if (key === "tenant-settings") return isPlatform || (hasTenant && isAdmin);
     if (item?.platformOnly) return isPlatform;
     if (key.startsWith("mine-")) return hasTenant && canManageMining;

@@ -24,7 +24,8 @@ def test_archive_groups_precede_pagination_and_keep_original_ids_and_users(pg_en
             await repo.write_session(conn, tenant_id="alpha", session_id=f"batch{i}", user_id=user, source="push",
                                      business_time=f"2026-12-18T12:00:0{i}+00:00",
                                      meta={"client_source_id": "5" * 64, "runtime_type": "codex",
-                                           "num_turns": n, "title": f"title{i}", "skill_versions_revision": 1})
+                                           "num_turns": n, "title": f"title{i}", "skill_versions_revision": 1,
+                                           "models": ["A" if i % 2 == 0 else "B"]})
     _run(pg_env, "alpha", seed)
     cfg = TeamEvolverConfig(storage_pg_enabled=True, storage_pg_dsn=os.environ["TEAMEVOLVER_TEST_PG_DSN"],
                             storage_pg_schema=pg_env.schema, storage_pg_ssl="disable")
@@ -37,6 +38,7 @@ def test_archive_groups_precede_pagination_and_keep_original_ids_and_users(pg_en
         assert page["total"] == 2 and page["has_more"] and page["sessions"][0]["user_id"] == "b"
         group = client.get(path, headers=headers, params={**params, "offset": 1}).json()["sessions"][0]
         assert group["num_turns"] == 8 and [b["num_turns"] for b in group["batches"]] == [1, 1, 4, 1, 1]
+        assert group["models"] == ["A", "B"]
         found = client.get(path, headers=headers, params={**params, "search": "title2"}).json()
         assert found["total"] == 1 and found["sessions"] == [group]
 
@@ -49,7 +51,7 @@ def test_content_displays_historical_versions_after_cloud_binding_replacement(pg
                         "root": {"name": "director", "version": 1,
                                  "skills": [{"skill_id": "historical-id", "version": "2"}]},
                     }}},
-        "turns": [{"used_skills": ["original-notes"], "skill_refs": [{
+        "turns": [{"_langfuse": {"models": ["A", "A", "B"]}, "used_skills": ["original-notes"], "skill_refs": [{
             "name": "original-notes", "agent_name": "director", "source": "skill-tool", "used": True,
         }]}],
     }
@@ -85,6 +87,7 @@ def test_content_displays_historical_versions_after_cloud_binding_replacement(pg
         response = client.get("/api/sessions/session-version/content", headers=headers)
         assert response.status_code == 200, response.text
         version = response.json()["skill_versions"][0]
+        assert response.json()["turns"][0]["models"] == response.json()["summary"]["models"] == ["A", "B"]
         assert (version["name"], version["skill_id"], version["version"], version["usage"]) == (
             "original-notes", "historical-id", "2", "used")
         assert client.get("/api/sessions/session-version/content",
@@ -102,6 +105,7 @@ def test_content_displays_historical_versions_after_cloud_binding_replacement(pg
         first = client.get("/api/sessions/page", headers=headers)
         assert first.status_code == 200, first.text
         item = first.json()["sessions"][0]
+        assert item["models"] == ["A", "B"]
         assert item["used_skills"] == ["original-notes"]
         assert item["available_skills"] == ["original-notes"]
         assert item["used_skill_versions"][0]["version"] == "2"

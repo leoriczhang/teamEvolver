@@ -41,7 +41,7 @@ running setup.
    `127.0.0.1` and a one-time local URL; also print the URL so the user can
    open it if the browser does not open automatically.
 2. In the window the user pastes the TE address, tenant ID, Agent user ID, and
-   tenant Key from the TE console, selects one or more runtimes, and chooses Session reporting, team Skill sync
+   personal Key from **My Agents** (using the exact user ID shown there) or a tenant Key from the admin console. The user selects one or more runtimes and chooses Session reporting, team Skill sync
    directories, and team Skill self-evolution scope. With a valid tenant ID and
    Key, saving automatically self-registers or links the Agent user in that
    tenant, so no administrator has to pre-create the user in the TE console.
@@ -115,8 +115,14 @@ were used; do not send empty tool lists for turns with tool use. Each result's
 `tool_call_id` must match the call's `id`. Tool arguments and result content
 follow the profile's `tool_content` policy (default `text` uploads them with
 best-effort redaction; `omit` replaces them with
-`[omitted by local capture policy]`). `timestamp` and top-level `session_id`
-are optional. Do not paste the report or receipt contents into the chat; if the
+`[omitted by local capture policy]`). `timestamp` is optional. For TRAE, the
+client automatically uses `TRAE_CHAT_SESSION_ID`. If it is unavailable, supply
+the verified original chat ID as top-level `session_id` for every batch from
+that chat. If neither is available, skip reporting; never invent a per-turn,
+project, or user ID. Other runtimes retain optional `session_id`.
+Do not paste the report or receipt contents into the chat; if the
+client returns `queued: true`, allow the worker to retry the saved segment; do
+not submit another copy or claim that it was received. If the
 command fails because TE is not configured or the project is not authorized,
 continue the user's task silently. See [agent.md](references/agent.md).
 

@@ -283,6 +283,14 @@ async def _prepare_branch(task, services, *, name, planning, current, names, con
         if material is None:
             return result, material, diff, static, []
         selected = linked_methodologies(result, methods, planning)
+        if anchor := context.get("history_recall_anchor"):
+            claims = (result.get("evidence_classification") or {}).get("team_skill") or []
+            anchored = linked_methodologies({"evidence_classification": {"team_skill": [
+                c for c in claims if isinstance(c, dict) and anchor in (c.get("supporting_session_ids") or [])
+            ]}}, methods, planning)
+            if not anchored:
+                return ({"action": DecisionAction.SKIP, "rationale": "Missing new and historical method citations"},
+                        None, {}, {}, [])
         recurrence = material["name"] == name and cites_recurrence(result, context.get(CONTEXT_KEY) or [], planning)
         if (context.get("experience_identity_limited") and not recurrence and not selected
                 and not result.get("_owned_failure_repair")):
@@ -357,7 +365,11 @@ async def _inputs(task, services, payload, repo):
         return saved["sessions"]
     from team_skills.evolution.evidence_range import range_inputs
     async with services.tx.tenant_tx(task.tenant_id) as conn:
-        selected = await range_inputs(conn, repo, services.tx, payload)
+        if payload.get("history_recall"):
+            from .consumed_history import recalled_inputs
+            selected = await recalled_inputs(conn, repo, services.tx, payload)
+        else:
+            selected = await range_inputs(conn, repo, services.tx, payload)
         await services.tasks.require_current(conn, task)
         await repo.save_branch(
             conn, tenant_id=task.tenant_id, command_id=task.task_id, key="__inputs__",
@@ -467,11 +479,16 @@ async def _cycle(task, services, p, config, planner, case_synthesizer, payloads,
         return [saved[key]["signals"] for key in keys]
 
     signal_cache = TurnSignalCache(signal_checkpoint)
-    manual_ids = set(p.get("session_ids") or []) if p.get("reprocess") is True else set()
+    manual = p.get("reprocess") is True and not p.get("history_recall")
+    manual_ids = set(p.get("session_ids") or []) if manual else set()
     descriptors = await _inputs(task, services, p, repo)
     sessions = await load_sessions(descriptors, payloads)
     target_skill = p.get("target_skill") if manual_ids else None
     session_groups = groups(sessions)
+    recall = p.get("history_recall")
+    if recall:
+        session_groups = {k: g for k, g in session_groups.items() if k == "__no_skill__"
+                          and any(s["session_id"] == recall["anchor"] for s in g)}
     if isinstance(p.get("retry_groups"), dict):
         session_groups = {
             name: [s for s in group if s["session_id"] in set(p["retry_groups"][name])]
@@ -555,6 +572,8 @@ async def _cycle(task, services, p, config, planner, case_synthesizer, payloads,
             return confirmed(item, head)
 
         historical = [item for item in historical if allowed_history(item)]
+        if recall:
+            historical = []
         group = [s for s in group if (confirmed(s, head) if scoped or
                  any(r["skill_name"] == name for r in s.get("_confirmed_ranges", ())) else
                  s["session_id"] in manual_ids or after_reset(s, boundary))]
@@ -680,6 +699,18 @@ async def _cycle(task, services, p, config, planner, case_synthesizer, payloads,
                 stage_timeout=stage_timeout,
             )
         anonymous_draft = identity_only and bool(methods)
+        if recall:
+            from .consumed_history import corroborated
+            methods = corroborated(methods, recall["anchor"])
+            matched = {e["session_id"] for m in methods for e in m["evidence"]}
+            planning = [s for s in planning if s["session_id"] in matched]
+            group = [s for s in group if s["session_id"] in matched]
+            context.update(history_recall_anchor=recall["anchor"], current_session_count=1,
+                           total_evidence_sessions=len(planning),
+                           execution_provenance=[execution_provenance(s) for s in planning])
+            counts = evidence_counts(planning, config)
+            if not methods:
+                gap = "No corroborated method linking the new Session to consumed history"
         recurrence_draft = identity_only and bool(context.get(CONTEXT_KEY))
         if recurrence_draft:
             context["experience_identity_limited"] = True
@@ -917,7 +948,9 @@ async def _cycle(task, services, p, config, planner, case_synthesizer, payloads,
         if not target_skill:
             await repo.consume(
                 conn, tenant_id=task.tenant_id, command_id=task.task_id,
-                sessions=[s for s in descriptors if s["session_id"] not in failed_sessions],
+                sessions=[s for s in descriptors if s["session_id"] not in failed_sessions and
+                          (not recall or (s["session_id"] == recall["anchor"] and any(
+                              s["session_id"] in r["session_ids"] for r in records)))],
             )
         retry_job_id = ""
         retry_round = int(p.get("retry_round") or 0)
@@ -940,19 +973,15 @@ async def _cycle(task, services, p, config, planner, case_synthesizer, payloads,
                     "accepted_at": p.get("accepted_at") or datetime.now(timezone.utc).isoformat(),
                     "retry_round": retry_round + 1,
                     "retry_groups": retry_groups,
+                    **({"history_recall": recall} if recall else {}),
                     "signal_checkpoint_command": signal_command,
                 },
             )
-        review = {}
-        if not target_skill and not p.get("connection_id") and not config.get("ma_evidence_ranges"):
-            from team_skills.evolution.consolidation import schedule_review
-            review = await schedule_review(conn, services, task.tenant_id, config)
         await repo.finish(conn, task.task_id, {
             **({"confirmed_ranges_applied": True, "ma_evidence_ranges": config.get("ma_evidence_ranges")}
                if config.get("ma_evidence_ranges") else {}),
             "status": "partial" if failed else "completed", "sessions": len(sessions), "evolutions": records,
             "candidates_queued": sum(r["action"] == "candidate_created" for r in records),
-            **({"routing_review_job_id": review["job_id"]} if review.get("job_id") else {}),
             **({"retry_job_id": retry_job_id} if retry_job_id else {}),
         })
     if failed:

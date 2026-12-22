@@ -15,6 +15,7 @@ from teamEvolver.client.local import (
 
 @pytest.fixture
 def report_env(monkeypatch, tmp_path):
+    monkeypatch.setenv("TRAE_CHAT_SESSION_ID", "integration-chat")
     monkeypatch.setenv("TEAMEVOLVER_CLIENT_HOME", str(tmp_path / "client"))
     project = tmp_path / "repo"
     project.mkdir()
@@ -34,6 +35,51 @@ def report_env(monkeypatch, tmp_path):
 def write_report(path, turns, **extra):
     path.write_text(json.dumps({"turns": turns, **extra}), encoding="utf-8")
     return path
+
+
+def test_trae_batches_use_native_identity_and_never_guess(report_env, monkeypatch):
+    cfg, project = report_env
+    def source(prompt, **extra):
+        doc = reporting.build_report(
+            {"turns": [{"prompt_text": prompt, "response_text": "ok"}], **extra},
+            runtime="trae", project=project, user=cfg["user_id"], since=0,
+            known=lambda *args: None, tool_content="omit")
+        return doc["runtime_context"]["client_source_id"], doc["session_id"]
+    first, second = source("first"), source("follow-up")
+    assert first[0] == second[0] and first[1] != second[1]
+    monkeypatch.setenv("TRAE_CHAT_SESSION_ID", "other-chat")
+    assert source("first")[0] != first[0]
+    with pytest.raises(ClientError, match="does not match"):
+        source("first", session_id="integration-chat")
+    monkeypatch.delenv("TRAE_CHAT_SESSION_ID")
+    assert source("third", session_id="integration-chat")[0] == first[0]
+    with pytest.raises(ClientError, match="original chat"):
+        source("follow-up")
+
+
+@pytest.mark.parametrize("revoke", [True, False])
+def test_worker_retries_exact_skill_report_only_while_authorized(report_env, tmp_path, revoke):
+    from teamEvolver.client.http import ApiError
+
+    cfg, project = report_env
+    source = write_report(tmp_path / "r.json", [{"prompt_text": "Test", "response_text": "Done"}])
+    api = Mock()
+    api.request.side_effect = ApiError(0, None)
+    result = reporting.report_session(api, "default", cfg, runtime="trae", project=project, source=source)
+    assert result["queued"] and not result["reported"]
+    first = api.request.call_args.kwargs["body"]
+    source.unlink()
+    api.reset_mock()
+    api.request.side_effect = None
+    api.request.return_value = (202, {}, {"ingestion_id": "delivered"})
+    if revoke:
+        set_runtime_capture_scope("default", "trae", scope="off")
+    assert reporting.retry_reports("default", api) == {("report_revoked" if revoke else "report_sent"): 1}
+    if revoke:
+        api.request.assert_not_called()
+    else:
+        assert api.request.call_args.kwargs["body"] == first
+    assert reporting.retry_reports("default", api) == {}
 
 
 def test_skill_report_submits_only_authorized_new_turns(report_env, tmp_path):

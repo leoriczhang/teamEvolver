@@ -76,7 +76,9 @@ function machineLabel(agent: AgentConnection) {
   return agent.machine || "未上报机器";
 }
 
-export default function ConnectedAgents({ tenantId, currentUserId }: { tenantId: string; currentUserId?: string }) {
+export default function ConnectedAgents({ tenantId, currentUserId, mine = false }: {
+  tenantId: string; currentUserId?: string; mine?: boolean;
+}) {
   const [agents, setAgents] = useState<AgentConnection[]>([]);
   const [expandedUsers, setExpandedUsers] = useState<Set<string> | null>(null);
   const [loading, setLoading] = useState(false);
@@ -87,7 +89,7 @@ export default function ConnectedAgents({ tenantId, currentUserId }: { tenantId:
     setLoading(true);
     setMessage("");
     try {
-      const data = await api<ConnectionsResponse>("/api/agent-connections");
+      const data = await api<ConnectionsResponse>(mine ? "/api/agent-connections?mine=true" : "/api/agent-connections");
       const rows = data.agents || [];
       setAgents(rows);
       setExpandedUsers(previous => previous ?? defaultExpanded(groupByUser(rows, currentUserId), currentUserId));
@@ -96,7 +98,7 @@ export default function ConnectedAgents({ tenantId, currentUserId }: { tenantId:
     } finally {
       setLoading(false);
     }
-  }, [tenantId, currentUserId]);
+  }, [tenantId, currentUserId, mine]);
 
   useEffect(() => { void refresh(); }, [refresh]);
   useEffect(() => { setExpandedUsers(null); }, [tenantId, currentUserId]);

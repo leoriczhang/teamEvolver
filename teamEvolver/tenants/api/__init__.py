@@ -28,7 +28,6 @@ from ...config_runtime import ConfigRevisionConflict, TenantConfigMissing
 from ...runtime.capacity import TenantCapacity, read_capacity
 from ..registry import (
     DEFAULT_TENANT_ID,
-    QUOTA_KEYS,
     SERVICE_WIDE_CONFIG_KEYS,
     TenantRegistry,
     apply_tenant_config_overrides,
@@ -41,7 +40,6 @@ logger = logging.getLogger(__name__)
 TENANT_CONFIG_KEYS = {
     "llm_provider", "llm_api_base", "llm_model_id", "llm_api_key", "llm_max_tokens",
     "llm_temperature", "llm_max_concurrency", "llm_queue_capacity", "llm_request_timeout_seconds",
-    "max_concurrent_sessions", "max_evolve_per_day",
 }
 
 _MAX_CONFIG_BODY_BYTES = 1_000_000
@@ -102,7 +100,7 @@ def _tenant_config_keys(config) -> set[str]:
     """Keys a console admin may write into tenants.config.
 
     Flat ``TeamEvolverConfig`` field names (``apply_tenant_config_overrides``
-    contract) plus the scheduler-level quota keys. Anything else is rejected so
+    contract). Anything else is rejected so
     typos never become silently-ignored overrides.
     """
     fields = {
@@ -115,7 +113,7 @@ def _tenant_config_keys(config) -> set[str]:
     }
     fields -= set(SERVICE_WIDE_CONFIG_KEYS)
     fields = {key for key in fields if not key.startswith(("langfuse_", "datasource_"))}
-    return fields | set(QUOTA_KEYS)
+    return fields
 
 
 def _public_tenant_overrides(overrides) -> tuple[dict, dict[str, bool]]:

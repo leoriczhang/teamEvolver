@@ -17,6 +17,20 @@ from teamEvolver.client.local import (
 )
 
 
+def test_workbuddy_rule_is_user_scoped_and_respects_local_edits(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    root = tmp_path / ".codebuddy/skills"
+    rule = configure.desktop_reporting_rule("workbuddy", "dev", root, enabled=True)
+    assert rule == tmp_path / ".codebuddy/rules/te-connect-dev.md"
+    assert "--profile dev status" in rule.read_text()
+    configure.desktop_reporting_rule("workbuddy", "dev", root, enabled=False)
+    assert not rule.exists()
+    rule.write_text("my rules")
+    with pytest.raises(ClientError, match="保留"):
+        configure.desktop_reporting_rule("workbuddy", "dev", root, enabled=True)
+    assert rule.read_text() == "my rules"
+
+
 class FakePrompts:
     def __init__(self, answers):
         self.answers = list(answers)

@@ -79,12 +79,13 @@ def test_claude_joins_tool_results_to_call_without_turn_inflation(tmp_path):
         row("user", "Prompt", "u1"),
         row("assistant", [{"type": "tool_use", "name": "Read", "id": "r1", "input": {"file_path": "SKILL.md"}}], "a1"),
         row("user", [{"type": "tool_result", "tool_use_id": "r1", "content": "text result"}], "r1"),
-        row("assistant", [{"type": "text", "text": "Done"}], "a2"),
+        row("assistant", [], "a2", message={"model": "answer-model", "content": [{"type": "text", "text": "Done"}]}),
         row("user", "Ignore sidechain", "s1", isSidechain=True),
         row("user", "Unfinished prompt", "u2"),
     ])
     turns = transcripts.parse(path, "claude-code", "claude-123")
     assert [(turn.key, turn.response, list(turn.results)) for turn in turns] == [("u1", "Done", ["r1"])]
+    assert transcripts.envelope("claude-code", "claude-123", "alice", turns)["turns"][0]["models"] == ["answer-model"]
 
 
 def test_harness_does_not_upload_synthetic_input_or_fork_prefix(tmp_path):

@@ -78,6 +78,11 @@ def test_api_restart_worker_and_edit_do_not_change_replay_inputs(pg_env, tmp_pat
     with _pod(pg_env, tmp_path, monkeypatch, pod="a") as client:
         _login(client, bootstrap=True)
         seed_skills(client)
+        limits = {"concurrency": 2, "timeout_seconds": 45, "max_interactions": 3}
+        settings = client.get("/api/replay/settings", headers=H).json()
+        assert client.put("/api/replay/settings", headers=H, json={
+            "expected_revision": settings["revision"], "config": limits,
+        }).status_code == 200
         request = {
             "skill_id": "demo",
             "dataset_id": "ds-test",
@@ -115,6 +120,7 @@ def test_api_restart_worker_and_edit_do_not_change_replay_inputs(pg_env, tmp_pat
         assert row.json()["status"] == "succeeded" and row.json()["result"]["verdict"] == "accept"
         frozen = client.get(f"/api/replays/skill/{rid}/input", headers=H).json()
         assert frozen["spec"]["dataset"]["cases"][0]["query"] == "Execute the task"
+        assert frozen["spec"]["limits"] == limits
         assert frozen["spec"]["metadata"]["skill_versions"] == {"demo": 1, "helper": 1}
         retry = client.post("/api/replay-lab/runs", headers={**H, "Idempotency-Key": "once"}, json=request)
         assert retry.status_code == 202 and retry.json()["run_id"] == rid

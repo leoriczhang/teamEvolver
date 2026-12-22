@@ -130,7 +130,7 @@ def onboarding_plan(a, *, verify):
     else:
         plan["endpoint_ready"] = True
     credential = read_json(profile_key(a.profile) / "credential.json", {}) if saved else {}
-    if saved and credential.get("token", "").startswith("tevt_"):
+    if saved and credential.get("token", "").startswith(("tevt_", "tevc_")):
         try:
             verify(a.profile, {**saved, "certificate_pem": cert})
         except ApiError as exc:

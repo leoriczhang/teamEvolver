@@ -4,6 +4,11 @@ Call `POST /ingest_session` after a task ends and authenticate with the current 
 
 ## Minimal request
 
+Each turn may include `models`, an array of model names observed in that turn's
+runtime calls. The console lists the models for the conversation and shows
+them separately per turn. Omit unknown names; session defaults and analysis
+models do not establish which model handled a turn.
+
 ```bash
 curl --fail-with-body -X POST http://127.0.0.1:52010/ingest_session \
   -H "Authorization: Bearer $TEAMEVOLVER_TENANT_TOKEN" \

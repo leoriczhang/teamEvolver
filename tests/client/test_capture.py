@@ -95,10 +95,12 @@ def test_hooks_install_preserves_other_hooks_and_removes_only_owned(local_captur
     assert json.loads(settings.read_text()) == original
 
 
-def test_harness_watch_uses_only_configured_fresh_plain_jsonl(local_capture):
+@pytest.mark.parametrize("scope", ["project", "global"])
+def test_harness_watch_uses_only_configured_fresh_plain_jsonl(local_capture, scope):
     profile, project, root = local_capture
-    authorize_project("test", project, True)
-    from teamEvolver.client.local import config
+    from teamEvolver.client.local import config, set_runtime_capture_scope
+
+    set_runtime_capture_scope("test", "deepseek-harness", scope=scope, project=project)
 
     cfg = config("test")
     cfg["transcript_roots"]["deepseek-harness"] = str(root)
@@ -116,10 +118,15 @@ def test_harness_watch_uses_only_configured_fresh_plain_jsonl(local_capture):
         ])
     api = Mock()
     api.request.return_value = (202, {}, {"ingestion_id": "accepted"})
-    assert capture.drain("test", api, quiet=0, now=time.time() + 10) == {"sent": 1}
+    api.request.side_effect = ApiError(0, None)
+    assert capture.drain("test", api, quiet=0, now=time.time() + 10)["TE_UNREACHABLE"] == 1
+    first = api.request.call_args.kwargs["body"]
+    api.request.side_effect = None
+    assert capture.drain("test", api, quiet=0, now=time.time() + 4 * 86400) == {"sent": 1}
+    assert api.request.call_args.kwargs["body"] == first
     assert api.request.call_args.kwargs["body"]["runtime"] == {"type": "deepseek-harness"}
-    assert capture.drain("test", api, quiet=0, now=time.time() + 20) == {}
-    assert api.request.call_count == 1
+    assert capture.drain("test", api, quiet=0, now=time.time() + 4 * 86400 + 20) == {}
+    assert api.request.call_count == 2
 
 
 def test_a_resumed_session_stop_is_not_lost_to_older_end_marker(local_capture):

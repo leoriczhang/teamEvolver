@@ -19,6 +19,8 @@ const state = vi.hoisted(() => ({
 }));
 vi.mock("@/api/client", () => ({
   api: vi.fn(async (path: string) => {
+    if (path === "/api/client-credentials") return { items: [] };
+    if (path === "/api/agent-connections?mine=true") return { agents: [] };
     if (path === "/api/sharing-config") {
       return {
         endpoint: "http://openviking.test",
@@ -511,6 +513,10 @@ describe("original console functionality", () => {
     expect(within(navigation).getByRole("button", { name: "记忆库" })).toBeVisible();
     expect(within(navigation).getByRole("button", { name: "资源库" })).toBeVisible();
     expect(within(navigation).queryByRole("button", { name: "设置" })).not.toBeInTheDocument();
+    fireEvent.click(within(navigation).getByRole("button", { name: "我的 Agent" }));
+    expect(await screen.findByRole("button", { name: "生成个人 Key" })).toBeVisible();
+    expect(screen.getByRole("link", { name: "下载 te-connect Skill" })).toBeVisible();
+    expect(vi.mocked(api).mock.calls.some(([path]) => path.endsWith("/token"))).toBe(false);
     openGroup(navigation, "运行与审计");
     for (const name of ["链路观测", "租户与用户", "进化设置", "接入中心", "运行状态", "日志查询"]) {
       expect(within(navigation).queryByRole("button", { name })).not.toBeInTheDocument();

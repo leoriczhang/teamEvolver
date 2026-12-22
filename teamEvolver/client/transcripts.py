@@ -216,6 +216,13 @@ class Turn:
     results: dict = field(default_factory=dict)
     completed: float = 0
     paths: set = field(default_factory=set)
+    models: list = field(default_factory=list)
+
+    def observe_model(self, value):
+        if isinstance(value, str) and value.strip() and value.strip() != "<synthetic>":
+            name = clean(value.strip())
+            if name not in self.models:
+                self.models.append(name)
 
     def call(self, ident, name, arguments):
         if not isinstance(ident, str) or not ident or not isinstance(name, str) or not name:
@@ -316,6 +323,8 @@ def codex(rows, ident):
             elif kind == "turn_aborted":
                 turn = None
         elif event == "response_item":
+            if p.get("role") == "assistant":
+                turn.observe_model(p.get("model"))
             if kind in {"function_call", "custom_tool_call"}:
                 turn.call(p.get("call_id"), p.get("name"), p.get("arguments", p.get("input")))
             elif kind in {"function_call_output", "custom_tool_call_output"}:
@@ -352,6 +361,8 @@ def claude(rows, ident):
             if turn:
                 turns.append(turn)
         elif kind == "assistant" and turn:
+            if not row.get("isApiErrorMessage"):
+                turn.observe_model(msg.get("model"))
             for block in content if isinstance(content, list) else ():
                 if obj(block).get("type") == "tool_use":
                     turn.call(block.get("id"), block.get("name"), block.get("input"))
@@ -401,7 +412,9 @@ def deepseek(rows, ident):
             if source in (None, "human", "user", "prompt", "inbox", "input", "direct"):
                 turn.prompts.append(text_blocks(message.get("content")))
         elif kind == "assistant/message" and not d.get("interrupted"):
-            turn.response = text_blocks((obj(d.get("message")) or d).get("content")) or turn.response
+            message = obj(d.get("message")) or d
+            turn.observe_model(message.get("model"))
+            turn.response = text_blocks(message.get("content")) or turn.response
         elif kind == "tool/call":
             turn.call(d.get("callId"), d.get("name"), d.get("arguments"))
         elif kind == "tool/result":
@@ -437,6 +450,8 @@ def adapt_turn(turn, num, mode, known):
                                  "source": "tool-path", "event_id": clean(call_id)}
     result = {"turn_num": num, "timestamp": iso(turn.start), "prompt_text": clean("\n".join(turn.prompts)),
               "response_text": clean(turn.response), "tool_calls": calls, "tool_results": results}
+    if turn.models:
+        result["models"] = turn.models
     if refs:
         result.update(skill_refs=list(refs.values()), used_skills=list(refs))
     return result
@@ -497,6 +512,11 @@ def import_envelope(raw, user, tool_content, *, known=None, project=None):
             raise ClientError(f"Import turn {i} needs observed prompt_text and response_text")
         started = timestamp(row.get("timestamp")) or start
         turn = Turn(fingerprint(started, prompt, answer), started, prompts=[prompt], response=answer, completed=started)
+        models = row.get("models", [])
+        if not isinstance(models, list) or any(not isinstance(m, str) or not m.strip() for m in models):
+            raise ClientError(f"Import turn {i} needs a list of observed model names")
+        for name in models:
+            turn.observe_model(name)
         if project:
             turn.cwd = project
             turn.paths.add(project)

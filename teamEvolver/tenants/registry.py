@@ -28,7 +28,6 @@ import logging
 import os
 import secrets
 import threading
-import time
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -47,12 +46,6 @@ AGENT_TOKEN_PREFIX = "tevt_"
 # an actionable 401 during the migration window; see RETIRED note in docs.
 RETIRED_AGENT_TOKEN_PREFIX = "tev1_"
 _COLS = "tenant_id, display_name, status, config"
-
-# Retained for constructor compatibility. Authorization lookups deliberately do
-# not use process-local caches: token rotation and tenant disable must take
-# effect on every replica immediately.
-_CACHE_TTL_SECONDS = 60.0
-
 
 @dataclass(frozen=True)
 class TenantContext:
@@ -113,13 +106,6 @@ def generate_agent_token() -> str:
     return AGENT_TOKEN_PREFIX + secrets.token_urlsafe(24)
 
 
-# tenants.config keys consumed by the scheduler/engine pool rather than
-# applied as TeamEvolverConfig field overrides (multi-tenancy plan 
-# per-tenant quotas). 0 or absent = unlimited.
-QUOTA_MAX_CONCURRENT_SESSIONS = "max_concurrent_sessions"
-QUOTA_MAX_EVOLVE_PER_DAY = "max_evolve_per_day"
-QUOTA_KEYS = frozenset({QUOTA_MAX_CONCURRENT_SESSIONS, QUOTA_MAX_EVOLVE_PER_DAY})
-
 # Process-wide settings must never be shadowed by a tenant's JSON overrides.
 # Outbound Langfuse tracing intentionally sends every tenant to one operator-
 # managed project, while inbound Langfuse session sources remain tenant-scoped.
@@ -150,25 +136,6 @@ SERVICE_WIDE_CONFIG_KEYS = frozenset(
 )
 
 
-def _quota_int(value: Any) -> int:
-    try:
-        return max(0, int(value))
-    except (TypeError, ValueError):
-        return 0
-
-
-def tenant_quotas(ctx: TenantContext | None) -> dict[str, int]:
-    """Per-tenant quotas from ``tenants.config`` (0 = unlimited)."""
-    overrides = ctx.config_overrides if ctx is not None else None
-    overrides = overrides if isinstance(overrides, dict) else {}
-    return {
-        QUOTA_MAX_CONCURRENT_SESSIONS: _quota_int(
-            overrides.get(QUOTA_MAX_CONCURRENT_SESSIONS)
-        ),
-        QUOTA_MAX_EVOLVE_PER_DAY: _quota_int(overrides.get(QUOTA_MAX_EVOLVE_PER_DAY)),
-    }
-
-
 def apply_tenant_config_overrides(base: Any, overrides: dict[str, Any] | None) -> Any:
     """Return *base* (TeamEvolverConfig) with the tenant's overrides applied.
 
@@ -187,8 +154,8 @@ def apply_tenant_config_overrides(base: Any, overrides: dict[str, Any] | None) -
             )
         elif key in valid:
             kwargs[key] = value
-        elif key in QUOTA_KEYS or key == "console_settings":
-            continue  # scheduler-level quota, not a TeamEvolverConfig field
+        elif key == "console_settings":
+            continue
         else:
             logger.warning(
                 "[Tenants] ignoring unknown config override %r for tenant scope", key
@@ -227,14 +194,10 @@ class TenantRegistry:
         config: Any = None,
         *,
         runtime: Any | None = None,
-        ttl_seconds: float = _CACHE_TTL_SECONDS,
         op_timeout: float = 10.0,
     ) -> None:
-        self._ttl = float(ttl_seconds)
         self._op_timeout = float(op_timeout)
         self._lock = threading.RLock()
-        self._by_id: dict[str, tuple[float, TenantContext | None]] = {}
-        self._by_token: dict[str, tuple[float, TenantContext | None]] = {}
         self._runtime = runtime
         if self._runtime is None and config is not None and bool(
             getattr(config, "storage_pg_enabled", False)
@@ -361,7 +324,6 @@ class TenantRegistry:
             if row is None:
                 raise ValueError("tenant account already exists")
             ctx = self._row_to_ctx(row)
-            self._invalidate()
         return ctx, token
 
     def rotate_token(self, tenant_id: str) -> str | None:
@@ -377,7 +339,6 @@ class TenantRegistry:
         row = self._run(self._update_token(tid, hash_agent_token(token), token))
         if row is None:
             return None
-        self._invalidate()
         return token
 
     def get_token(self, tenant_id: str) -> str | None:
@@ -407,7 +368,6 @@ class TenantRegistry:
         row = self._run(self._update_status(tid, status))
         if row is None:
             return False
-        self._invalidate()
         return True
 
     def update_tenant_config(self, tenant_id: str, overrides: dict[str, Any]) -> TenantContext | None:
@@ -422,7 +382,6 @@ class TenantRegistry:
         row = self._run(self._update_config(tid, overrides))
         if row is None:
             return None
-        self._invalidate()
         return self._row_to_ctx(row)
 
     # -- internals ------------------------------------------------------------ #
@@ -454,25 +413,6 @@ class TenantRegistry:
             status=str(row["status"] or "active"),
             config_overrides=config if isinstance(config, dict) else {},
         )
-
-    def _cache_get(self, cache: dict, key: str) -> TenantContext | None:
-        with self._lock:
-            if len(cache) >= 4096:
-                cache.clear()
-            entry = cache.get(key)
-        if entry is None:
-            return None  # type: ignore[unreachable]  # distinct from cached None below
-        expires, ctx = entry
-        if expires < time.time():
-            with self._lock:
-                cache.pop(key, None)
-            return None
-        return ctx
-
-    def _invalidate(self) -> None:
-        with self._lock:
-            self._by_id.clear()
-            self._by_token.clear()
 
     # -- SQL (schema from PgRuntime; qualified names keep search_path free) ---- #
 

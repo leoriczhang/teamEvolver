@@ -58,6 +58,7 @@ def combine(rows, values):
             "timestamp": max((m["timestamp"] for m in members if m["timestamp"]), default=None),
             "ingested_at": max((m["ingested_at"] for m in members if m["ingested_at"]), default=None),
             "used_skills": list(dict.fromkeys(s for m in members for s in m["used_skills"])),
+            "models": list(dict.fromkeys(n for m in members for n in m.get("models", []))),
             "used_skill_versions": [s for m in members for s in m["used_skill_versions"]],
             "batches": [{k: m[k] for k in ("session_id", "title", "timestamp", "ingested_at", "num_turns")}
                         for m in members],

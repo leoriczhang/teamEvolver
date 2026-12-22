@@ -81,7 +81,7 @@ def create_app(
         router = module.create_router(services, lifecycle=lifecycle, **options)
         if module_path == "team_replay.api":
             from team_skills.api.store_scope import install
-            install(router, services)
+            install(router, services, only={("POST", "/api/datasets/{dataset_id}/runs")})
         _reject_duplicate_routes(router, module_path, seen)
         app.include_router(router)
 
@@ -115,7 +115,6 @@ def _wire_domain_contracts(services):
         return
     from team_memory.changes import read_change
     from team_replay.commands import enqueue
-    from team_replay.config import run_options
     from team_replay.handlers import run as replay_handler
     from team_replay.repository import ReplayRepository
     from team_skills.library.frontmatter import parse_skill_md_text
@@ -136,15 +135,9 @@ def _wire_domain_contracts(services):
 
     async def accept_replay(spec, raw, tenant):
         async with services.tx.tenant_tx(tenant) as conn:
-            record = await enqueue(conn, services, tenant_id=tenant, domain="memory",
-                                   run_id=spec.run_id, subject_id=spec.subject_id, request=raw, spec=spec,
-                                   options=run_options({k: raw[k] for k in
-                                                        ("timeout_seconds", "max_interactions") if k in raw}))
-            await conn.execute(
-                f"UPDATE {services.tx.pool.schema}.worker_tasks SET kind='memory.replay' WHERE task_id=$1",
-                spec.run_id,
-            )
-        return record
+            return await enqueue(conn, services, tenant_id=tenant, domain="memory", task_kind="memory.replay",
+                                 run_id=spec.run_id, subject_id=spec.subject_id, request=raw, spec=spec,
+                                 options={k: raw[k] for k in ("timeout_seconds", "max_interactions") if k in raw})
 
     async def list_replays(tenant, change_id, limit):
         async with services.tx.tenant_tx(tenant) as conn:
@@ -457,7 +450,7 @@ def _scheduled_tasks(services):
     from team_ma.schedule import tick as ma_tick
     from team_memory.schedule import memory_tick
     from team_replay.datasets.schedule import dataset_synthesis_tick
-    from team_skills.evolution.schedule import evolution_tick, experience_tick
+    from team_skills.evolution.schedule import evolution_tick, experience_tick, team_catalog_tick
     from team_skills.evolution.source_datasets import candidate_source_tick
     from team_skills.reports.snapshot import daily_report_tick
 
@@ -468,6 +461,7 @@ def _scheduled_tasks(services):
         ("skill_daily_report", lambda tenant: daily_report_tick(services, tenant_id=tenant)),
         ("datasource_schedule", lambda tenant: enqueue_due(services, tenant)),
         ("skill_evolution", lambda tenant: evolution_tick(services, tenant_id=tenant)),
+        ("team_skill_catalog", lambda tenant: team_catalog_tick(services, tenant_id=tenant)),
         ("skill_experience", lambda tenant: experience_tick(services, tenant_id=tenant)),
         ("dataset_synthesis", lambda tenant: dataset_synthesis_tick(services, tenant_id=tenant)),
         ("candidate_source_synthesis", lambda tenant: candidate_source_tick(services, tenant_id=tenant)),

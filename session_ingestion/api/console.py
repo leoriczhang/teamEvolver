@@ -15,7 +15,7 @@ from teamEvolver.tenants.registry import current_tenant_id
 
 from ..conversation_page import combine, conversation_page
 from ..identifiers import tenant_user_session_id
-from ..projections import session_list_meta
+from ..projections import session_list_meta, session_models, turn_models
 from ..repository import SessionIngestionRepository
 from ..skill_versions import session_skill_versions, snapshot_skill_ids
 from ..stage_projection import STAGE_ORDER, stage_result
@@ -151,7 +151,8 @@ def create_router(services):
             content_ref = item.get("content_ref", "")
             title = str(item["meta"].get("title") or "").strip()
             missing_title = not title and item["meta"].get("title_projection_empty") is not True
-            if content_ref and (missing_title or item["meta"].get("skill_versions_revision") != 1):
+            if content_ref and (missing_title or item["meta"].get("skill_versions_revision") != 1
+                                or "models" not in item["meta"]):
                 try:
                     async with semaphore:
                         session = await asyncio.to_thread(services.extras["session_payloads"].get_session, content_ref)
@@ -169,6 +170,7 @@ def create_router(services):
                         user_alias=item["meta"].get("user_display_name") or item["user_id"],
                         status="archived", timestamp=item["business_time"],
                         num_turns=item["meta"].get("num_turns"),
+                        models=item["meta"].get("models") or [],
                         used_skills=item["meta"].get("used_skills") or [],
                         available_skills=item["meta"].get("available_skills"),
                         used_skill_versions=item["meta"].get("used_skill_versions") or [],
@@ -261,6 +263,7 @@ def create_router(services):
                  if name_reader else {})
         return {
             **session, "user_id": row["user_id"],
+            "turns": [{**t, "models": turn_models(t)} for t in turns if isinstance(t, dict)],
             "skill_versions": session_skill_versions(session, names, meta=meta),
             "user_alias": meta.get("user_display_name") or row["user_id"],
             "meta": meta, "judge": json.loads(row["judge"]),
@@ -269,6 +272,7 @@ def create_router(services):
                 "title": meta.get("title") or session.get("title") or session_id,
                 "user_alias": meta.get("user_display_name") or row["user_id"] or session.get("user_alias"),
                 "status": "archived", "num_turns": len(turns),
+                "models": session_models(session),
             },
             "business_time": row["business_time"], "ingested_at": row["ingested_at"],
         }

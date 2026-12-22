@@ -18,8 +18,8 @@ MAX_BYTES = 8192
 
 def tenant_key(raw):
     key = raw.strip()
-    if len(raw) > 512 or not re.fullmatch(r"tevt_[A-Za-z0-9_-]+", key):
-        raise ClientError("Use the current TE tenant Key starting with tevt_")
+    if len(raw) > 512 or not re.fullmatch(r"tevt_[A-Za-z0-9_-]+|tevc_[A-Za-z0-9_-]{43}", key):
+        raise ClientError("Use a TE personal Key (tevc_) or tenant Key (tevt_)")
     return key
 
 

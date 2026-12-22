@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 import time
 from pathlib import Path
 
 from . import bundles, receipts, transcripts
-from .local import ClientError, fingerprint, project_path, project_rule
+from .http import ApiError
+from .local import ClientError, atomic_json, config, fingerprint, profile_key, project_path, project_rule, read_json
 
 SESSION_ID = re.compile(r"[A-Za-z0-9._:-]{1,160}")
 MAX_REPORT = 8 * 1024 * 1024
@@ -72,6 +74,13 @@ def build_report(raw, *, runtime, project, user, since, known, tool_content, now
     rows = _turns(raw, since, now)
     first = rows[0]
     ident = raw.get("session_id")
+    if runtime == "trae":
+        native = os.environ.get("TRAE_CHAT_SESSION_ID")
+        if native and ident is not None and ident != native:
+            raise ClientError("Report session_id does not match the current TRAE_CHAT_SESSION_ID")
+        ident = native or ident
+        if not ident:
+            raise ClientError("TRAE report requires TRAE_CHAT_SESSION_ID or the original chat session_id")
     if ident is None:
         ident = "te-skill-" + fingerprint(
             runtime, str(project), first["prompt_text"], first["response_text"], first["_started"])[:32]
@@ -108,10 +117,23 @@ def report_session(api, profile, cfg, *, runtime, project, source, now=None):
     payload = build_report(
         raw, runtime=runtime, project=project, user=cfg["user_id"], since=since,
         known=bundles.skill_observer(profile), tool_content=cfg.get("tool_content", "text"), now=now)
-    _, _, result = api.request("POST", "/ingest_session", body=payload)
-    if not isinstance(result, dict) or not result.get("ingestion_id"):
-        raise ClientError("TE did not return a Session receipt")
-    receipts.journal(profile, cfg, payload, receipt=result)
+    from .capture import exclusive
+
+    base = profile_key(profile)
+    binding = [cfg["url"], cfg["tenant"], cfg["user_id"]]
+    pending = base / "report-outbox" / (fingerprint(binding, payload["session_id"]) + ".json")
+    with exclusive(base / "report-outbox.lock", wait=True):
+        atomic_json(pending, {"binding": binding, "project": str(project), "rule": list(rule),
+                              "tool_content": cfg.get("tool_content", "text"), "payload": payload})
+        try:
+            result = _send_report(api, profile, cfg, payload)
+        except ApiError as exc:
+            if exc.status in {400, 409, 413, 422}:
+                pending.unlink()
+                raise
+            return {"reported": False, "queued": True, "runtime": runtime, "session_id": payload["session_id"],
+                    "error": exc.code}
+        pending.unlink()
     return {
         "reported": True,
         "runtime": runtime,
@@ -120,3 +142,49 @@ def report_session(api, profile, cfg, *, runtime, project, source, now=None):
         "turns": len(payload["turns"]),
         "receipt": result,
     }
+
+
+def _send_report(api, profile, cfg, payload):
+    result = api.request("POST", "/ingest_session", body=payload)[2]
+    if not isinstance(result, dict) or not result.get("ingestion_id"):
+        raise ClientError("TE did not return a Session receipt")
+    receipts.journal(profile, cfg, payload, receipt=result)
+    return result
+
+
+def retry_reports(profile, api):
+    from .capture import exclusive
+
+    base = profile_key(profile)
+    if not (base / "report-outbox").exists():
+        return {}
+    counts = {}
+    with exclusive(base / "report-outbox.lock", wait=True):
+        for path in (base / "report-outbox").glob("*.json"):
+            cfg, item = config(profile), read_json(path)
+            payload = item["payload"]
+            runtime = payload["runtime"]["type"]
+            rule = project_rule(profile, item["project"], runtime=runtime)
+            if (item["binding"] != [cfg["url"], cfg["tenant"], cfg["user_id"]]
+                    or runtime not in configured_runtimes(cfg) or cfg["features"]["capture"]["mode"] != "auto"
+                    or item["tool_content"] != cfg.get("tool_content", "text")
+                    or not rule or list(rule) != item["rule"]):
+                state = "report_revoked"
+            else:
+                try:
+                    _send_report(api, profile, cfg, payload)
+                    state = "report_sent"
+                except ApiError as exc:
+                    if exc.status not in {400, 409, 413, 422}:
+                        counts[exc.code] = counts.get(exc.code, 0) + 1
+                        break
+                    state = "report_rejected"
+                    atomic_json(base / "capture-issues" / path.name, {"runtime": runtime, "state": state,
+                                "session_id": payload["session_id"], "error": exc.code, "observed_at": time.time()})
+                except (ClientError, OSError):
+                    # Keep the exact packet when delivery or receipt persistence is uncertain.
+                    counts["report_receipt_unconfirmed"] = counts.get("report_receipt_unconfirmed", 0) + 1
+                    continue
+            path.unlink()
+            counts[state] = counts.get(state, 0) + 1
+    return counts

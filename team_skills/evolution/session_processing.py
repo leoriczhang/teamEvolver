@@ -126,35 +126,3 @@ def supports_method(method, ids, sources):
         "min_group_users": method.get("min_users", 0),
     })
     return counts["sessions"] >= counts["min_sessions"] and counts["users"] >= counts["min_users"]
-
-
-def replay_cases(sessions: list[dict]) -> list[dict]:
-    cases = []
-    for session in sessions:
-        context = session.get("runtime_context") or {}
-        if context.get("candidate_job_id"):
-            continue
-        for turn in session.get("turns") or []:
-            if not turn.get("prompt_text") or not turn.get("response_text"):
-                continue
-            cases.append({
-                "case_id": f"{session['session_id']}:{int(turn.get('turn_num') or 0)}",
-                "query": str(turn["prompt_text"])[:3000], "skill_ids": [],
-                "checks": [{"id": "R01", "kind": "output", "text": str(turn["prompt_text"])[:3000]}],
-                "materials": [], "provenance": {
-                    "session_id": session["session_id"], "turn_num": int(turn.get("turn_num") or 0),
-                    "session_snapshot": {
-                        key: copy.deepcopy(session[key])
-                        for key in ("session_id", "turns", "runtime", "runtime_context", "source")
-                        if key in session
-                    },
-                    "source_runtime": copy.deepcopy(session.get("runtime") or {"type": session.get("source", "")}),
-                    "source_runtime_context": copy.deepcopy(context),
-                    "evidence_window": session.get("_evidence_window") or "recent",
-                },
-                "replay": {"progressive_disclosure": {"batch_size": 4}},
-                "metadata": {"evaluation_profile": str(context.get("evaluation_profile") or "")},
-            })
-            if len(cases) == 6:
-                return cases
-    return cases

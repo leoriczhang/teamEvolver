@@ -10,6 +10,8 @@ Install `te` and the `te-connect` Skill on the Agent's execution host. The centr
 
 ## 2. Install and configure the Skill with the guided wizard
 
+**Members:** Select your tenant and open **Workspace → My Agents** (我的 Agent). Download the bundled Skill and generate a personal Key. In the local configuration wizard enter the TE address, tenant ID, Agent user ID and personal Key shown on the page. Select runtimes, save, then refresh the connected list to verify your machine and runtimes. The Key is valid for 90 days, is bound to your tenant and user, and can be revoked on the same page. The Integration Center tenant Key flow below is for administrators.
+
 Use `te-connect.zip` to get both the Skill and its client without installing a separate CLI, changing `PATH`, or installing TE server dependencies. The execution host needs Python 3.10+. The offline `app.tar` release includes the ZIP, or you can build it from the TE repository:
 
 ```bash

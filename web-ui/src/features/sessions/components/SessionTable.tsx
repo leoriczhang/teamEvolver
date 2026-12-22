@@ -181,6 +181,9 @@ export default function SessionTable({
           <div className="mono mt-1 max-w-[360px] truncate text-[11px] text-muted-foreground">
             {sid}
           </div>
+          <div className="mt-1 max-w-[360px] break-words text-xs text-muted-foreground">
+            模型：{r.models?.join("、") || "未记录"}
+          </div>
           {r.meta?.client_source_id && <details className="mt-1 text-xs text-muted-foreground">
             <summary className="cursor-pointer">在原电脑核对缺失轮次</summary>
             <code className="block max-w-[360px] select-all break-all">te session reconcile --source-id {r.meta.client_source_id}</code>

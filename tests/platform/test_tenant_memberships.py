@@ -271,14 +271,18 @@ def test_set_status_disables_and_rotate_default_is_reserved(root: TestClient):
 
 def test_tenant_config_cas_and_unknown_key_rejected(root: TestClient, registry: FakeRegistry):
     h = {"X-Tenant-Id": "alpha"}
-    ok = root.put("/api/tenants/alpha/config", json={"overrides": {"max_evolve_per_day": 10}}, headers=h)
+    ok = root.put("/api/tenants/alpha/config", json={"overrides": {"llm_model_id": "test-model"}}, headers=h)
     assert ok.status_code == 200, ok.text
-    assert registry.get("alpha").config_overrides["max_evolve_per_day"] == 10
+    assert registry.get("alpha").config_overrides["llm_model_id"] == "test-model"
     # Unknown key is refused, never silently ignored.
     assert root.put("/api/tenants/alpha/config", json={"overrides": {"bogus": 1}}, headers=h).status_code == 400
     # A null value deletes the key (merge semantics).
-    root.put("/api/tenants/alpha/config", json={"overrides": {"max_evolve_per_day": None}}, headers=h)
-    assert "max_evolve_per_day" not in registry.get("alpha").config_overrides
+    root.put("/api/tenants/alpha/config", json={"overrides": {"llm_model_id": None}}, headers=h)
+    assert "llm_model_id" not in registry.get("alpha").config_overrides
+    editable = root.get("/api/tenants/alpha/config", headers=h).json()["editable_keys"]
+    for retired in ("max_concurrent_sessions", "max_evolve_per_day"):
+        assert retired not in editable
+        assert root.put("/api/tenants/alpha/config", json={"overrides": {retired: 1}}, headers=h).status_code == 400
 
 
 def test_tenant_config_redacts_secrets(root: TestClient, registry: FakeRegistry):
@@ -325,13 +329,13 @@ def test_roles_are_per_tenant_and_rechecked_every_request(app, root: TestClient,
     # tenant_admin on alpha may manage; member on beta may not; no membership on default.
     assert (
         alice.put(
-            "/api/tenants/alpha/config", json={"overrides": {"max_evolve_per_day": 1}}, headers={"X-Tenant-Id": "alpha"}
+            "/api/tenants/alpha/config", json={"overrides": {"llm_model_id": "test"}}, headers={"X-Tenant-Id": "alpha"}
         ).status_code
         == 200
     )
     assert (
         alice.put(
-            "/api/tenants/beta/config", json={"overrides": {"max_evolve_per_day": 1}}, headers={"X-Tenant-Id": "beta"}
+            "/api/tenants/beta/config", json={"overrides": {"llm_model_id": "test"}}, headers={"X-Tenant-Id": "beta"}
         ).status_code
         == 403
     )

@@ -19,7 +19,6 @@ beforeEach(() => {
   vi.mocked(api).mockImplementation(async path => {
     if (path === "/api/tenants") return { mode: "postgres", tenants: [] };
     if (path.endsWith("/members")) return { members: [] };
-    if (path.endsWith("/config")) return { config_overrides: {} };
     if (path.endsWith("/runtime-config")) return runtime;
     return { agent_token: "tevt_retained", available: true };
   });
@@ -39,7 +38,6 @@ it("imports the original legacy Key without rotation", async () => {
   vi.mocked(api).mockImplementation(async (path, request) => {
     if (path === "/api/tenants") return { mode: "postgres", tenants: [] };
     if (path.endsWith("/members")) return { members: [] };
-    if (path.endsWith("/config")) return { config_overrides: {} };
     if (path.endsWith("/runtime-config")) return runtime;
     return request?.method === "PUT"
       ? { agent_token: "tevt_original", available: true } : { agent_token: null, available: false };
@@ -67,4 +65,6 @@ it("lets tenant administrators save their own execution capacity", async () => {
   expect(JSON.parse(String(write[1]?.body))).toMatchObject({
     expected_revision: 3, config: { analysis_concurrency: 4, llm_rpm: 900, llm_tpm: 2_000_000 },
   });
+  expect(screen.queryByText("租户运行配额")).toBeNull();
+  expect(vi.mocked(api).mock.calls.some(([path]) => path.endsWith("/config"))).toBe(false);
 });

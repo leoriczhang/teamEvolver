@@ -103,7 +103,7 @@ pass the Key as an argument.
 | TE address | The plaintext `TE_URL` from the console, for example `https://te.example.com:52010` |
 | Tenant ID | The plaintext `TE_TENANT` from the console |
 | Agent user ID | Leave empty to use the local username, or enter a stable ID; saving with a valid tenant Key automatically registers or links this user in the tenant and makes them a member, with no administrator pre-registration required |
-| Tenant Key | The current `tevt_` Key; leave empty to reuse the saved Key when the identity/TE address is unchanged |
+| Connection Key | A `tevc_` personal Key from My Agents (use the console user ID), or a `tevt_` tenant Key. Leave empty to reuse the saved Key when the identity and TE address are unchanged. |
 | TE console password (optional) | 8–128 characters; sets the console login password only when the user is newly self-registered, ignored for an existing account |
 | Runtimes | Multi-select: Codex and Claude Code use native Hooks. DeepSeek Harness, Trae, WorkBuddy and 豆包工作 use Skill-triggered reporting. DeepSeek Harness also supports plain-JSONL watching. |
 | Session reporting | `off` (manual reporting only), `manual`, or `auto` |
@@ -137,6 +137,34 @@ as defaults and updates the same profile, including URL/identity/runtime
 changes; use `--profile` to keep a separate TE connection profile.
 
 ## After setup
+
+Verify delivery with one new, ordinary task in an authorized project: find its
+receipt via `te capture recent`, then run `te session status EXTERNAL_ID` and
+check for `archived`. Test without asking the Agent to report. A missing
+receipt, a locally queued report, server acceptance and archival are different
+states. Use `te doctor` for the worker's last poll and `te capture gaps` for
+recorded issues; neither proves an event actually fired.
+
+- Codex, Claude Code, Cursor, Qoder, ZCode and Kimi Code: use the native hooks.
+  OpenCode, Hermes and Pi: use the plugin/extension described above. The
+  worker retries captured events; it cannot recreate a plugin event never emitted.
+- DeepSeek Harness: for unattended delivery, explicitly select its dedicated
+  plain JSONL export directory with `te capture source-root --runtime deepseek-harness DIR`.
+  Both project and global authorization are supported. Without an export root
+  the adapter relies on Skill reporting.
+- TRAE and WorkBuddy code projects: automatic setup installs a user-level
+  completion rule. For ordinary [WorkBuddy projects](https://www.workbuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Project),
+  put the completion instruction from the wizard in the project instructions.
+- 豆包工作: save the wizard's completion instruction in [工作任务偏好指令](https://www.doubao.com/work/docs/zh-cn/articles/223261648434-configure-app)
+  and run the task on the local computer with the configured profile.
+- 千问办公: TE's personal integration uses the imported Skill. [Enterprise HTTP hooks](https://help.aliyun.com/zh/qwenwork/hooks)
+  require administrator configuration and a receiving service; installing TE
+  does not connect them. For guaranteed end events, a separate enterprise
+  integration is required.
+
+Once `session report` has queued a segment, the worker can retry the same
+redacted payload after an outage. `queued: true` is not a receipt. Do not
+resubmit it as a new segment. Revoking authorization prevents the retry.
 
 - Run `te status` (or `python3 .../te.pyz status`) to inspect enabled
   capabilities, scopes, authorized projects, and `installed_team_skills`

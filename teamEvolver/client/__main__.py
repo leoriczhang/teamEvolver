@@ -71,7 +71,7 @@ def tenant_key(a):
     if a.key_stdin:
         raw = sys.stdin.read(513)
     elif sys.stdin.isatty():
-        raw = getpass.getpass("TE tenant Key (tevt_): ")
+        raw = getpass.getpass("TE personal or tenant Key: ")
     else:
         raise ClientError("Provide the tenant Key via private --key-stdin or run setup in your terminal")
     return clipboard.tenant_key(raw)
@@ -162,7 +162,8 @@ def setup(a):
             url, tenant, certificate, _ = onboarding.target_for(a, previous)
             require_ready(url, tenant, certificate)
     credential = read_json(base / "credential.json", {})
-    reuse = bool(previous and credential.get("token", "").startswith("tevt_") and not (a.key_stdin or a.clipboard))
+    reuse = bool(previous and credential.get("token", "").startswith(("tevt_", "tevc_"))
+                 and not (a.key_stdin or a.clipboard))
     if reuse:
         try:
             verify_client(a.profile, {**previous, "certificate_pem": certificate})
@@ -254,7 +255,8 @@ def doctor(a, cfg):
             "runtime_projects": runtime_capture_policy(a.profile), "tool_content": cfg.get("tool_content", "text"),
             "pending_markers": len(list((base / "capture-inbox").glob("*.json"))),
             "capture_status": read_json(base / "capture-status.json", {}),
-            "credential_type": "tenant_key" if tenant_key_configured else "legacy_client",
+            "pending_skill_reports": sum(1 for _ in (base / "report-outbox").glob("*.json")),
+            "credential_type": "tenant_key" if tenant_key_configured else "personal_key",
             "expires_at": None if tenant_key_configured else cfg.get("expires_at"),
             "context": context, "runtime_adapters": {
                 "codex": "hooks-or-skill-report", "claude-code": "hooks-or-skill-report",
@@ -484,7 +486,7 @@ def status(a):
         "authorized_projects": capture_policy(a.profile),
         "runtime_projects": runtime_capture_policy(a.profile),
         "global_capture": capture_global_policy(a.profile),
-        "credential_type": "tenant_key" if credential.get("token", "").startswith("tevt_") else "legacy_client",
+        "credential_type": "tenant_key" if credential.get("token", "").startswith("tevt_") else "personal_key",
     }
 
 

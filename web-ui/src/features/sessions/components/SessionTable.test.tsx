@@ -30,6 +30,7 @@ test("shows the conversation title as the primary label and keeps Session ID as 
     <SessionTable
       rows={[{
         session_id: "session_123456",
+        models: ["model-a", "model-b"],
         title: "解释缓存命中后为什么不访问数据库",
         user_alias: "operator",
       }]}
@@ -38,6 +39,7 @@ test("shows the conversation title as the primary label and keeps Session ID as 
 
   expect(screen.getByText("解释缓存命中后为什么不访问数据库")).toBeTruthy();
   expect(screen.getByText("session_123456").className).toContain("mono");
+  expect(screen.getByText("模型：model-a、model-b")).toBeTruthy();
 });
 
 test("distinguishes actual Skill use from the configured catalog", () => {

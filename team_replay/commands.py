@@ -9,7 +9,7 @@ from .repository import ReplayRepository
 
 
 async def enqueue(conn, services, *, tenant_id, domain, run_id, subject_id, request, spec=None,
-                  dataset=None, options=None, operation="run"):
+                  dataset=None, options=None, operation="run", task_kind=None):
     repo = ReplayRepository(services.tx)
     config = await load_replay_config(services.extras["config_repo"], conn)
     if operation == "run":
@@ -41,7 +41,8 @@ async def enqueue(conn, services, *, tenant_id, domain, run_id, subject_id, requ
     )
     if created:
         await services.tasks.enqueue(
-            conn, tenant_id=tenant_id, task_id=run_id, kind="dataset.run" if domain == "dataset" else "replay.run",
+            conn, tenant_id=tenant_id, task_id=run_id,
+            kind=task_kind or ("dataset.run" if domain == "dataset" else "replay.run"),
             subject_type=domain + "_replay", subject_id=subject_id, payload_ref=run_id,
             payload_hash=record["input_hash"], config_revision=config.revision,
             adapter_revision=binding["revision"] if binding else 0, dedupe_key=run_id,

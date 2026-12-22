@@ -21,6 +21,18 @@ async def active_cycle(conn, schema):
         "AND c.payload->>'operation' IS NULL ORDER BY t.created_at,t.task_id LIMIT 1", list(_ACTIVE))
 
 
+async def team_catalog_tick(services, *, tenant_id: str) -> dict:
+    """Review changed team routing independently of Session evidence and MA ranges."""
+    from .consolidation import schedule_review
+
+    async with services.tx.tenant_tx(tenant_id) as conn:
+        config = await load_skills_config(services.extras["config_repo"], conn)
+        if config.get("evolution_trigger_mode") != "automatic":
+            return {"state": "manual"}
+        await lock_key(conn, tenant_id, "team-skill-catalog")
+        return await schedule_review(conn, services, tenant_id, config)
+
+
 async def experience_tick(services, *, tenant_id: str) -> dict:
     """Dispatch eligible archives independently of evolution's queue and evidence thresholds."""
     async with services.tx.tenant_tx(tenant_id) as conn:
@@ -80,6 +92,7 @@ async def evolution_tick(services, *, tenant_id: str) -> dict:
         if latest is not None and (now - latest).total_seconds() < interval:
             return {"state": "waiting"}
         connection_id = ""
+        recall = None
         if ranges := config.get("ma_evidence_ranges"):
             from .evidence_range import range_inputs
             repo = EvolutionRepository(services.tx)
@@ -102,15 +115,18 @@ async def evolution_tick(services, *, tenant_id: str) -> dict:
                 or (int(counts["users"] or 0) < min_users
                     and int(counts["anonymous_ma_sessions"] or 0) < max(2, min_sessions))
             ):
-                from .consolidation import schedule_review
-                return await schedule_review(conn, services, tenant_id, config)
-        command_id = "evolve:auto:" + uuid4().hex
-        request = {"session_ids": []}
+                from .consumed_history import recall_batch
+                if counts["sessions"]:
+                    recall = await recall_batch(conn, EvolutionRepository(services.tx), config, tenant_id)
+                if not recall:
+                    return {"state": "insufficient_sessions"}
+        command_id = recall[0] if recall else "evolve:auto:" + uuid4().hex
+        request = {"session_ids": [], **({"history_recall": recall[1]} if recall else {})}
         command, _ = await enqueue_command(
             conn, services, tenant_id=tenant_id, command_id=command_id,
             kind="skill.evolve", request=request,
             payload={
-                "session_ids": [], "actor": "scheduler", "config": config.config,
+                **request, "actor": "scheduler", "config": config.config,
                 "config_revision": config.revision, "accepted_at": now.isoformat(),
                 **({"connection_id": connection_id} if connection_id else {}),
             },

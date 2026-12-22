@@ -525,22 +525,26 @@ def _register_agent_user_routes(router: APIRouter, config, effective_config) -> 
 
     @router.post(
         "/internal/agents/users/register",
-        summary="用租户 Key 自助注册 Agent 用户",
+        summary="登记本人 Agent，或用租户 Key 自助注册用户",
         description=(
-            "使用 tevt_ 租户 Key 为当前租户创建或关联一个普通用户并加入租户，"
+            "个人 Key 仅登记当前成员本人的设备；使用 tevt_ 租户 Key 可为当前租户创建或关联普通用户，"
             "无需管理员预先在控制台注册；已有成员关系不会重复创建，被停用的用户或成员关系会被拒绝。"
         ),
     )
     async def agent_register_user(body: dict[str, Any], request: Request):  # noqa: ANN202
         from ...security.agent_principal import normalize_user_id
 
-        if getattr(request.state, "tenant_source", "") != "token":
+        source = getattr(request.state, "tenant_source", "")
+        personal = source == "client"
+        if source not in {"token", "client"}:
             raise HTTPException(status_code=401, detail="TENANT_TOKEN_REQUIRED")
         raw_user = body.get("user_id") if isinstance(body, dict) else None
         try:
             user_id = normalize_user_id(raw_user)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if personal and (user_id != request.state.agent_user_id or body.get("password")):
+            raise HTTPException(403, "CLIENT_IDENTITY_REQUIRED")
         if _slug(user_id) != user_id:
             raise HTTPException(status_code=400, detail="USER_ID_INVALID")
         display_name = str(body.get("display_name") or user_id).strip()[:160] or user_id
@@ -566,10 +570,14 @@ def _register_agent_user_routes(router: APIRouter, config, effective_config) -> 
         def merged_connections(existing: dict[str, Any] | None) -> list[dict[str, Any]]:
             current: dict[tuple[str, str], dict[str, Any]] = {}
             legacy: list[dict[str, Any]] = []
+            other = []
             for item in (existing or {}).get("agent_connections") or []:
                 if not isinstance(item, dict) or not item.get("runtime"):
                     continue
                 row = dict(item)
+                if row.get("tenant_id") != tenant_id:
+                    other.append(row)
+                    continue
                 row_machine = str(row.get("machine") or "").strip()
                 if row_machine:
                     current[(str(row.get("runtime")), row_machine)] = row
@@ -587,6 +595,7 @@ def _register_agent_user_routes(router: APIRouter, config, effective_config) -> 
                         break
                 old = old or {}
                 current[(runtime, machine)] = {
+                    "tenant_id": tenant_id,
                     "runtime": runtime,
                     "username": connection_username,
                     "machine": machine,
@@ -594,7 +603,7 @@ def _register_agent_user_routes(router: APIRouter, config, effective_config) -> 
                     "connected_at": old.get("connected_at") or now,
                     "last_seen_at": now,
                 }
-            return list(current.values()) + legacy
+            return list(current.values()) + legacy + other
 
         def ensure_account(data):
             for existing in data.get("users") or []:
@@ -608,6 +617,8 @@ def _register_agent_user_routes(router: APIRouter, config, effective_config) -> 
                             config=cfg,
                         )
                     return existing, False
+            if personal:
+                raise HTTPException(403, "ACTIVE_MEMBER_REQUIRED")
             payload = {"id": user_id, "display_name": display_name, "role": "user",
                        "agent_connections": merged_connections(None)}
             if password:
@@ -615,19 +626,21 @@ def _register_agent_user_routes(router: APIRouter, config, effective_config) -> 
             user = _upsert_user(data, payload, config=cfg)
             return user, True
 
+        memberships = await asyncio.to_thread(store.memberships, user_id=user_id, tenant_id=tenant_id)
+        has_membership = any(str(item.get("status") or "") == "active" for item in memberships)
+        if not has_membership and (personal or memberships):
+            raise HTTPException(403, "MEMBERSHIP_DISABLED")
         user, created = await asyncio.to_thread(
             store.edit_users, ensure_account, actor="agent-self-register",
             action="user.agent_register",
         )
-        memberships = await asyncio.to_thread(store.memberships, user_id=user_id, tenant_id=tenant_id)
-        if any(str(item.get("status") or "") == "active" for item in memberships):
+        if has_membership:
             membership_created = False
-        elif memberships:
-            raise HTTPException(status_code=403, detail="MEMBERSHIP_DISABLED")
         else:
             await asyncio.to_thread(store.set_member, tenant_id, user_id, "member", "active", "agent-self-register")
             membership_created = True
         public = _public_user(user, cfg)
+        public["agent_connections"] = [c for c in public["agent_connections"] if c.get("tenant_id") == tenant_id]
         return JSONResponse(content={
             "registered": True,
             "created": created,
@@ -643,7 +656,9 @@ def _register_agent_user_routes(router: APIRouter, config, effective_config) -> 
         summary="列出已接入的 Coding Agents",
         description="返回当前租户的接入 Agent 概况：Runtime 类型、用户名、项目和最近配置时间，不包含凭据或会话内容。",
     )
-    async def api_agent_connections(request: Request):  # noqa: ANN202
+    async def api_agent_connections(
+        request: Request, mine: bool = Query(False, description="只列出本人在当前租户登记的 Agent"),
+    ):
         tenant_id = current_tenant_id()
         store = IdentityStore(config)
         memberships = await asyncio.to_thread(store.memberships, tenant_id=tenant_id)
@@ -654,7 +669,7 @@ def _register_agent_user_routes(router: APIRouter, config, effective_config) -> 
         }
         data = await asyncio.to_thread(store.load_registry)
         actor = _request_user(request)
-        view_all = is_platform_admin(actor) or _is_admin_request(request)
+        view_all = not mine and (is_platform_admin(actor) or _is_admin_request(request))
         agents = []
         for user in data.get("users") or []:
             uid = str(user.get("id") or "")
@@ -662,8 +677,22 @@ def _register_agent_user_routes(router: APIRouter, config, effective_config) -> 
                 continue
             if not view_all and uid != str(actor.get("id") or ""):
                 continue
-            for connection in user.get("agent_connections") or []:
+            # Historical records have no tenant attribution. Show them only where
+            # membership history unambiguously identifies a single tenant.
+            legacy_visible = False
+            if any(isinstance(c, dict) and not c.get("tenant_id") for c in user.get("agent_connections") or []):
+                historical = await asyncio.to_thread(store.memberships, user_id=uid)
+                legacy_visible = {m.get("tenant_id") for m in historical} == {tenant_id}
+            connections = user.get("agent_connections") or []
+            attributed = {(c.get("runtime"), c.get("machine")) for c in connections
+                          if isinstance(c, dict) and c.get("tenant_id") == tenant_id}
+            for connection in connections:
                 if not isinstance(connection, dict) or not connection.get("runtime"):
+                    continue
+                if connection.get("tenant_id"):
+                    if connection["tenant_id"] != tenant_id:
+                        continue
+                elif not legacy_visible or (connection["runtime"], connection.get("machine")) in attributed:
                     continue
                 agents.append({
                     "user_id": uid,

@@ -302,6 +302,7 @@ function DetailBody({ d, archiveId }: { d: SessionDetail | null; archiveId: stri
           <StatusBadge status={summary.status} />
           <span className="text-muted-foreground">·</span>
           <span>{summary.num_turns != null ? summary.num_turns : "-"} 轮</span>
+          <span className="break-all">会话模型：{summary.models?.join("、") || "未记录"}</span>
         </div>
         {identity.some(([, value]) => value) && (
           <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
@@ -369,11 +370,12 @@ function DetailBody({ d, archiveId }: { d: SessionDetail | null; archiveId: stri
                 className="relative min-w-0 rounded-lg border border-border bg-background p-4 pl-5"
               >
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-accent-soft text-[11px] font-bold text-accent">
                       {t.turn_num != null ? t.turn_num : "?"}
                     </span>
                     <span className="text-xs font-semibold">第 {t.turn_num != null ? t.turn_num : "?"} 轮</span>
+                    <span className="break-all text-xs text-muted-foreground">调用模型：{t.models?.join("、") || "未记录"}</span>
                     {t.archive_sources?.map((ref, j) => <a key={`${ref.session_id}:${ref.turn_num}`}
                       href={`?${new URLSearchParams({view:"dashboard",tenant:getActiveTenantId(),session_ref:ref.session_id})}`}
                       target="_blank" rel="noopener noreferrer" className="link text-xs">

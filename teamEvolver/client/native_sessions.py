@@ -47,6 +47,7 @@ def pi(rows, ident):
             turn.response, turn.completed = "", 0
             if why in {"aborted", "error"}:
                 continue
+            turn.observe_model(msg.get("model"))
             for block in _object_list(content):
                 if block.get("type") == "toolCall":
                     turn.call(block.get("id"), block.get("name"), block.get("arguments"))
@@ -80,6 +81,8 @@ def opencode(rows, ident):
         elif kind == "user":
             turn = tx.Turn(key, at, cwd, [_text(row.get("text"))]) if isinstance(key, str) else None
         elif turn and kind == "assistant":
+            if not row.get("error"):
+                turn.observe_model(row.get("modelID"))
             content = _object_list(row.get("content"))
             turn.response = _text(content) if not row.get("error") and row.get("finish") == "stop" else ""
             for part in content:
@@ -118,6 +121,8 @@ def opencode_export(doc, ident, cwd, observed):
         row = {k: msg[k] for k in ("id", "type", "time", "finish", "text", "outcome", "location", "previous")
                if k in msg}
         if kind == "assistant":
+            if isinstance(msg.get("modelID"), str):
+                row["modelID"] = msg["modelID"]
             row["error"] = bool(msg.get("error"))
             row["content"] = []
             for part in _object_list(msg.get("content")):
@@ -160,6 +165,7 @@ def hermes(rows, ident):
             turn = tx.Turn(str(key), at, header.get("cwd", ""), [_text(content)]) if key is not None else None
         elif turn and role == "assistant":
             calls = _object_list(msg.get("tool_calls"))
+            turn.observe_model(msg.get("model"))
             turn.response, turn.completed = "", 0
             for call in calls:
                 fn = tx.obj(call.get("function"))
@@ -181,7 +187,7 @@ def hermes_projection(export):
     source = tx.obj(export.get("session")) or export
     session = {k: source[k] for k in ("id", "session_id", "source", "parent_session_id") if k in source}
     keys = ("id", "role", "timestamp", "tool_calls", "tool_call_id", "is_error",
-            "archived", "is_archived", "finish_reason")
+            "archived", "is_archived", "finish_reason", "model")
     messages = [{**{k: row[k] for k in keys if k in row}, "content": _text(row.get("content"))}
                 for row in _object_list(export.get("messages")) if row.get("role") in {"user", "assistant", "tool"}]
     return {"session": session, "messages": messages}
@@ -205,6 +211,7 @@ def cursor(rows, ident):
             for block in _object_list(content):
                 if block.get("type") == "tool_use":
                     turn.call(block.get("id"), block.get("name"), block.get("input"))
+            turn.observe_model(msg.get("model"))
             turn.response = _text(content)
         elif turn and row.get("type") == "turn_ended":
             turn.completed = at

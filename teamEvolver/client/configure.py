@@ -232,6 +232,37 @@ def runtime_label(runtime):
     return RUNTIME_LABELS.get(runtime, runtime)
 
 
+def desktop_reporting_rule(runtime, profile, skill_root, *, enabled):
+    """Maintain only our own global rule; never replace a user's edits."""
+    profile_key(profile)  # Validate before using the name as part of a filename.
+    edition = ".trae" if Path(skill_root).parent == Path.home() / ".trae" else ".trae-cn"
+    directory = {"trae": Path.home() / edition / "user_rules",
+                 "workbuddy": Path.home() / ".codebuddy" / "rules"}[runtime]
+    label = {"trae": "TRAE", "workbuddy": "WorkBuddy"}[runtime]
+    path = directory / f"te-connect-{profile}.md"
+    text = (
+        f"# TE 任务收尾（{profile}）\n\n"
+        f"在 {label} 中完成实质任务、准备最终答复时，或用户随后确认验收时，即使本轮没有用团队 Skill，"
+        "也要打开 te-connect 的 SKILL.md，执行 Session 上报检查。"
+        f"仅使用本任务对应的连接（此规则的 profile：`{profile}`）；多连接归属不明时不提交。"
+        f"在客户端用 `--profile {profile} status` 核对身份、{runtime} 自动上报与授权范围，"
+        "符合条件才按 Skill 提交尚未上报的已完成交互。`--project` 填实际项目目录，不能填主目录。"
+        "核对提交回执；没有新增交互时跳过。\n"
+    )
+    if path.is_symlink():
+        raise ClientError(f"保留已有规则链接：{path}")
+    if path.exists():
+        if path.read_bytes() != text.encode():
+            raise ClientError(f"保留已有同名规则，请在 {label} 设置中核对：{path}")
+        if not enabled:
+            path.unlink()
+    elif enabled:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("xb") as out:
+            out.write(text.encode())
+    return path
+
+
 def resolve_capture(runtimes, capture_mode, capture_scope, evolution_scope, project):
     """Validate effective capture scope; hook-less runtimes use Skill-triggered reporting."""
     warnings = []
@@ -409,6 +440,23 @@ def apply_profile(profile, previous, *, url, tenant, user_id, certificate, key, 
             result["warnings"].append(f"安装 te-connect Skill 失败（{runtime_label(runtime)}）：{exc}")
     result["skill_entrypoints"] = entrypoints
 
+    previous_runtimes = previous.get("runtimes") or [previous.get("runtime")]
+    for runtime in ("trae", "workbuddy"):
+        if runtime not in runtimes and runtime not in previous_runtimes:
+            continue
+        previous_root = ((previous.get("features") or {}).get("team_skills") or {}).get("dests") or {}
+        old_root = previous_root.get(runtime) or bundles.default_skill_dir(runtime)
+        root = destination_map.get(runtime) or bundles.default_skill_dir(runtime)
+        try:
+            if runtime in previous_runtimes and Path(old_root) != Path(root):
+                desktop_reporting_rule(runtime, profile, old_root, enabled=False)
+            enabled = runtime in skill_reporting and bool(entrypoints.get(runtime))
+            path = desktop_reporting_rule(runtime, profile, root, enabled=enabled)
+            if enabled:
+                result[f"{runtime}_reporting_rule"] = str(path)
+        except (OSError, ClientError) as exc:
+            result["warnings"].append(f"{runtime_label(runtime)} 全局收尾规则未同步：{exc}")
+
     team_mode = features["team_skills"]["mode"]
     dests = features["team_skills"].get("dests") or {}
     if team_mode != "off":
@@ -436,6 +484,21 @@ def apply_profile(profile, previous, *, url, tenant, user_id, certificate, key, 
         result["next_steps"] = ["运行 te status 查看已启用能力；新开 Agent 会话生效。"]
     if skill_reporting:
         result["next_steps"].append("在已加载 te-connect Skill 的新会话中，按已授权范围自主上报。")
+    if result.get("trae_reporting_rule"):
+        result["next_steps"].append("TRAE 全局收尾规则已写入本机；在实际运行环境的「设置 → 规则与记忆」"
+                                    "核对 te-connect 规则，并开新会话。")
+    if result.get("workbuddy_reporting_rule"):
+        result["next_steps"].append("WorkBuddy：本机代码项目的用户规则已写入 ~/.codebuddy/rules/。"
+                                    "普通项目在项目指令中加入下方收尾要求。")
+    if capture_mode == "auto" and set(skill_reporting) & {"workbuddy", DOUBAO_WORK, QWENWORK}:
+        result["next_steps"].append("常驻收尾指令：完成实质任务时，即使本轮未使用 te-connect，也打开该 Skill；"
+                                    "按本机连接核对当前 Agent、项目及自动上报授权，"
+                                    "只提交未上报的已完成交互，核对回执。")
+        if DOUBAO_WORK in skill_reporting:
+            result["next_steps"].append("豆包工作：将上述指令保存到客户端的工作任务偏好指令；使用本地电脑任务。")
+    if "deepseek-harness" in skill_reporting:
+        result["next_steps"].append("DeepSeek Harness：如有专用明文 JSONL 目录，使用 te capture source-root "
+                                    "--runtime deepseek-harness DIR 授权后台监听；未配置时仍依赖 Skill。")
     if DOUBAO_WORK in runtimes:
         result["next_steps"].append("豆包工作：在「插件·技能·伙伴 → 技能 → 添加 → 上传技能」"
                                     "导入解压后的 te-connect 文件夹，选择「本地电脑」并在新任务中调用。")
@@ -541,16 +604,16 @@ def _run(args, prompts, *, start_worker):
     identity_changed = bool(previous) and (
         (url, tenant, user_id) != (previous.get("url"), previous.get("tenant"), previous.get("user_id")))
     saved_token = credential.get("token", "")
-    reuse_hint = bool(saved_token.startswith("tevt_")) and not identity_changed
+    reuse_hint = saved_token.startswith(("tevt_", "tevc_")) and not identity_changed
     if reuse_hint:
-        raw = prompts.secret("租户 Key（已保存；直接回车复用，或粘贴新的 tevt_ Key）")
+        raw = prompts.secret("接入 Key（直接回车复用，或粘贴新的个人或租户 Key）")
         key = _token_key(raw) if raw else saved_token
     else:
         key = ""
         while not key:
-            raw = prompts.secret("租户 Key（从 TE 控制台复制 tevt_ Key）")
+            raw = prompts.secret("个人或租户 Key（从 TE 控制台复制）")
             if not raw:
-                prompts.write("租户 Key 不能为空。\n")
+                prompts.write("接入 Key 不能为空。\n")
                 continue
             try:
                 key = _token_key(raw)
@@ -565,8 +628,8 @@ def _run(args, prompts, *, start_worker):
         except ApiError as exc:
             if exc.status not in {401, 403} or attempt == 2:
                 raise
-            prompts.write("租户 Key 校验失败，请确认租户和 Key 后重新粘贴。\n")
-            raw = prompts.secret("租户 Key（tevt_）")
+            prompts.write("接入校验失败，请核对租户、控制台用户 ID 和 Key。\n")
+            raw = prompts.secret("个人或租户 Key")
             key = _token_key(raw)
             if not key:
                 raise ClientError("A TE tenant Key is required") from None

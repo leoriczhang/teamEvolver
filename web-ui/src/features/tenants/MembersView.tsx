@@ -2,7 +2,7 @@ import { api } from "@/api/client";
 import { Panel } from "@/components/common";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { getTenantConfig,getTenantRuntimeConfig,getTenantToken,importTenantToken,listTenants,rotateTenantToken,updateTenantConfig,updateTenantRuntimeConfig,type TenantRuntimeResp } from "@/features/tenants/api/client";
+import { getTenantRuntimeConfig,getTenantToken,importTenantToken,listTenants,rotateTenantToken,updateTenantRuntimeConfig,type TenantRuntimeResp } from "@/features/tenants/api/client";
 import { RuntimeCapacityFields,validRuntimeCapacity } from "./RuntimeCapacityFields";
 import { toastErr,toastOk } from "@/lib/toast";
 import { Copy,KeyRound,RefreshCw,Save,UserCheck,UserPlus,UserX,X } from "lucide-react";
@@ -23,29 +23,23 @@ export default function MembersView({ active, tenantId, credentials = true }: {
   const [role, setRole] = useState<Member["role"]>("member");
   const [busy, setBusy] = useState(false);
   const [canRotate, setCanRotate] = useState(false);
-  const [canConfigure, setCanConfigure] = useState(false);
   const [token, setToken] = useState("");
   const [originalToken, setOriginalToken] = useState("");
   const [tokenNotice, setTokenNotice] = useState("");
-  const [concurrentLimit, setConcurrentLimit] = useState("");
-  const [dailyLimit, setDailyLimit] = useState("");
   const [runtime, setRuntime] = useState<TenantRuntimeResp | null>(null);
   const selectedTenant = useRef(tenantId);
   selectedTenant.current = tenantId;
   const base = `/api/tenants/${encodeURIComponent(tenantId)}/members`;
   const refresh = useCallback(async () => {
     try {
-      const [data, tenants, config] = await Promise.all([
-        api<{ members: Member[] }>(base), listTenants(), getTenantConfig(tenantId),
+      const [data, tenants] = await Promise.all([
+        api<{ members: Member[] }>(base), listTenants(),
       ]);
       const execution = tenants.mode === "postgres" ? await getTenantRuntimeConfig(tenantId) : null;
       if (selectedTenant.current !== tenantId) return;
       setRuntime(execution);
       setMembers(data.members);
       setCanRotate(tenants.mode === "postgres" && tenantId !== "default");
-      setCanConfigure(tenants.mode === "postgres");
-      setConcurrentLimit(String(config.config_overrides.max_concurrent_sessions || ""));
-      setDailyLimit(String(config.config_overrides.max_evolve_per_day || ""));
     } catch (e: any) { toastErr("加载成员失败", e.message); }
   }, [base, tenantId]);
   const loadToken = useCallback(async () => {
@@ -95,23 +89,6 @@ export default function MembersView({ active, tenantId, credentials = true }: {
       if (selectedTenant.current === tenantId) { setToken(result.agent_token); setTokenNotice(""); }
     }
     catch (e: any) { toastErr("轮换失败", e.message); }
-    finally { setBusy(false); }
-  }
-  async function saveQuotas() {
-    const parse = (raw: string) => {
-      if (!raw.trim() || Number(raw) === 0) return null;
-      const value = Number(raw);
-      if (!Number.isInteger(value) || value < 1) throw new Error("配额必须是正整数，留空或 0 表示不限制");
-      return value;
-    };
-    setBusy(true);
-    try {
-      await updateTenantConfig(tenantId, {
-        max_concurrent_sessions: parse(concurrentLimit),
-        max_evolve_per_day: parse(dailyLimit),
-      });
-      toastOk("租户配额已保存");
-    } catch (e: any) { toastErr("保存配额失败", e.message); }
     finally { setBusy(false); }
   }
   async function saveCapacity() {
@@ -170,17 +147,6 @@ export default function MembersView({ active, tenantId, credentials = true }: {
       </table>
       {!members.length && <p className="p-4 text-sm text-muted-foreground">暂无成员，请先指定租户管理员。</p>}
     </Panel>
-    {canConfigure && <Panel title="租户运行配额">
-      <div className="flex flex-wrap items-end gap-3 p-4">
-        <label className="text-sm">并发 Session 上限
-          <Input className="mt-1" type="number" min="0" value={concurrentLimit} placeholder="不限制" onChange={e => setConcurrentLimit(e.target.value)} />
-        </label>
-        <label className="text-sm">每日 Evolution 上限
-          <Input className="mt-1" type="number" min="0" value={dailyLimit} placeholder="不限制" onChange={e => setDailyLimit(e.target.value)} />
-        </label>
-        <Button disabled={busy} onClick={saveQuotas}><Save className="size-4" />保存配额</Button>
-      </div>
-    </Panel>}
     {credentials && <Panel title="Agent 接入凭证">
       <div className="space-y-3 p-4 text-sm">
         <p>Agent 使用租户 Key 和声明的 user_id 接入。控制台成员关系与 Agent 身份独立。</p>

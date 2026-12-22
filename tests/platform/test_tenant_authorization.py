@@ -7,7 +7,7 @@ from teamEvolver.tenants.registry import TenantRegistry, hash_agent_token
 
 class MutableRegistry(TenantRegistry):
     def __init__(self):
-        super().__init__(runtime=object(), ttl_seconds=3600)
+        super().__init__(runtime=object())
         self.rows = {}
         self.token_rows = {}
 

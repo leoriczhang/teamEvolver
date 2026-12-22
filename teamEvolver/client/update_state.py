@@ -90,6 +90,17 @@ def entrypoint():
         selected = entry
     # Every portable Skill entry uses this dispatch. The stored launcher is also
     # the seed payload, so it works offline and after a rollback.
+    # An explicitly downloaded Skill can configure a new credential type even
+    # when this machine still has an older launcher from a previous install.
+    if (entry.suffix == ".pyz" and selected.is_file() and entry != selected and entry != seed()
+            and entry.parent != directory() / "releases" and args[:1] in (["configure"], ["ui"])):
+        from ._release import RELEASE
+
+        record = state().get("active") or {}
+        if RELEASE > record.get("release", 0):
+            from .__main__ import main
+
+            return main()
     if selected.is_file() and entry != selected:
         os.execv(sys.executable, [sys.executable, "-I", str(selected), *args])
     from .__main__ import main

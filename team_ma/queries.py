@@ -8,6 +8,17 @@ from .repository import MARepository
 from .schemas import digest
 
 
+async def team_catalog_ownership(conn, tx, names):
+    """Local MA bindings only: the team catalog must not depend on a live cloud read."""
+    schema = tx.pool.schema
+    row = await conn.fetchrow(
+        f"SELECT EXISTS(SELECT FROM {schema}.ma_connections) AS connected, "
+        f"ARRAY(SELECT DISTINCT logical_name FROM {schema}.ma_resource_bindings "
+        "WHERE kind='skill' AND logical_name=ANY($1::text[])) AS managed", names,
+    )
+    return row["connected"], set(row["managed"])
+
+
 @asynccontextmanager
 async def _connection(services, tenant_id, conn):
     """Acceptance already owns a transaction; never borrow a second pool slot."""

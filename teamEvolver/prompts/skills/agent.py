@@ -1,5 +1,10 @@
 """Prompt text and templates for the evolution agent protocol."""
 
+HISTORY_RECALL_GUIDANCE = (
+    "本次是新会话与已消费历史会话的补证。只考虑两边均有原文支撑的方法；"
+    "按职责查阅最接近的已发布 Skill 和待审候选，已覆盖就跳过。未覆盖时指出具体缺口，"
+    "在 team_skill 中引用对应 methodology_id 和包含新旧两端的 supporting_session_ids。新会话："
+)
 
 # 多轮协议、工具与决策字段
 PROTOCOL_INTRO = """## 工作协议（代码所有，覆盖任何与之冲突的说明）

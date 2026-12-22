@@ -15,6 +15,7 @@ from teamEvolver.prompts.skills.agent import (
     CORROBORATED_METHODS_CARD,
     CURRENT_EXPERIENCE_CARD,
     DISTILLED_EXPERIENCE_CARD,
+    HISTORY_RECALL_GUIDANCE,
     PENDING_CANDIDATE_GUIDANCE,
     RECURRING_EXPERIENCE_CARD,
     RECURRING_SCENARIO_CARD,
@@ -249,6 +250,8 @@ def build_round1_user_msg(
         parts.append(json.dumps({"confirmed_consolidations": history}, ensure_ascii=False))
     if methods := methodology_card(evolution_context):
         parts.append(methods)
+    if anchor := (evolution_context or {}).get("history_recall_anchor"):
+        parts.append(HISTORY_RECALL_GUIDANCE + anchor)
     if notes := (evolution_context or {}).get("experience_inputs"):
         parts.append(
             DISTILLED_EXPERIENCE_CARD

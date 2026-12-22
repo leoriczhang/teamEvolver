@@ -9,7 +9,7 @@ DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { type UserProfile } from "@/features/admin/api/client";
-import { createTenant,getTenantConfig,getTenantRuntimeConfig,listTenants,rotateTenantToken,setTenantStatus,updateTenantConfig,updateTenantRuntimeConfig,type TenantInfo,type TenantsResp,type TenantRuntimeResp } from "@/features/tenants/api/client";
+import { createTenant,getTenantRuntimeConfig,listTenants,rotateTenantToken,setTenantStatus,updateTenantRuntimeConfig,type TenantInfo,type TenantsResp,type TenantRuntimeResp } from "@/features/tenants/api/client";
 import { RuntimeCapacityFields,validRuntimeCapacity } from "./RuntimeCapacityFields";
 import { toastErr,toastOk } from "@/lib/toast";
 import { cn } from "@/lib/utils";
@@ -66,7 +66,6 @@ function TokenReveal({
   );
 }
 
-// Tenant governance owns lifecycle and quotas.
 function TenantSettingsDialog({
   tenant,
   onClose,
@@ -76,8 +75,6 @@ function TenantSettingsDialog({
 }) {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [maxConcurrentSessions, setMaxConcurrentSessions] = useState("");
-  const [maxEvolvePerDay, setMaxEvolvePerDay] = useState("");
   const [runtime, setRuntime] = useState<TenantRuntimeResp | null>(null);
 
   useEffect(() => {
@@ -85,16 +82,9 @@ function TenantSettingsDialog({
     (async () => {
       setLoading(true);
       try {
-        const [data, execution] = await Promise.all([
-          getTenantConfig(tenant.tenant_id), getTenantRuntimeConfig(tenant.tenant_id),
-        ]);
+        const execution = await getTenantRuntimeConfig(tenant.tenant_id);
         if (cancelled) return;
         setRuntime(execution);
-        const ov = data.config_overrides || {};
-        const concurrent = Number(ov.max_concurrent_sessions);
-        const daily = Number(ov.max_evolve_per_day);
-        setMaxConcurrentSessions(Number.isFinite(concurrent) && concurrent > 0 ? String(concurrent) : "");
-        setMaxEvolvePerDay(Number.isFinite(daily) && daily > 0 ? String(daily) : "");
       } catch (e: any) {
         toastErr("加载租户配置失败", e.message);
         onClose();
@@ -109,24 +99,6 @@ function TenantSettingsDialog({
   }, [tenant.tenant_id]);
 
   async function handleSave() {
-    const parseQuota = (raw: string, label: string): number | null => {
-      if (!raw.trim() || Number(raw) === 0) return null;
-      const value = Number(raw);
-      if (!Number.isInteger(value) || value < 1) {
-        throw new Error(`${label}必须是正整数，留空或填 0 表示不限制`);
-      }
-      return value;
-    };
-    let overrides: Record<string, number | null>;
-    try {
-      overrides = {
-        max_concurrent_sessions: parseQuota(maxConcurrentSessions, "并发 Session 上限"),
-        max_evolve_per_day: parseQuota(maxEvolvePerDay, "每日 Evolution 上限"),
-      };
-    } catch (e: any) {
-      toastErr("配额格式不正确", e.message);
-      return;
-    }
     if (!runtime || !validRuntimeCapacity(runtime.config)) {
       toastErr("执行限制格式不正确", "可留空或填正整数；两项均设置时，模型队列容量须不小于模型并发。");
       return;
@@ -134,7 +106,6 @@ function TenantSettingsDialog({
     setSaving(true);
     try {
       setRuntime(await updateTenantRuntimeConfig(tenant.tenant_id, runtime));
-      await updateTenantConfig(tenant.tenant_id, overrides);
       toastOk("租户配置已保存", `${tenant.display_name} · 独立执行容量约 5 秒内生效`);
       onClose();
     } catch (e: any) {
@@ -142,10 +113,6 @@ function TenantSettingsDialog({
     } finally {
       setSaving(false);
     }
-  }
-
-  function label(text: string) {
-    return <span className="mb-1.5 block text-xs font-semibold text-muted-foreground">{text}</span>;
   }
 
   return (
@@ -163,34 +130,6 @@ function TenantSettingsDialog({
           <div className="space-y-5">
             {runtime && <RuntimeCapacityFields value={runtime.config}
               onChange={(value) => setRuntime({ ...runtime, config: value })} />}
-            <section>
-              <div className="mb-1 text-[13px] font-bold">运行配额</div>
-              <p className="mb-3 text-xs text-muted-foreground">留空或填 0 表示不限制。</p>
-              <div className="grid gap-3 sm:grid-cols-2">
-                <label className="block">
-                  {label("并发 Session 上限")}
-                  <Input
-                    type="number"
-                    min="0"
-                    step="1"
-                    value={maxConcurrentSessions}
-                    placeholder="不限制"
-                    onChange={(e) => setMaxConcurrentSessions(e.target.value)}
-                  />
-                </label>
-                <label className="block">
-                  {label("每日 Evolution 上限")}
-                  <Input
-                    type="number"
-                    min="0"
-                    step="1"
-                    value={maxEvolvePerDay}
-                    placeholder="不限制"
-                    onChange={(e) => setMaxEvolvePerDay(e.target.value)}
-                  />
-                </label>
-              </div>
-            </section>
           </div>
         )}
         <DialogFooter>
@@ -461,7 +400,7 @@ export default function TenantsView({
                           disabled={mode !== "postgres" || !canManage(t.tenant_id)}
                           onClick={() => setConfigTenant(t)}
                           title={
-                            canManage(t.tenant_id) ? "设置租户独立执行容量与配额" : "请先切换到该租户"
+                            canManage(t.tenant_id) ? "设置租户独立执行容量" : "请先切换到该租户"
                           }
                         >
                           <Settings2 className="size-3.5" />

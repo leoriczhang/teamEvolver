@@ -117,6 +117,34 @@ def test_admin_selects_published_and_candidate_and_stale_form_cannot_enqueue(pg_
 
 
 @pytest.mark.postgres
+def test_auto_team_catalog_independent_of_ma_ranges_and_cloud_bindings(pg_env):
+    from team_skills.evolution.schedule import evolution_tick, team_catalog_tick
+
+    tx, tenant = pg_env.tx, "alpha"
+    configs = ConfigRepository(tx)
+    services = SimpleNamespace(tx=tx, extras={"config_repo": configs}, tasks=WorkerTaskRepository(tx))
+
+    async def seed(conn):
+        cfg = await load_skills_config(configs, conn)
+        await configs.write_tenant_module(conn, module="skills", expected_revision=cfg.revision,
+            config={**cfg.config, "evolution_trigger_mode": "automatic", "ma_evidence_ranges": [
+                {"connection_id": "origin", "skill_id": "remote", "skill_name": "shadow", "min_version": 1}]})
+        for name in ("deploy", "verify", "shadow"):
+            await SkillLibraryRepository(tx).commit_bundle(conn, tenant_id=tenant, name=name,
+                bundle={"SKILL.md": _skill_md(name)}, limits=BundleLimits(), mutation_id=name)
+        await conn.execute("INSERT INTO ma_connections(tenant_id,connection_id,target_fingerprint) "
+                           "VALUES ($1,'origin','fingerprint')", tenant)
+        await conn.execute("INSERT INTO ma_resource_bindings(tenant_id,connection_id,kind,logical_name,record) "
+                           "VALUES ($1,'origin','skill','shadow','{}')", tenant)
+    _run(pg_env, tenant, seed)
+    assert tx.pool.run(evolution_tick(services, tenant_id=tenant))["state"] == "insufficient_sessions"
+    result = tx.pool.run(team_catalog_tick(services, tenant_id=tenant))
+    command = _run(pg_env, tenant, lambda c: EvolutionRepository(tx).command(c, result["job_id"]))
+    assert [r["name"] for r in command["payload"]["catalog"]] == ["deploy", "verify"]
+    assert tx.pool.run(team_catalog_tick(services, tenant_id=tenant))["existing_job_id"] == result["job_id"]
+
+
+@pytest.mark.postgres
 @pytest.mark.parametrize("stale", [False, True])
 def test_worker_stages_mixed_merge_and_publication_is_atomic(pg_env, monkeypatch, stale):
     tx = pg_env.tx

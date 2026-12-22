@@ -73,16 +73,16 @@ code{font-family:ui-monospace,"SF Mono",Menlo,monospace;font-size:11px;backgroun
     <div class="main-col">
       <section class="card glass">
         <h2>连接信息</h2>
-        <p class="sub">从 TE 控制台的 Agent 接入面板复制明文字段。租户 Key 只提交给本机 TE 客户端并保存到本地私有文件，不会出现在页面回显或日志中。</p>
+        <p class="sub">普通成员从控制台「我的 Agent」复制连接信息，用户 ID 填该页显示的账号。管理员也可使用「接入中心」的租户 Key。</p>
         <div class="grid2">
           <label class="field">TE 地址<input type="text" id="fieldUrl" placeholder="https://te.example.com:52010"></label>
           <label class="field">租户 ID<input type="text" id="fieldTenant" placeholder="例如 my-team"></label>
           <label class="field">Agent 用户 ID<input type="text" id="fieldUser" placeholder="默认使用本机用户名"></label>
-          <label class="field">租户 Key<input type="password" id="fieldKey" autocomplete="off" placeholder="粘贴 tevt_ Key"></label>
+          <label class="field">接入 Key<input type="password" id="fieldKey" autocomplete="off" placeholder="粘贴个人或租户 Key"></label>
           <label class="field">TE 控制台登录密码（可选）<input type="password" id="fieldRegisterPassword" autocomplete="new-password" placeholder="8 位以上；仅首次注册该用户时设置"></label>
         </div>
         <p class="hint" id="keyHint"></p>
-        <p class="hint" id="registerHint">填写正确的租户 ID 和租户 Key 后，保存时会用当前租户 Key 自动在 TE 注册或关联该用户并加入租户，无需管理员预先在控制台创建。</p>
+        <p class="hint" id="registerHint">个人 Key 只连接当前成员的 Agent，请留空登录密码。租户 Key 可用于注册或关联用户。</p>
       </section>
 
       <section class="card glass">
@@ -196,7 +196,7 @@ function hydrate() {
   $("fieldUser").value = c.user_id || "";
   $("fieldKey").value = "";
   $("fieldRegisterPassword").value = "";
-  $("keyHint").textContent = c.has_key ? "该 profile 已保存租户 Key；留空表示继续使用，或粘贴新的 Key 覆盖。身份或 TE 地址变化时必须重新粘贴 Key。" : "首次配置请从 TE 控制台粘贴当前 tevt_ Key。";
+  $("keyHint").textContent = c.has_key ? "已保存接入 Key，留空表示复用。更换身份或地址时请重新粘贴。" : "首次配置请从 TE 控制台粘贴接入 Key。";
   $("fieldProject").value = S.project || "";
   const features = normalizeFeatures(S.features);
   FORM.capture = {...features.capture};

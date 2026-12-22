@@ -166,6 +166,10 @@ def turns(events, skill_names=None, skill_paths=None, *, root_thread=""):
             message = None
             for target in targets:
                 target["event_ids"].append(event["id"])
+                if kind in {"span.model_request_end", "agent.message"}:
+                    model = event.get("model") or event.get("model_id")
+                    if isinstance(model, str) and model.strip() and model.strip() not in target.get("models", []):
+                        target.setdefault("models", []).append(model.strip())
             if kind == "agent.message":
                 target = thread if thread is not None else current
                 target["response_text"] += ("\n" if target["response_text"] else "") + text(event)

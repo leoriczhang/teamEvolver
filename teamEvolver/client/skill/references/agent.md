@@ -28,6 +28,9 @@
   `tool_calls`/`tool_results` for every key tool action in the turn: calls use
   `{"id","type":"function","function":{"name","arguments"}}`, results use
   `{"tool_call_id","tool_name","content","has_error"}` with matching IDs.
+  Include `models` as an array of model names when the runtime identifies the
+  models that answered this turn. Omit it when unknown; never infer it from a
+  model picker, default configuration, or the assistant's self-description.
   Never send empty tool lists for a turn that used tools, including when the
   profile has `tool_content: omit` (the client applies the configured policy
   to arguments and result content). Never replace real messages with a

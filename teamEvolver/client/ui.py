@@ -102,7 +102,7 @@ def build_state(profile, project_hint=None):
             "url": cfg.get("url") or "",
             "tenant": cfg.get("tenant") or "",
             "user_id": cfg.get("user_id") or "",
-            "has_key": credential.get("token", "").startswith("tevt_"),
+            "has_key": credential.get("token", "").startswith(("tevt_", "tevc_")),
         },
         "runtimes": saved,
         "detected": detected,
@@ -179,16 +179,16 @@ def apply_payload(profile, payload, args=None, *, start_worker=None):
     saved_token = credential.get("token", "")
     if raw_key:
         key = clipboard.tenant_key(raw_key)
-    elif saved_token.startswith("tevt_") and not identity_changed:
+    elif saved_token.startswith(("tevt_", "tevc_")) and not identity_changed:
         key = saved_token
     else:
-        raise ClientError("请粘贴当前租户 Key（tevt_ 开头）")
+        raise ClientError("请粘贴个人 Key 或租户 Key")
     api = API(url, tenant, token=key, certificate=certificate)
     try:
         configure._verify(api, tenant, user_id)
     except ApiError as exc:
         if exc.status in {401, 403}:
-            raise ClientError("租户 Key 校验失败，请确认租户和 Key 后重试") from exc
+            raise ClientError("接入校验失败，请核对租户、控制台用户 ID 和 Key") from exc
         raise
     password = str(payload.get("register_password") or "")
     if password and not 8 <= len(password) <= 128:

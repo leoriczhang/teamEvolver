@@ -218,6 +218,11 @@ def test_memory_replay_api_and_handler_use_fixed_pg_inputs(pg_env, tmp_path, mon
     host = Host()
     with _pod(pg_env, tmp_path, monkeypatch, pod="a") as client:
         _login(client, bootstrap=True)
+        settings = client.get("/api/replay/settings", headers=H).json()
+        limits = {"concurrency": 2, "timeout_seconds": 45, "max_interactions": 3}
+        assert client.put("/api/replay/settings", headers=H, json={
+            "expected_revision": settings["revision"], "config": limits,
+        }).status_code == 200
         response = client.post(
             "/api/openviking/memory/true-replay",
             headers=H,
@@ -227,11 +232,14 @@ def test_memory_replay_api_and_handler_use_fixed_pg_inputs(pg_env, tmp_path, mon
                 "after_content": "New",
                 "query": "Execute task",
                 "checklist": ["Produce answer"],
+                "timeout_seconds": 0,
                 "runtime": {"type": "fake"},
             },
         )
         assert response.status_code == 202, response.text
         rid = response.json()["run_id"]
+        frozen = client.get(f"/api/replays/memory/{rid}/input", headers=H).json()
+        assert frozen["spec"]["limits"] == {**limits, "timeout_seconds": 0}
     services = build_role_services(role="worker", tx=pg_env.tx, config=TeamEvolverConfig())
     services.extras.update(replay_host_factory=lambda *_: host, replay_judge=judge)
     pg_env.tx.pool.run(process_once(services, owner_id="worker"))
