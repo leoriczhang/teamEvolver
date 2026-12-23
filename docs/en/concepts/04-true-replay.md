@@ -21,6 +21,6 @@ Open a Dataset Case to preview input images, play input videos, and read the ori
 
 When full A/B uses both kinds of cases, it pins the selected cases and dataset revisions before execution. To pass, at least one Candidate-source case must demonstrate an improvement, and every selected case must demonstrate no regression. A tie is sufficient for a historical case. A confirmed regression on any case blocks the gate; an improvement elsewhere cannot offset it. An unverified case (for example, one with missing comparable metrics) is not a tie. Original-Session comparisons are observational and do not count as controlled A/B evidence for publication.
 
-Browse the two types separately in **Experiments and Datasets → Datasets**. Use **Evolution → Candidate Replay Records** to inspect runs, Candidate versions, source Sessions, Checklists and outputs. See [Evolution and Publishing](./02-evolution-loop.md) for publication status.
+Browse the two types separately in **Validation → Datasets**. Use **Evolution → Candidate Replay Records** to inspect runs, Candidate versions, source Sessions, Checklists and outputs. See [Evolution and Publishing](./02-evolution-loop.md) for publication status.
 
 MA uses its [integration settings](../agent-integrations/02-managed-agents.md) to prepare Replay environments. For a custom Agent, an administrator can bind a [Replay Adapter](../api/03-replay-branch.md). For API calls and read-back options, see [Datasets and Replay Results](../api/05-operations.md#4-datasets-and-replay-results).

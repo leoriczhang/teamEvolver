@@ -5,7 +5,7 @@ import { EntityReferencePreview, type EntityReference } from "./EntityReferenceP
 import { maSessionUrl } from "./maSessionLink";
 
 const targets = {
-  skill: { view: "workspace", param: "skill_ref" },
+  skill: { view: "skills", param: "skill_ref" },
   session: { view: "dashboard", param: "session_ref" },
 } as const;
 type PermalinkEntity = keyof typeof targets;
@@ -28,7 +28,8 @@ export function readEntityReference(entity: PermalinkEntity) {
   const params = new URLSearchParams(window.location.search);
   const target = targets[entity];
   const value = params.get(target.param) || "";
-  return params.get("view") === target.view && isIdentifier(value) ? value : "";
+  const view = params.get("view");
+  return (view === target.view || (entity === "skill" && view === "workspace")) && isIdentifier(value) ? value : "";
 }
 
 export function clearEntityReference(entity: PermalinkEntity) {

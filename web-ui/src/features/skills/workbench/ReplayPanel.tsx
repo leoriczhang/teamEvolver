@@ -40,6 +40,7 @@ export default function ReplayPanel({
   lockedSkillName = "",
   externalDraftMd,
   externalVersion,
+  externalBaselineChanged,
   embedded = false,
   compact = false,
   externalFiles,
@@ -51,13 +52,14 @@ export default function ReplayPanel({
   lockedSkillName?: string;
   externalDraftMd?: string;
   externalVersion?: number;
+  externalBaselineChanged?: boolean;
   embedded?: boolean;
   compact?: boolean;
   externalFiles?: Record<string, string>;
   onRunChange?: (run: WorkbenchRun | null) => void;
   runSignal?: number;
 }) {
-const { skills, skillName, skill, draftMd, setDraftMd, datasets, selectedDatasetId, setSelectedDatasetId, runs, activeRun, loading, running, savingSkill, showDatasetForm, setShowDatasetForm, datasetDraft, setDatasetDraft, datasetFiles, existingMaterials, materialRoot, setMaterialRoot, filesTouched, savingDataset, importingDataset, synthesizing, synthesizeSessionIds, setSynthesizeSessionIds, maxInteractions, setMaxInteractions, timeoutSeconds, setTimeoutSeconds, datasetImportRef, dirty, isAdmin, refresh, selectSkill, saveSkill, createDataset, editDataset, uploadDatasetFiles, saveDataset, importDatasetPackage, cloneDataset, deleteDataset, startRun, synthesizeDatasets, openRun, manualCount, evolvedCount, regressionCount, completedCount, selectedDataset, editingDataset, hasInlineMaterial, inlineMaterial, baselineVersion, baselineMismatch } = useReplayPanel({ active, user, lockedSkillName, externalDraftMd, externalVersion, embedded, compact, externalFiles, onRunChange, runSignal });
+const { skills, skillName, skill, draftMd, setDraftMd, datasets, selectedDatasetId, setSelectedDatasetId, runs, activeRun, loading, running, savingSkill, showDatasetForm, setShowDatasetForm, datasetDraft, setDatasetDraft, datasetFiles, existingMaterials, materialRoot, setMaterialRoot, filesTouched, savingDataset, importingDataset, synthesizing, synthesizeSessionIds, setSynthesizeSessionIds, maxInteractions, setMaxInteractions, timeoutSeconds, setTimeoutSeconds, datasetImportRef, dirty, isAdmin, refresh, selectSkill, saveSkill, createDataset, editDataset, uploadDatasetFiles, saveDataset, importDatasetPackage, cloneDataset, deleteDataset, startRun, synthesizeDatasets, openRun, manualCount, evolvedCount, regressionCount, completedCount, selectedDataset, editingDataset, hasInlineMaterial, inlineMaterial, baselineVersion, baselineMismatch } = useReplayPanel({ active, user, lockedSkillName, externalDraftMd, externalVersion, externalBaselineChanged, embedded, compact, externalFiles, onRunChange, runSignal });
 return (
     <div className={cn("skill-lab-view min-w-0", compact && "skill-lab-compact", embedded ? "px-1 py-1" : "mx-auto max-w-[1440px] px-[22px] py-[22px]")}>
       {!compact && <div className="mb-5 grid grid-cols-[repeat(auto-fit,minmax(160px,1fr))] gap-3.5">

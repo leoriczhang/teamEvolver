@@ -1,7 +1,7 @@
 import { api,getSkillConnectionId,setSkillConnectionId } from "@/api/client";
 import { MarkdownDocument } from "@/components/MarkdownWorkspace";
-import { readEntityReference } from "@/components/EntityReferences";
 import { DiffView } from "@/components/WorkspaceDiffView";
+import type { SkillSelection } from "@/consoleNavigation";
 import { Button } from "@/components/ui/button";
 import { Dialog,DialogContent,DialogHeader,DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -20,7 +20,7 @@ import { lazy,Suspense,useCallback,useEffect,useMemo,useRef,useState,type CSSPro
 
 const CodeEditor = lazy(() => import("@/features/skills/workbench/CodeEditor"));
 
-type SkillFolder = { name: string; relative_path: string; description?: string; files: string[]; version?: number };
+type SkillFolder = { name: string; relative_path: string; description?: string; files: string[]; version?: number; connection_id?: string };
 type Workspace = { name: string; root: string; skills: SkillFolder[] };
 type FileResponse = { path: string; content?: string; sha256?: string; version?: number; editable: boolean; reason?: string; cloud?: CloudResult; candidate_id?: string };
 type Document = FileResponse & { id: string; skill: string; content: string; saved: string; isNew?: boolean };
@@ -44,14 +44,18 @@ function fileTree(paths: string[]): FileNode[] {
   return sort(roots);
 }
 
-export default function SkillWorkbenchView({ active, user }: {
+export default function SkillWorkbenchView({ active, user, selection, onDraftChange }: {
   active: boolean; user?: UserProfile | null;
+  selection?: SkillSelection;
+  onDraftChange?: (dirty: boolean) => void;
 }) {
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
-  const [linkedSkill] = useState(() => readEntityReference("skill"));
+  const linkedSkill = selection?.name;
+  const pinnedConnection = selection?.connectionId;
+  const pinnedVersion = selection?.version;
   const openedLink = useRef(false);
   const [connections, setConnections] = useState<{ connection_id: string; config?: { display_name?: string } }[]>([]);
-  const [cloudConnection, setCloudConnection] = useState(getSkillConnectionId);
+  const [cloudConnection, setCloudConnection] = useState(() => pinnedConnection ?? getSkillConnectionId());
   const connectionRef = useRef(cloudConnection);
   connectionRef.current = cloudConnection;
   const generation = useRef(0);
@@ -73,6 +77,7 @@ export default function SkillWorkbenchView({ active, user }: {
   const savingRef = useRef(savingId);
   savingRef.current = savingId;
   const [loadError, setLoadError] = useState("");
+  const [fileVersionChanged, setFileVersionChanged] = useState(false);
   const [quickOpen, setQuickOpen] = useState(false);
   const [quickQuery, setQuickQuery] = useState("");
   const [newFileOpen, setNewFileOpen] = useState(false);
@@ -94,6 +99,8 @@ export default function SkillWorkbenchView({ active, user }: {
   const dirtyDocs = Object.values(documents).filter(modified);
   const skillMd = documents[fileId(skillName, "SKILL.md")];
   const canSave = user?.role === "admin";
+  const linkedFolder = workspace?.skills.find(skill => skill.name === linkedSkill);
+  const baselineChanged = pinnedVersion != null && (fileVersionChanged || (!!workspace && linkedFolder?.version !== pinnedVersion));
   const candidateFiles = useMemo(() => Object.fromEntries(Object.values(documents)
     .filter((doc) => doc.skill === skillName && doc.path !== "SKILL.md" && modified(doc))
     .map((doc) => [doc.path, doc.content])), [documents, skillName]);
@@ -121,17 +128,28 @@ export default function SkillWorkbenchView({ active, user }: {
     setSkillConnectionId(value);
   }, []);
 
+  const readScopedFile = useCallback(async (skill: string, path: string) => {
+    const epoch = generation.current;
+    const response = await api<FileResponse>(`/api/replay-lab/workspace/${encodeURIComponent(skill)}/file?path=${encodeURIComponent(path)}`,
+      { headers: { "X-MA-Connection-Id": connectionRef.current } });
+    if (epoch !== generation.current) throw new Error("MA 连接已切换");
+    if (pinnedVersion != null && response.version !== pinnedVersion) {
+      setFileVersionChanged(true);
+      throw new Error(`线上版本已变动，请返回「版本」重新开始实验`);
+    }
+    return response;
+  }, [pinnedVersion]);
+
   const readFile = useCallback(async (skill: string, path: string) => {
     const epoch = generation.current;
     const id = fileId(skill, path);
     if (docsRef.current[id]) return docsRef.current[id];
-    const response = await api<FileResponse>(`/api/replay-lab/workspace/${encodeURIComponent(skill)}/file?path=${encodeURIComponent(path)}`,
-      { headers: { "X-MA-Connection-Id": connectionRef.current } });
+    const response = await readScopedFile(skill, path);
     if (epoch !== generation.current) throw new Error("MA 连接已切换");
     const doc: Document = { ...response, id, skill, path, content: response.content ?? "", saved: response.content ?? "" };
     setDocuments((current) => current[id] ? current : { ...current, [id]: doc });
     return doc;
-  }, []);
+  }, [readScopedFile]);
 
   const openFile = useCallback(async (skill: string, path: string, mode: "code" | "diff" = "code") => {
     const sequence = ++openSequence.current;
@@ -164,12 +182,18 @@ export default function SkillWorkbenchView({ active, user }: {
       const nextConnections = available.connections || [];
       setConnections(nextConnections);
       const requested = getSkillConnectionId();
-      const selected = requested || nextConnections[0]?.connection_id || "";
+      const selected = pinnedConnection ?? (requested || nextConnections[0]?.connection_id || "");
       if (selected !== connectionRef.current) { chooseConnection(selected); return; }
       const headers = { "X-MA-Connection-Id": selected };
       const result = await api<Workspace>("/api/replay-lab/workspace", { headers });
       if (epoch !== generation.current) return;
       if (!Array.isArray(result.skills)) throw new Error("工作区文件列表无效，请刷新重试");
+      if (pinnedConnection != null || pinnedVersion != null) {
+        setWorkspace({ ...result, skills: result.skills.filter(skill =>
+          skill.name === linkedSkill && (pinnedConnection == null || (skill.connection_id || "") === pinnedConnection),
+        ) });
+        return;
+      }
       setWorkspace(result);
       // Reload clean opened files whose cloud head changed; dirty files keep
       // their original editing baseline and existing conflict protection.
@@ -185,34 +209,36 @@ export default function SkillWorkbenchView({ active, user }: {
     }
     catch (error: any) { if (epoch === generation.current) setLoadError(error.message); }
     finally { if (epoch === generation.current) setLoading(false); }
-  }, [chooseConnection, cloudConnection]);
+  }, [chooseConnection, cloudConnection, linkedSkill, pinnedConnection, pinnedVersion]);
 
   useEffect(() => {
-    if (!active) return;
+    if (!active || pinnedConnection != null) return;
     const sync = () => chooseConnection(getSkillConnectionId() || connectionRef.current);
     sync();
     window.addEventListener("console-skill-connection-changed", sync);
     return () => window.removeEventListener("console-skill-connection-changed", sync);
-  }, [active, chooseConnection]);
+  }, [active, chooseConnection, pinnedConnection]);
   useEffect(() => { if (active) void refresh(); }, [active, refresh]);
   useEffect(() => {
-    if (!active || !linkedSkill || openedLink.current || !workspace?.skills.some(skill => skill.name === linkedSkill)) return;
+    if (!active || !linkedFolder || openedLink.current || baselineChanged) return;
     openedLink.current = true;
-    void openFile(linkedSkill, "SKILL.md");
-  }, [active, linkedSkill, workspace, openFile]);
+    void openFile(linkedFolder.name, "SKILL.md");
+  }, [active, linkedFolder, baselineChanged, openFile]);
   useEffect(() => {
     if (!skillName) return;
     void readFile(skillName, "SKILL.md").catch((error) => toastErr("读取 Skill 入口失败", error.message));
   }, [skillName, readFile]);
+  const hasDraft = dirtyDocs.length > 0;
+  useEffect(() => { onDraftChange?.(hasDraft); }, [onDraftChange, hasDraft]);
   useEffect(() => {
-    if (!dirtyDocs.length) return;
+    if (!hasDraft) return;
     const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
-  }, [dirtyDocs.length]);
+  }, [hasDraft]);
 
   async function saveFile() {
-    if (!selected || !modified(selected) || savingId || !canSave) return;
+    if (!selected || !modified(selected) || savingId || !canSave || baselineChanged) return;
     const snapshot = selected;
     setSavingId(snapshot.id);
     try {
@@ -244,7 +270,7 @@ export default function SkillWorkbenchView({ active, user }: {
   }
 
   function runSkill() {
-    if (!skillName || !skillMd?.editable || opening) return;
+    if (!skillName || !skillMd?.editable || opening || baselineChanged) return;
     setDebug(true); setPanel(true); setPanelTab("trace");
     setRunSignal((value) => value + 1);
   }
@@ -272,6 +298,7 @@ export default function SkillWorkbenchView({ active, user }: {
   function toggleFolder(id: string) { setExpanded((current) => { const next = new Set(current); if (next.has(id)) next.delete(id); else next.add(id); return next; }); }
 
   function createFile() {
+    if (baselineChanged) return;
     const path = newPath.trim();
     if (!path || path.startsWith("/") || /[\\:]/.test(path) || path.split("/").some((part) => !part || part === "." || part === "..")) {
       setNewFileError("请输入相对路径，例如 scripts/check.py"); return;
@@ -288,13 +315,12 @@ export default function SkillWorkbenchView({ active, user }: {
   }
 
   async function reloadFile() {
-    if (!selected || savingId) return;
+    if (!selected || savingId || baselineChanged) return;
     if (modified(selected) && !window.confirm("重新读取会放弃此文件的未保存修改，是否继续？")) return;
     const snapshot = selected;
     const epoch = generation.current;
     try {
-      const response = await api<FileResponse>(`/api/replay-lab/workspace/${encodeURIComponent(snapshot.skill)}/file?path=${encodeURIComponent(snapshot.path)}`,
-        { headers: { "X-MA-Connection-Id": cloudConnection } });
+      const response = await readScopedFile(snapshot.skill, snapshot.path);
       if (epoch !== generation.current) return;
       setDocuments((current) => {
         // Preserve any typing that happened while the read was in flight.
@@ -346,7 +372,9 @@ export default function SkillWorkbenchView({ active, user }: {
       style={{ "--explorer-width": `${explorerWidth}px`, "--debug-width": `${debugWidth}px`, "--panel-height": `${panelHeight}px` } as CSSProperties}>
       <header className="wb-titlebar">
         <span className="wb-project"><FolderOpen />{workspace?.name || "Workspace"}<small>代码工作区</small></span>
-        {!!connections.length && <select aria-label="工作台 MA Skill 连接"
+        {pinnedConnection ? <span className="max-w-40 truncate text-xs text-muted-foreground" title={pinnedConnection}>
+          {connections.find(c => c.connection_id === pinnedConnection)?.config?.display_name || pinnedConnection}
+        </span> : pinnedConnection == null && !!connections.length && <select aria-label="工作台 MA Skill 连接"
           className="h-8 max-w-48 rounded-md border bg-background px-2 text-xs" value={cloudConnection}
           disabled={!!savingId} onChange={event => chooseConnection(event.target.value)}>
           {!connections.some(c => c.connection_id === cloudConnection) && <option value={cloudConnection}>{cloudConnection || "选择连接"}</option>}
@@ -363,6 +391,9 @@ export default function SkillWorkbenchView({ active, user }: {
           <IconButton label="切换调试配置" pressed={debug} onClick={() => setDebug(!debug)}><PanelRight /></IconButton>
         </div>
       </header>
+      {baselineChanged && <p role="alert" className="border-b border-border bg-muted px-3 py-2 text-xs text-foreground">
+        当前线上版本已不是 v{pinnedVersion}。请返回「版本」，从最新版本重新开始实验。
+      </p>}
       <div className="wb-body">
         <aside className="wb-activity" aria-label="工作区工具">
           <IconButton label="资源管理器" pressed={sidebar} onClick={() => setSidebar(!sidebar)}><Files /></IconButton>
@@ -374,7 +405,7 @@ export default function SkillWorkbenchView({ active, user }: {
         </aside>
         <aside className="wb-explorer" aria-label="资源管理器">
           <div className="wb-section-heading"><span>资源管理器 <small>EXPLORER</small></span><div>
-            <IconButton label="新建文件" disabled={!skillName} onClick={() => { setNewPath(""); setNewFileError(""); setNewFileOpen(true); }}><FilePlus2 /></IconButton>
+            <IconButton label="新建文件" disabled={!skillName || baselineChanged} onClick={() => { setNewPath(""); setNewFileError(""); setNewFileOpen(true); }}><FilePlus2 /></IconButton>
             <IconButton label="折叠所有文件夹" onClick={() => setExpanded(new Set())}><ChevronsDownUp /></IconButton>
           </div></div>
           <div className="wb-filter"><Search /><input ref={searchRef} aria-label="筛选工作区文件" placeholder="筛选文件…" value={filter} onChange={(event) => setFilter(event.target.value)} />{filter && <IconButton label="清除筛选" onClick={() => setFilter("")}><X /></IconButton>}</div>
@@ -382,7 +413,7 @@ export default function SkillWorkbenchView({ active, user }: {
           <div className="wb-tree">
             {loading && !workspace && <p className="wb-muted">正在读取 Skills 当前版本…</p>}
             {loadError && <div className="wb-error">{loadError}<button onClick={() => void refresh()}>重试</button></div>}
-            {linkedSkill && workspace && !openedLink.current && !workspace.skills.some(skill => skill.name === linkedSkill) &&
+            {linkedSkill && workspace && !linkedFolder && !baselineChanged &&
               <p role="status" className="wb-muted">当前工作区未找到 Skill：{linkedSkill}</p>}
             {workspace?.skills.map((skill) => {
               const matching = files.filter((file) => file.skill === skill.name && file.id.toLowerCase().includes(filter.toLowerCase()));
@@ -398,7 +429,7 @@ export default function SkillWorkbenchView({ active, user }: {
           <footer className="wb-explorer-footer" title={workspace?.root}><Folder />{workspace?.root || "正在连接工作区"}</footer>
           <div role="separator" aria-label="调整资源管理器宽度" aria-orientation="vertical" className="wb-resize wb-resize-right" onPointerDown={(event) => resize(event, "explorer")} />
         </aside>
-        <main className="wb-main">
+        <div className="wb-main">
           <div className="wb-editor-area">
             <div className="wb-tabs" role="tablist" aria-label="打开的文件">
               {!tabs.length && <span className="wb-empty-tab">开始</span>}
@@ -413,9 +444,9 @@ export default function SkillWorkbenchView({ active, user }: {
                 <IconButton label="代码" pressed={editorMode === "code"} onClick={() => setEditorMode("code")}><Code2 /></IconButton>
                 {selected.path.endsWith(".md") && <IconButton label="Markdown 预览" pressed={editorMode === "preview"} onClick={() => setEditorMode("preview")}><Files /></IconButton>}
                 <IconButton label="查看文件差异" pressed={editorMode === "diff"} onClick={() => setEditorMode("diff")}><GitCompareArrows /></IconButton>
-                <IconButton label="从技能库重新读取文件" disabled={!!savingId} onClick={() => void reloadFile()}><RefreshCw /></IconButton>
-                <IconButton label={canSave ? "保存文件（Ctrl+S），写回技能库" : "仅管理员可保存；当前修改可参与调试"} disabled={!canSave || !modified(selected) || !!savingId || !selected.editable} onClick={() => void saveFile()}>{savingId === selectedId ? <Loader2 className="animate-spin" /> : <Save />}</IconButton>
-                <button className="wb-run-button" disabled={!skillMd?.editable || !!opening} onClick={runSkill}><Play />运行调试<kbd>F5</kbd></button>
+                <IconButton label="从技能库重新读取文件" disabled={!!savingId || baselineChanged} onClick={() => void reloadFile()}><RefreshCw /></IconButton>
+                <IconButton label={canSave ? "保存文件（Ctrl+S），提交候选" : "仅管理员可保存；当前修改可参与调试"} disabled={!canSave || !modified(selected) || !!savingId || !selected.editable || baselineChanged} onClick={() => void saveFile()}>{savingId === selectedId ? <Loader2 className="animate-spin" /> : <Save />}</IconButton>
+                <button className="wb-run-button" disabled={!skillMd?.editable || !!opening || baselineChanged} onClick={runSkill}><Play />运行调试<kbd>F5</kbd></button>
               </div>}
             </div>
             <div className="wb-editor-content">
@@ -448,18 +479,18 @@ export default function SkillWorkbenchView({ active, user }: {
             <div className="wb-panel-content">{panelTab === "trace" ? run ? <RunDetail run={run} onRefresh={() => void api<WorkbenchRun>(`/api/replay-lab/runs/${encodeURIComponent(run.run_id)}`).then(setRun).catch((error) => toastErr("读取运行结果失败", error.message))} /> : <div className="wb-console-empty"><Terminal /><div><strong>等待运行 Skill</strong><p>选择右侧数据集并运行。执行状态、工具调用和完整 Trace 会显示在这里。</p></div></div>
               : dirtyDocs.length ? dirtyDocs.map((doc) => <button className="wb-change-row" key={doc.id} onClick={() => { void openFile(doc.skill, doc.path, "diff"); }}><FileCode2 /><span>{doc.id}</span><small>{doc.isNew ? "新增" : "已修改"}</small></button>) : <div className="wb-console-empty"><Check /><span>所有打开的文件均已保存</span></div>}</div>
           </section>}
-        </main>
+        </div>
         <aside className="wb-debug" aria-label="Skill 调试配置">
           <div role="separator" aria-label="调整调试配置宽度" aria-orientation="vertical" className="wb-resize wb-resize-left" onPointerDown={(event) => resize(event, "debug")} />
-          {skillName && skillMd?.editable ? <WorkbenchView key={`${cloudConnection}:${skillName}`} active={active} user={user} compact embedded lockedSkillName={skillName} externalDraftMd={skillMd.content} externalVersion={skillMd.version} externalFiles={candidateFiles} onRunChange={onRunChange} runSignal={runSignal} />
+          {skillName && skillMd?.editable ? <WorkbenchView key={`${cloudConnection}:${skillName}`} active={active} user={user} compact embedded lockedSkillName={skillName} externalDraftMd={skillMd.content} externalVersion={skillMd.version} externalBaselineChanged={baselineChanged} externalFiles={candidateFiles} onRunChange={onRunChange} runSignal={runSignal} />
             : <div className="wb-debug-empty"><div className="wb-section-heading">运行与调试</div><FlaskConical /><h3>让修改经过真实验证</h3><p>打开一个 Skill 文件，选择 Test Dataset，即可运行 True Replay。</p><ol><li>打开并编辑代码</li><li>选择或新建数据集</li><li>运行后查看分支 Trace</li></ol></div>}
         </aside>
       </div>
       <footer className="wb-statusbar"><span><span className={cn("wb-status-dot", loadError && "has-error")} />{loadError ? "连接异常" : workspace ? "Workspace 已连接" : "连接中"}</span><span>{dirtyDocs.length ? `${dirtyDocs.length} 个文件未保存` : "所有修改已保存"}</span><span className="wb-status-spacer" />{selected && <><span>Ln {cursor.line}, Col {cursor.column}</span><span>UTF-8</span><span>{languageName(selected.path)}</span></>}</footer>
     </div>
-    {transferMode && <SkillTransferModal direction={transferMode} selectedName={skillName} onClose={() => setTransferMode(null)} onImported={() => void refresh()} />}
-    <Dialog open={quickOpen} onOpenChange={setQuickOpen}><DialogContent className="wb-quick-dialog"><DialogHeader><DialogTitle>快速打开文件</DialogTitle></DialogHeader><Input autoFocus value={quickQuery} placeholder="输入文件名或路径…" aria-label="快速打开文件搜索" onChange={(event) => setQuickQuery(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && quickFiles[0]) { setQuickOpen(false); void openFile(quickFiles[0].skill, quickFiles[0].path); } }} /><div className="wb-quick-results">{quickFiles.slice(0, 80).map((file) => <button key={file.id} onClick={() => { setQuickOpen(false); void openFile(file.skill, file.path); }}><FileCode2 /><span>{file.path.split("/").pop()}<small>{file.id}</small></span></button>)}{!quickFiles.length && <p>没有匹配的文件</p>}</div></DialogContent></Dialog>
-    <Dialog open={newFileOpen} onOpenChange={setNewFileOpen}><DialogContent><DialogHeader><DialogTitle>在 {skillName} 中新建文件</DialogTitle></DialogHeader><Input autoFocus aria-label="新文件相对路径" placeholder="例如 scripts/check.py" value={newPath} onChange={(event) => setNewPath(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") createFile(); }} /><p className="text-xs text-muted-foreground">子文件夹会在保存时自动创建。</p>{newFileError && <p className="text-xs text-destructive">{newFileError}</p>}<Button onClick={createFile}>创建文件</Button></DialogContent></Dialog>
+    {active && transferMode && <SkillTransferModal direction={transferMode} selectedName={skillName} onClose={() => setTransferMode(null)} onImported={() => void refresh()} />}
+    <Dialog open={active && quickOpen} onOpenChange={setQuickOpen}><DialogContent className="wb-quick-dialog"><DialogHeader><DialogTitle>快速打开文件</DialogTitle></DialogHeader><Input autoFocus value={quickQuery} placeholder="输入文件名或路径…" aria-label="快速打开文件搜索" onChange={(event) => setQuickQuery(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && quickFiles[0]) { setQuickOpen(false); void openFile(quickFiles[0].skill, quickFiles[0].path); } }} /><div className="wb-quick-results">{quickFiles.slice(0, 80).map((file) => <button key={file.id} onClick={() => { setQuickOpen(false); void openFile(file.skill, file.path); }}><FileCode2 /><span>{file.path.split("/").pop()}<small>{file.id}</small></span></button>)}{!quickFiles.length && <p>没有匹配的文件</p>}</div></DialogContent></Dialog>
+    <Dialog open={active && newFileOpen} onOpenChange={setNewFileOpen}><DialogContent><DialogHeader><DialogTitle>在 {skillName} 中新建文件</DialogTitle></DialogHeader><Input autoFocus aria-label="新文件相对路径" placeholder="例如 scripts/check.py" value={newPath} onChange={(event) => setNewPath(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") createFile(); }} /><p className="text-xs text-muted-foreground">子文件夹会在保存时自动创建。</p>{newFileError && <p className="text-xs text-destructive">{newFileError}</p>}<Button onClick={createFile}>创建文件</Button></DialogContent></Dialog>
   </div>;
 }
 

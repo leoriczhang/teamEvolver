@@ -30,4 +30,4 @@ When a connection required for Candidate validation has MA Replay turned off, th
 
 ModelArk is authoritative for MA Skill content and versions. Check **Integration Center → MA Collection → Publication History** for the result, then **Members and Skills** for the latest cloud version and the version bound to each target member. Existing Sessions retain their original configuration; new Sessions see the applied version.
 
-If a new cloud version already exists, recheck the Candidate baseline and diff. To restore content, open the Skill in **Agent Context → Skill Versions**. If the target version offers rollback, create a rollback Candidate, then validate it, publish it and verify member bindings.
+If a new cloud version already exists, recheck the Candidate baseline and diff. To restore content, open the Skill in **Agent Context → Skills → Versions**. If the target version offers rollback, create a rollback Candidate, then validate it, publish it and verify member bindings.

@@ -17,4 +17,4 @@ Adapter 是由运维保存的可信 Python 文件，需定义字面量字典 `RE
 | 绑定到目标租户（租户管理员） | `PUT /api/replay-adapter`，传 `file` 与可选 `revision`。省略版本时取最新保存版本。 |
 | 确认绑定 | `GET /api/replay-adapter`。 |
 
-完成后从 [实验工作台或数据集](../guides/03-console.md) 运行真实用例，确认分支隔离、对话连续，且能读取实际结果。
+完成后从 [Skills 的「实验」页签或「数据集」](../guides/03-console.md) 运行真实用例，确认分支隔离、对话连续，且能读取实际结果。

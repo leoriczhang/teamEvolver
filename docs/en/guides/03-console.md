@@ -10,8 +10,9 @@ Select your tenant after signing in. Platform administrators manage users and te
 | Review recent evolution | Evolution Calendar and Daily Evolution Report in **Workbench** |
 | Check Sessions, Candidates, Replay and releases | **Evolution → Sessions, Candidates, Candidate Replay Records, Publication History** |
 | Evolve or normalize the entry Agent's System Prompt | **Evolution → System Prompt**. Review the before and after text, publish, and verify the live version. |
-| Inspect Skills, experience and context | **Agent Context → Skill Versions, Experience Library, Memory Library, Resource Library** |
-| Build datasets and test Skill changes | **Experiments and Datasets → Datasets, Experiment Workbench** |
+| Inspect Skills, experience and context | **Agent Context → Skills, Experience Library, Memory Library, Resource Library** |
+| Test Skill changes | **Agent Context → Skills → Versions**, open the Skill, then start an experiment from its current published version |
+| Build or manage reusable datasets | **Validation → Datasets**; select a dataset directly in the Skills **Experiment** tab |
 | Connect Sessions | **Settings → Integration Center** for MA Collection, Data Source Pull, and Runtime Push |
 | Configure evolution | **Settings → Evolution Settings** for run policy, pipeline, models, Replay, and publication |
 | Manage tenants and users | **Settings → Tenants and Users** for membership and capacity, with platform accounts and tenants shown according to permissions |

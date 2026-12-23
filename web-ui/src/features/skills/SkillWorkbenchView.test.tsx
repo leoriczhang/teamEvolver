@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
-import { api } from "@/api/client";
+import { api, tenantHeaders } from "@/api/client";
+import { useConsoleLocation } from "@/consoleNavigation";
 import SkillWorkbenchView from "@/features/skills/SkillWorkbenchView";
+import SkillsView from "@/features/skills/SkillsView";
 import "@testing-library/jest-dom/vitest";
-import { act,cleanup,fireEvent,render,screen,waitFor } from "@testing-library/react";
+import { act,cleanup,fireEvent,render,screen,waitFor,within } from "@testing-library/react";
 import { afterEach,beforeEach,describe,expect,it,vi } from "vitest";
 
 vi.mock("@/api/client", async importOriginal => ({
@@ -61,14 +63,72 @@ async function openSkill() {
   await screen.findByRole("option", { name: /测试数据集/ });
 }
 
+function SkillsConsole() {
+  const [{ skillTab, skillSelection }, navigate] = useConsoleLocation();
+  return <SkillsView tab={skillTab ?? "versions"} selection={skillSelection} user={user} navigate={navigate} />;
+}
+
 beforeEach(() => { mockApi.mockReset(); mockApi.mockImplementation(mockRequest); runBody = undefined; window.localStorage?.clear(); window.history.replaceState(null, "", "/"); });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe("Skill code workbench", () => {
   it("opens SKILL.md for the exact skill from a reference URL", async () => {
     window.history.replaceState(null, "", "/?view=workspace&skill_ref=demo");
-    render(<SkillWorkbenchView active user={user} />);
+    render(<SkillsConsole />);
     expect(await screen.findByRole("textbox", { name: "代码编辑器 SKILL.md" })).toHaveValue(md);
+  });
+
+  it("opens an experiment on the selected MA connection and keeps its draft when returning to Versions", async () => {
+    mockApi.mockImplementation(async (path, init) => {
+      const connection = tenantHeaders(path, init?.headers).get("X-MA-Connection-Id");
+      if (path === "/api/ma/connections") return { connections: [{ connection_id: "video" }, { connection_id: "visual" }] };
+      const visual = { ...index.skills[0], version: 54, connection_id: "visual" };
+      if (path === "/api/skills") return { skills: [visual, { ...visual, version: 53, connection_id: "video" }] };
+      if (path === "/api/skills/demo/versions/54") {
+        expect(connection).toBe("visual");
+        return { version: 54, current_version: 54 };
+      }
+      if (path === "/api/replay-lab/workspace") {
+        return { ...index, skills: [{ ...visual, version: connection === "visual" ? 54 : 53, connection_id: connection }] };
+      }
+      if (path.startsWith("/api/replay-lab/workspace/demo/file")) {
+        expect(connection).toBe("visual");
+        return { path: "SKILL.md", editable: true, version: 54, sha256: "original-hash", content: md + "\nVisual template" };
+      }
+      if (path === "/api/replay-lab/skills/demo") return { name: "demo", skill_md: md, version: 54 };
+      if (path === "/api/replay-lab/runs" && init?.method === "POST") expect(connection).toBe("visual");
+      return mockRequest(path, init);
+    });
+    render(<SkillsConsole />);
+    expect(screen.getByRole("tab", { name: "版本" })).toHaveAttribute("aria-selected", "true");
+    const visualRow = await screen.findByRole("row", { name: /demo visual.*v54/ });
+    fireEvent.click(within(visualRow).getByRole("button", { name: "版本 / 回滚" }));
+    fireEvent.click(await screen.findByRole("button", { name: "基于线上 v54 开实验" }));
+    const editor = await screen.findByRole("textbox", { name: "代码编辑器 SKILL.md" });
+    expect(editor).toHaveValue(md + "\nVisual template");
+    fireEvent.change(editor, { target: { value: md + "\nDraft for visual" } });
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "版本" }), { button: 0 });
+    expect(await screen.findByRole("row", { name: /demo visual.*v54/ })).toBeVisible();
+    expect(screen.queryByRole("textbox", { name: "代码编辑器 SKILL.md" })).not.toBeInTheDocument();
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "实验" }), { button: 0 });
+    expect(screen.getByRole("textbox", { name: "代码编辑器 SKILL.md" })).toHaveValue(md + "\nDraft for visual");
+    await screen.findByRole("option", { name: /测试数据集/ });
+    fireEvent.click(screen.getByRole("button", { name: /运行调试/ }));
+    await waitFor(() => expect(runBody).toMatchObject({ skill_id: "demo", expected_version: 54, candidate_skill_md: md + "\nDraft for visual" }));
+  });
+
+  it("refuses to open a differently versioned file even if the index still shows the expected version", async () => {
+    mockApi.mockImplementation(async (path, init) => {
+      if (path === "/api/replay-lab/workspace") return { ...index, skills: [{ ...index.skills[0], version: 54 }] };
+      if (path.startsWith("/api/replay-lab/workspace/demo/file")) {
+        return { path: "SKILL.md", editable: true, version: 55, sha256: "new-hash", content: "Published just now" };
+      }
+      return mockRequest(path, init);
+    });
+    render(<SkillWorkbenchView active user={user} selection={{ name: "demo", version: 54, connectionId: "" }} />);
+    expect(await screen.findByText(/当前线上版本已不是 v54/)).toBeVisible();
+    expect(screen.queryByRole("textbox", { name: "代码编辑器 SKILL.md" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /运行调试/ })).not.toBeInTheDocument();
   });
 
   it("reads the selected cloud connection and refreshes same-name files when switching", async () => {

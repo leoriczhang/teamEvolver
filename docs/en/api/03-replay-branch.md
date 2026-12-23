@@ -17,4 +17,4 @@ Use an independent Session and workspace per branch, preserve continuity across 
 | Bind it in the target tenant (tenant administrator) | `PUT /api/replay-adapter` with `file` and optional `revision`. Omit the revision to use the latest saved version. |
 | Confirm the binding | `GET /api/replay-adapter`. |
 
-Run a real case from the [Experiment Workbench or Datasets](../guides/03-console.md) to verify branch isolation, turn continuity and access to actual results.
+Run a real case from the [Skills Experiment tab or Datasets](../guides/03-console.md) to verify branch isolation, turn continuity and access to actual results.

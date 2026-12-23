@@ -433,12 +433,12 @@ describe("original console functionality", () => {
     state.customerMode = mode;
     render(<App />);
     const navigation = await screen.findByRole("navigation", { name: "主导航" });
-    await within(navigation).findByRole("button", { name: "实验工作台" });
+    await within(navigation).findByRole("button", { name: "Skills" });
     expect(within(navigation).getByRole("button", { name: "设置" })).toHaveAttribute("aria-expanded", "false");
     expect(within(navigation).queryByRole("button", { name: "进化设置" })).not.toBeInTheDocument();
     openSettings(navigation);
     for (const name of ["工作台", "会话", "候选", "发布历史", "接入中心", "进化设置", "租户与用户",
-      "实验工作台", "记忆库", "资源库", "运行与审计", "技能挖掘"]) {
+      "Skills", "记忆库", "资源库", "运行与审计", "技能挖掘"]) {
       expect(within(navigation).getByRole("button", { name })).toBeVisible();
     }
     expect(within(within(navigation).getByRole("region", { name: "设置" })).getAllByRole("button")).toHaveLength(3);
@@ -450,7 +450,11 @@ describe("original console functionality", () => {
   it("keeps the workbench focused and opens OpenViking assets from the sidebar", async () => {
     render(<App />);
     const navigation = await screen.findByRole("navigation", { name: "主导航" });
-    fireEvent.click(within(navigation).getByRole("button", { name: "实验工作台" }));
+    fireEvent.click(within(navigation).getByRole("button", { name: "Skills" }));
+    expect(screen.getByRole("tab", { name: "版本" })).toHaveAttribute("aria-selected", "true");
+    expect(within(navigation).queryByRole("button", { name: "实验工作台" })).not.toBeInTheDocument();
+    expect(within(navigation).getByRole("button", { name: "数据集" })).toBeVisible();
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "实验" }), { button: 0 });
     expect(await screen.findByText("skill-workbench-body")).toBeVisible();
     expect(screen.queryByText("skill-lab-body")).toBeNull();
     expect(screen.queryByText("memory-lab-body")).toBeNull();
@@ -468,7 +472,7 @@ describe("original console functionality", () => {
     render(<App />);
     const navigation = await screen.findByRole("navigation", { name: "主导航" });
     const context = within(navigation).getByRole("region", { name: "Agent 上下文" });
-    for (const label of ["Skill 版本", "记忆库", "经验库", "资源库"]) {
+    for (const label of ["Skills", "记忆库", "经验库", "资源库"]) {
       expect(within(context).getByRole("button", { name: label })).toBeVisible();
     }
     expect(within(navigation).queryByText("知识与方法")).not.toBeInTheDocument();
@@ -499,7 +503,7 @@ describe("original console functionality", () => {
     render(<App />);
     const navigation = await screen.findByRole("navigation", { name: "主导航" });
     expect(
-      await within(navigation).findByRole("button", { name: "实验工作台" }),
+      await within(navigation).findByRole("button", { name: "Skills" }),
     ).toBeVisible();
     openSettings(navigation);
     openGroup(navigation, "运行与审计");
@@ -516,26 +520,30 @@ describe("original console functionality", () => {
 
   it("opens the code workspace directly without requiring OpenViking", async () => {
     state.openVikingConfigured = false;
-    window.history.replaceState(null, "", "/?view=workspace");
+    window.history.replaceState(null, "", "/?view=workspace&skill_ref=demo&connection_id=ma-example");
     render(<App />);
     expect(await screen.findByText("skill-workbench-body")).toBeVisible();
-    expect(window.location.search).toContain("view=workspace");
+    const params = new URLSearchParams(window.location.search);
+    expect(params.get("view")).toBe("skills");
+    expect(params.get("skill_tab")).toBe("experiment");
+    expect(params.get("skill_ref")).toBe("demo");
+    expect(params.get("connection_id")).toBe("ma-example");
     const navigation = screen.getByRole("navigation", { name: "主导航" });
-    expect(within(navigation).getByRole("button", { name: "实验工作台" })).toBeVisible();
+    expect(within(navigation).getByRole("button", { name: "Skills" })).toBeVisible();
   });
 
   it("keeps platform assets independent when OpenViking is configured later", async () => {
     state.openVikingConfigured = false;
     render(<App />);
     const navigation = await screen.findByRole("navigation", { name: "主导航" });
-    await within(navigation).findByRole("button", { name: "实验工作台" });
+    await within(navigation).findByRole("button", { name: "Skills" });
     openGroup(navigation, "运行与审计");
 
     fireEvent.click(within(navigation).getByRole("button", { name: "运行状态" }));
     fireEvent.click(await screen.findByRole("button", { name: "configure-openviking" }));
 
     expect(
-      await within(navigation).findByRole("button", { name: "实验工作台" }),
+      await within(navigation).findByRole("button", { name: "Skills" }),
     ).toBeVisible();
     expect(within(navigation).getByRole("button", { name: "平台资产" })).toBeVisible();
     expect(within(navigation).queryByText("未配置")).toBeNull();

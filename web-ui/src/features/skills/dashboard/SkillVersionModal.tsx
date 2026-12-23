@@ -29,12 +29,14 @@ export default function SkillVersionModal({
   open,
   onClose,
   onRolled,
+  onExperiment,
 }: {
   name: string | null;
   initialVersion: number | null;
   open: boolean;
   onClose: () => void;
   onRolled: () => void;
+  onExperiment?: (currentVersion: number) => void;
 }) {
   const [version, setVersion] = useState<number | null>(initialVersion);
   const [data, setData] = useState<SkillVersionResp | null>(null);
@@ -111,6 +113,11 @@ export default function SkillVersionModal({
           <ErrorText>加载失败：{error}</ErrorText>
         ) : data ? (
           <div className="space-y-4 text-sm">
+            {onExperiment && !loading && data.version === version && data.current_version > 0 && (
+              <div className="flex justify-end">
+                <Button size="sm" onClick={() => onExperiment(data.current_version)}>基于线上 v{data.current_version} 开实验</Button>
+              </div>
+            )}
             {/* version switcher */}
             <div>
               <span className="mr-1 text-xs text-muted-foreground">版本</span>

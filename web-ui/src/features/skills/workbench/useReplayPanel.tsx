@@ -15,6 +15,7 @@ export function useReplayPanel({
   lockedSkillName = "",
   externalDraftMd,
   externalVersion,
+  externalBaselineChanged = false,
   embedded = false,
   compact = false,
   externalFiles,
@@ -26,6 +27,7 @@ export function useReplayPanel({
   lockedSkillName?: string;
   externalDraftMd?: string;
   externalVersion?: number;
+  externalBaselineChanged?: boolean;
   embedded?: boolean;
   compact?: boolean;
   externalFiles?: Record<string, string>;
@@ -480,7 +482,7 @@ const selectedDataset = datasets.find(
   );
 const baselineVersion = externalVersion ?? skill?.version;
 const pinnedVersion = selectedDataset?.skills.find(ref => ref.skill_id === skillName)?.revision;
-const baselineMismatch = (!!externalVersion && !!skill?.version && externalVersion !== skill.version)
+const baselineMismatch = externalBaselineChanged || (!!externalVersion && !!skill?.version && externalVersion !== skill.version)
   || (pinnedVersion != null && baselineVersion != null && Number(pinnedVersion) !== baselineVersion);
 const editingDataset = datasets.find(
     (item) => item.dataset_id === datasetDraft.dataset_id

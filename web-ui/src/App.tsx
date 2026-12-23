@@ -25,7 +25,7 @@ import DashboardView from "@/features/skills/DashboardView";
 import DailyEvolutionReportView from "@/features/skills/DailyEvolutionReportView";
 import EvolutionCalendarView from "@/features/skills/EvolutionCalendarView";
 import ExperienceLibraryView from "@/features/skills/ExperienceLibraryView";
-import SkillWorkbenchView from "@/features/skills/SkillWorkbenchView";
+import SkillsView from "@/features/skills/SkillsView";
 import PromptEvolution from "@/features/skills/PromptEvolution";
 import type { CalendarEvent } from "@/features/skills/calendarEvents";
 import { type TenantsResp } from "@/features/tenants/api/client";
@@ -120,14 +120,6 @@ const STANDALONE_PAGES: StandalonePageConfig[] = [
     render: ({ active, user }) => <ObservabilityView active={active} user={user} />,
   },
   {
-    key: "workspace",
-    title: "实验工作台",
-    description: "在代码文件夹中编辑 Skill，通过 True Replay 在线调试并查看执行结果。",
-    badge: "Workspace",
-    scope: "tenant",
-    render: ({ active, user }) => <SkillWorkbenchView active={active} user={user} />,
-  },
-  {
     key: "memory-library",
     title: "记忆库",
     description: "浏览和维护 Agent 的个人记忆与团队记忆。",
@@ -178,7 +170,7 @@ const STANDALONE_PAGES: StandalonePageConfig[] = [
 ];
 
 export default function App() {
-  const [{ view, candidate: candidateId, replayRun, candidateScope, settingsTab, taskLogId }, navigate] = useConsoleLocation();
+  const [{ view, candidate: candidateId, replayRun, candidateScope, settingsTab, taskLogId, skillTab, skillSelection }, navigate] = useConsoleLocation();
   const [mineInputDir, setMineInputDir] = useState("");
   const [auth, setAuth] = useState<AuthStatus | null>(null);
   const [checkingAuth, setCheckingAuth] = useState(true);
@@ -199,7 +191,7 @@ export default function App() {
 
   useEffect(() => {
     if (mainRef.current) mainRef.current.scrollTop = 0;
-  }, [view, candidateId, replayRun, settingsTab]);
+  }, [view, candidateId, replayRun, settingsTab, skillTab]);
 
   function openCalendarEvent(event: CalendarEvent) {
     if (event.kind === "replay") navigate("replay-history", { replayRun: event.id });
@@ -316,7 +308,7 @@ export default function App() {
     if (tenantId === activeTenantId) return;
     setActiveTenantId(tenantId);
     const url = new URL(window.location.href);
-    for (const key of ["candidate", "candidate_scope", "replay_run", "session_ref", "skill_ref", "dataset", "replay"]) {
+    for (const key of ["candidate", "candidate_scope", "replay_run", "session_ref", "skill_ref", "skill_version", "skill_connection", "dataset", "replay"]) {
       url.searchParams.delete(key);
     }
     window.location.assign(url.toString());
@@ -416,7 +408,7 @@ export default function App() {
         )}
         <ConsoleSidebarNavigation view={view} canView={canView}
           openVikingMissing={openVikingConfigChecked && !openVikingConfigured}
-          onSelect={key => { navigate(key); setUserMenuOpen(false); }} />
+          onSelect={key => { if (key !== "skills" || view !== "skills") navigate(key); setUserMenuOpen(false); }} />
         <UserMenu
           user={auth.user}
           open={userMenuOpen}
@@ -440,7 +432,10 @@ export default function App() {
               {CurrentIcon && <CurrentIcon aria-hidden="true" size={14} className="shrink-0" />}
               <strong className="truncate">{navItem?.label}</strong>
             </div>
-            <ConsoleSearch navigate={(next, focus) => { navigate(next, focus); setUserMenuOpen(false); }}
+            <ConsoleSearch navigate={(next, focus) => {
+              navigate(next, next === "skills" && view === "skills" ? { ...focus, skillSelection } : focus);
+              setUserMenuOpen(false);
+            }}
               canView={canView}
               canViewTab={tab => canViewSettingsTab(tab, { isAdmin, isPlatform, hasTenant })}
               openVikingMissing={openVikingConfigChecked && !openVikingConfigured} />
@@ -468,7 +463,7 @@ export default function App() {
                     return;
                   }
                   if (destination === "skills") {
-                    navigate("workspace");
+                    navigate("skills", { skillTab: "experiment" });
                     return;
                   }
                   navigate(`mine-${destination}` as MiningViewKey);
@@ -484,12 +479,13 @@ export default function App() {
         </>}
         {canView(view) && view === "daily-evolution-report" &&
           <div className="console-page-shortcut"><Button size="sm" variant="outline" onClick={() => navigate("home")}>返回工作台</Button></div>}
-        {canView(view) && (view === "dashboard" || view === "skills") && <>
-          <PageHeader title={view === "dashboard" ? "会话" : "Skill 版本"}
-            description={view === "dashboard" ? "查看实际会话、分析结果与进化来源。" : "查看正式版本与 Agent 挂载状态。"} />
-          <DashboardView key={`${activeTenantId}:${view}`} active canManage={isAdmin}
-            mode={view === "skills" ? "skills" : "sessions"} onNavigate={next => navigate(next as ViewKey)} />
+        {canView(view) && view === "dashboard" && <>
+          <PageHeader title="会话" description="查看实际会话、分析结果与进化来源。" />
+          <DashboardView key={activeTenantId} active canManage={isAdmin}
+            mode="sessions" onNavigate={next => navigate(next as ViewKey)} />
         </>}
+        {canView(view) && view === "skills" && <SkillsView key={`${activeTenantId}:${auth.user?.id}`}
+          tab={skillTab ?? "versions"} selection={skillSelection} user={auth.user} navigate={navigate} />}
         {canView(view) && (view === "candidates" || view === "publications") &&
           <CandidateReviewView key={`${activeTenantId}:${view}:${candidateId ?? ""}:${candidateScope ?? ""}`}
             initialCandidateId={candidateId} initialScope={view === "publications" ? "published" : candidateScope ?? "open"}

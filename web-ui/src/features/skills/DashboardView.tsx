@@ -9,6 +9,7 @@ usePagedItems,
 } from "@/components/common";
 import { Button } from "@/components/ui/button";
 import { clearEntityReference, readEntityReference } from "@/components/EntityReferences";
+import type { SkillSelection } from "@/consoleNavigation";
 import DatasetSelectionDialog,{ type DatasetSelection } from "@/features/replay/datasets/DatasetSelectionDialog";
 import SessionFiltersBar from "@/features/sessions/components/SessionFilters";
 import SessionTable from "@/features/sessions/components/SessionTable";
@@ -20,6 +21,7 @@ import SessionModal,{ type SessTab } from "@/features/skills/dashboard/SessionMo
 import SkillVersionModal from "@/features/skills/dashboard/SkillVersionModal";
 import SkillEditModal from "@/features/skills/skills/SkillEditModal";
 import { toastErr,toastOk } from "@/lib/toast";
+import { cn } from "@/lib/utils";
 import { useCallback,useEffect,useRef,useState,type ReactNode } from "react";
 
 const POLL_MS = 15_000;
@@ -44,11 +46,15 @@ export default function DashboardView({
   canManage = false,
   mode,
   onNavigate,
+  selectedSkill,
+  onExperiment,
 }: {
   active: boolean;
   canManage?: boolean;
   mode: "sessions" | "skills";
-  onNavigate: (view: string) => void;
+  onNavigate?: (view: string) => void;
+  selectedSkill?: SkillSelection;
+  onExperiment?: (selection: SkillSelection) => boolean;
 }) {
   const [skillList, setSkillList] = useState<SkillListResp | null>(null);
   const [skillError, setSkillError] = useState("");
@@ -132,7 +138,7 @@ export default function DashboardView({
   const inflight = useRef(false);
   const refreshSequence = useRef(0);
   // modal state
-  const [skillModal, setSkillModal] = useState<{ name: string; version: number } | null>(null);
+  const [skillModal, setSkillModal] = useState<SkillSelection | null>(null);
   const [sessModal, setSessModal] = useState<{ sid: string; tab: SessTab } | null>(() => {
     const sid = mode === "sessions" && readEntityReference("session");
     return sid ? { sid, tab: "detail" } : null;
@@ -216,19 +222,25 @@ export default function DashboardView({
   );
   const skillNames = Object.keys(skills);
   const skillPager = usePagedItems(skillNames);
+  const selectedKey = selectedSkill?.connectionId ? `${selectedSkill.connectionId}:${selectedSkill.name}` : selectedSkill?.name;
+  const selectedIndex = selectedKey == null ? -1 : skillNames.indexOf(selectedKey);
+  const { setPage: setSkillPage, pageSize: skillPageSize } = skillPager;
+  useEffect(() => {
+    if (active && selectedIndex >= 0) setSkillPage(Math.floor(selectedIndex / skillPageSize) + 1);
+  }, [active, selectedKey, selectedIndex, skillPageSize, setSkillPage]);
   const sessPager = serverPager(sessions.page, sessions.total, sessions.rows?.length || 0);
 
   return (
     <div className="workspace-page overview-page">
       {mode === "sessions" && <>
       <div className="workspace-tools">
-        <Button variant="outline" size="sm" onClick={() => onNavigate("filter-audit")}>过滤审计</Button>
+        <Button variant="outline" size="sm" onClick={() => onNavigate?.("filter-audit")}>过滤审计</Button>
         <Button variant="outline" size="sm" onClick={sessions.reload}>刷新</Button>
       </div>
       {datasetSelection && <DatasetSelectionDialog
         selection={datasetSelection.selection} selectionCount={datasetSelection.count}
         onClose={() => setDatasetSelection(null)}
-        onSaved={() => { setDatasetSelection(null); onNavigate("datasets"); }}
+        onSaved={() => { setDatasetSelection(null); onNavigate?.("datasets"); }}
       />}
         <OverviewAnalysis sessions={sessions} />
       <Panel
@@ -395,11 +407,13 @@ export default function DashboardView({
                   };
                   const v = s.version || 0;
                   const canRoll = v > 1;
+                  const target = { name, version: v, connectionId: s.connection_id || "" };
+                  const chosen = selectedSkill?.name === name && selectedSkill.connectionId === target.connectionId;
                   return (
                     <tr
                       key={n}
-                      className="clickable"
-                      onClick={() => { select(); setSkillModal({ name, version: v }); }}
+                      className={cn("clickable", chosen && "bg-primary/5")}
+                      onClick={() => { select(); setSkillModal(target); }}
                     >
                       <Td>{name}{s.connection_id && <span className="ml-2 text-xs text-muted-foreground">
                         {s.connection_id}
@@ -423,16 +437,16 @@ export default function DashboardView({
                           >
                             编辑
                           </Button>
-                          {canRoll ? (
+                          {canRoll || onExperiment ? (
                             <Button
                               variant="outline"
                               size="sm"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                select(); setSkillModal({ name, version: v });
+                                select(); setSkillModal(target);
                               }}
                             >
-                              版本 / 回滚
+                              {canRoll ? "版本 / 回滚" : "版本详情"}
                             </Button>
                           ) : (
                             <span className="text-xs text-muted-foreground">—</span>
@@ -451,15 +465,19 @@ export default function DashboardView({
 
       {/* modals */}
       <SkillVersionModal
+        key={JSON.stringify([skillModal?.connectionId, skillModal?.name])}
         name={skillModal?.name ?? null}
         initialVersion={skillModal?.version ?? null}
-        open={!!skillModal}
+        open={active && !!skillModal}
         onClose={() => setSkillModal(null)}
         onRolled={() => refresh(true)}
+        onExperiment={onExperiment && skillModal ? version => {
+          if (onExperiment({ ...skillModal, version })) setSkillModal(null);
+        } : undefined}
       />
       <SkillEditModal
         name={skillEditName}
-        open={skillEditName !== undefined}
+        open={active && skillEditName !== undefined}
         onClose={() => setSkillEditName(undefined)}
         onSaved={() => refresh(true)}
       />

@@ -49,7 +49,7 @@ export default function ConsoleSearch({ navigate, canView, canViewTab, openVikin
     const row = results[index];
     if (!row) return;
     setOpen(false);
-    navigate(row.view, row.tab ? { settingsTab: row.tab } : undefined);
+    navigate(row.view, { settingsTab: row.tab, skillTab: row.skillTab });
   }
 
   function handleKey(event: KeyboardEvent<HTMLInputElement>) {

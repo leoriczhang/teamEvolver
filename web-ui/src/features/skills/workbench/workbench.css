@@ -1,4 +1,4 @@
-.skill-workbench { --wb-editor:var(--surface); --wb-sidebar:#f6f3fa; --wb-hover:#eee9f6; --wb-line:var(--border); --wb-blue:var(--accent); height:calc(100dvh - 176px); min-height:520px; display:flex; flex-direction:column; overflow:hidden; border:1px solid var(--wb-line); border-radius:14px; background:var(--wb-editor); }
+.skill-workbench { --wb-editor:var(--surface); --wb-sidebar:#f6f3fa; --wb-hover:#eee9f6; --wb-line:var(--border); --wb-blue:var(--accent); height:calc(100dvh - var(--wb-page-offset, 176px)); min-height:520px; display:flex; flex-direction:column; overflow:hidden; border:1px solid var(--wb-line); border-radius:14px; background:var(--wb-editor); }
 .skill-workbench button { cursor:pointer; }
 .skill-workbench button:disabled { cursor:default; opacity:.4; }
 .skill-workbench button:focus-visible, .skill-workbench input:focus-visible { outline:2px solid var(--ring); outline-offset:-2px; }

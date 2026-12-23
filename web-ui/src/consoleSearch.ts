@@ -1,5 +1,5 @@
 import type { LucideIcon } from "lucide-react";
-import { navSections, settingsTabLabels, settingsTabs, type SettingsTab, type SettingsView, type ViewKey } from "@/consoleNavigation";
+import { navSections, settingsTabLabels, settingsTabs, type SettingsTab, type SettingsView, type SkillTab, type ViewKey } from "@/consoleNavigation";
 
 type Entry = {
   id: string;
@@ -7,6 +7,7 @@ type Entry = {
   trail: string;
   view: ViewKey;
   tab?: SettingsTab;
+  skillTab?: SkillTab;
   icon: LucideIcon;
   keywords: string;
   requiresOpenViking?: boolean;
@@ -22,11 +23,10 @@ const pageKeywords: Partial<Record<ViewKey, string>> = {
   "system-prompt-evolution": "系统提示词 Prompt Agent职责",
   publications: "发布记录 版本发布 谁发布 上线历史",
   "replay-history": "回放记录 回放结果 历史回放 验证结果",
-  skills: "技能版本 Skill历史 云端版本",
+  skills: "Skill 版本 技能版本 Skill历史 云端版本",
   "experience-library": "经验沉淀 经验条目 已发布经验",
   "memory-library": "记忆 Memory",
   "resource-library": "资源 文件 附件",
-  workspace: "实验 Skill编辑 Skill文件 实验室",
   datasets: "评测集 测试集 回归用例 候选来源 回放数据集",
   "session-settings": "接入配置 会话来源 接入管理",
   "evolution-settings": "进化配置",
@@ -61,6 +61,10 @@ const entries: Entry[] = navSections.flatMap(({ label, items }) => items.flatMap
     id: item.key, title: item.label, trail: label, icon: item.icon, view: item.key,
     keywords: pageKeywords[item.key] ?? "", requiresOpenViking: item.requiresOpenViking,
   };
+  if (item.key === "skills") return [page, {
+    ...page, id: "skills:experiment", skillTab: "experiment" as const, title: "实验",
+    trail: `${label} / ${item.label}`, keywords: "实验工作台 Skill编辑 Skill文件 实验室",
+  }];
   const tabs = (settingsTabs[item.key as SettingsView] ?? []) as readonly SettingsTab[];
   return [page, ...tabs.map((tab): Entry => ({
     ...page, id: `${item.key}:${tab}`, tab, title: settingsTabLabels[tab], trail: `${label} / ${item.label}`,

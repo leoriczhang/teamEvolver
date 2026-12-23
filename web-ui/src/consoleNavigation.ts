@@ -29,13 +29,12 @@ export const NAV_SECTIONS = [
     { key: "replay-history", label: "候选回放记录", icon: History, shortcut: true },
   ] },
   { id: "knowledge", label: "Agent 上下文", items: [
-    { key: "skills", label: "Skill 版本", icon: FileDiff },
+    { key: "skills", label: "Skills", icon: FileDiff },
     { key: "experience-library", label: "经验库", icon: ClipboardCheck },
     { key: "memory-library", label: "记忆库", icon: BookOpenText },
     { key: "resource-library", label: "资源库", icon: FolderTree },
   ] },
-  { id: "experiments", label: "实验与数据集", items: [
-    { key: "workspace", label: "实验工作台", icon: FolderTree },
+  { id: "experiments", label: "验证", items: [
     { key: "datasets", label: "数据集", icon: Database },
   ] },
   { id: "settings", label: "设置", settings: true, items: [
@@ -101,8 +100,11 @@ function validSettingsTab(view: ViewKey, value: string | null | undefined) {
   return tabs.find(tab => tab === value);
 }
 
+export type SkillTab = "versions" | "experiment";
+export type SkillSelection = { name: string; version?: number; connectionId?: string };
 type Focus = {
   candidate?: string; replayRun?: string; candidateScope?: "processed"; settingsTab?: SettingsTab; taskLogId?: string;
+  skillTab?: SkillTab; skillSelection?: SkillSelection;
 };
 export type Navigate = (view: ViewKey, focus?: Focus) => void;
 type Location = { view: ViewKey } & Focus;
@@ -112,6 +114,7 @@ function readLocation(url: URL): Location {
   const raw = params.get("view");
   const legacy = raw && Object.prototype.hasOwnProperty.call(legacySettings, raw) ? legacySettings[raw] : undefined;
   let view: ViewKey = legacy?.view ?? (keys.has(raw as ViewKey) ? raw as ViewKey : "home");
+  if (raw === "workspace") view = "skills";
   if (raw === "review-center") view = "candidates";
   if (raw === "agent-assets") view = "memory-library";
   if (raw === "dashboard") {
@@ -119,8 +122,18 @@ function readLocation(url: URL): Location {
     if (params.get("tab") === "audit") view = "evolution-audit";
     if (params.get("tab") === "filter") view = "filter-audit";
   }
+  const skillName = view === "skills" ? params.get("skill_ref") : null;
+  const version = Number(params.get("skill_version"));
+  const skillSelection = skillName && skillName === skillName.trim() && skillName !== "." && skillName !== ".."
+    && !/[/\\<>?#\p{Cc}]/u.test(skillName) ? {
+      name: skillName,
+      version: Number.isSafeInteger(version) && version > 0 ? version : undefined,
+      connectionId: params.get("skill_connection") ?? undefined,
+    } : undefined;
   return {
     view,
+    skillTab: view === "skills" && (raw === "workspace" || params.get("skill_tab") === "experiment") ? "experiment" : undefined,
+    skillSelection,
     settingsTab: legacy?.settingsTab ?? validSettingsTab(view, params.get("settings_tab")),
     candidate: ["candidates", "publications"].includes(view) ? params.get("candidate") || undefined : undefined,
     replayRun: view === "replay-history" ? params.get("replay_run") || undefined : undefined,
@@ -129,15 +142,24 @@ function readLocation(url: URL): Location {
   };
 }
 
-function writeLocation(url: URL, { view, candidate, replayRun, candidateScope, settingsTab, taskLogId }: Location) {
+function writeLocation(url: URL, { view, candidate, replayRun, candidateScope, settingsTab, taskLogId, skillTab, skillSelection }: Location) {
   const params = url.searchParams;
   params.set("view", view);
   params.delete("tab");
   Object.entries({ candidate, replay_run: replayRun, candidate_scope: candidateScope,
-    settings_tab: validSettingsTab(view, settingsTab), task_log_id: view === "task-logs" ? taskLogId : undefined }).forEach(([key, value]) => {
-    if (value) params.set(key, value);
+    settings_tab: validSettingsTab(view, settingsTab), task_log_id: view === "task-logs" ? taskLogId : undefined,
+    skill_tab: view === "skills" && skillTab === "experiment" ? skillTab : undefined,
+    skill_ref: view === "skills" ? skillSelection?.name : undefined,
+    skill_version: view === "skills" ? skillSelection?.version?.toString() : undefined,
+    skill_connection: view === "skills" ? skillSelection?.connectionId : undefined,
+  }).forEach(([key, value]) => {
+    if (value != null) params.set(key, value);
     else params.delete(key);
   });
+  if (view === "skills" && skillTab === "experiment" && skillSelection?.connectionId != null) {
+    if (skillSelection.connectionId) params.set("connection_id", skillSelection.connectionId);
+    else params.delete("connection_id");
+  }
 }
 
 export function useConsoleLocation(): [Location, Navigate] {
@@ -158,7 +180,6 @@ export function useConsoleLocation(): [Location, Navigate] {
     const next = { view, ...focus };
     const url = new URL(window.location.href);
     if (view !== "dashboard") url.searchParams.delete("session_ref");
-    if (view !== "workspace") url.searchParams.delete("skill_ref");
     writeLocation(url, next);
     if (url.href !== window.location.href) window.history.pushState(null, "", url);
     setLocation(next);
