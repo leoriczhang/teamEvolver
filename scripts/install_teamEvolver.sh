@@ -37,6 +37,11 @@ cd "$ROOT_DIR"
 "$VENV_DIR/bin/python" -m pip install --no-deps -e .
 "$VENV_DIR/bin/python" -m pip install ruff pytest pytest-asyncio anyio build
 "$VENV_DIR/bin/python" -m pip check
+if [[ ! -s "$ROOT_DIR/dist/te-connect.zip" ]]; then
+  mkdir -p "$ROOT_DIR/dist"
+  "$VENV_DIR/bin/python" "$ROOT_DIR/scripts/te_client_zipapp.py" "$ROOT_DIR/dist/te.pyz" \
+    --skill-zip "$ROOT_DIR/dist/te-connect.zip"
+fi
 
 if [[ "$APPLY_SCHEMA" -eq 1 ]]; then
   "$VENV_DIR/bin/teamEvolver" schema apply

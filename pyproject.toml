@@ -67,6 +67,7 @@ team_replay = ["README.md"]
 "session_ingestion.adapters" = ["*.py", "README.md"]
 "session_ingestion.adapters._shared" = ["*.md"]
 teamEvolver = [
+    "te-connect.zip",
     "web/*.html",
     "web/dist/*.html",
     "web/dist/assets/*",

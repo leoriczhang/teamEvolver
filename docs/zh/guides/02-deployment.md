@@ -39,6 +39,8 @@ docker compose ps
 
 也可用进程管理器分别启动 `teamEvolver start --role api` 和 `teamEvolver start --role worker`。两种角色各自检查 `/readyz`；再通过对外地址打开控制台并确认后台任务实际执行。
 
+如需分发 Agent 接入包，请用租户管理员账号在「设置 → 接入中心」实测一次「下载租户接入包」。官方发布的应用 wheel 含通用 `te-connect.zip`，由 API 在下载时加入当前租户的接入信息。若旧部署提示未安装 Skill 包，请升级到含该资源的发行版；也可先将通用 ZIP 放到 API 使用的 `teamEvolver` Python 包目录旁（源码部署时即仓库根目录），然后重试下载。
+
 ### 为 Agent 提供 HTTPS 入口
 
 产品部署默认只对外暴露 API 的 `52010` 一个端口。内网可信环境可以直接使用 HTTP 单端口部署（不设置 `TEAMEVOLVER_API_TLS_*`）；浏览器会标注「不安全」，且远程 HTTP 不是安全上下文，前端会使用降级复制方式。需要浏览器受信或安全上下文时，在 API 进程同时设置 `TEAMEVOLVER_API_TLS_CERT_FILE` 与 `TEAMEVOLVER_API_TLS_KEY_FILE`，重启后 `52010` 直接提供 HTTPS。也可以用受信域名的 HTTPS 反向代理转发到只监听回环地址的 API；代理保留原始 Host 并设置 `X-Forwarded-Proto: https`。不要把 Worker 健康端口或 PostgreSQL 作为接入入口。

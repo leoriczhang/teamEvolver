@@ -39,6 +39,8 @@ docker compose ps
 
 Alternatively, run `teamEvolver start --role api` and `teamEvolver start --role worker` separately under a process manager. Check `/readyz` for each role, then open the console through its public address and verify that a background job runs.
 
+To distribute Agent onboarding packages, sign in as a tenant administrator and test **Download tenant package** in the Integration Center. The application wheel in an official release includes the generic `te-connect.zip`; the API adds the selected tenant's connection information on download. If an older deployment reports a missing package, upgrade to a release that includes the asset, or place the generic ZIP beside the `teamEvolver` Python package directory used by the API (the repository root in a source deployment) and retry.
+
 ### Expose HTTPS for Agents
 
 The default product deployment exposes only the API port `52010`. A trusted internal network can run HTTP-only on that single port (do not set `TEAMEVOLVER_API_TLS_*`); browsers mark it insecure and remote HTTP is not a secure context, so the console falls back for clipboard copy. For browser-trusted TLS or a secure context, set both `TEAMEVOLVER_API_TLS_CERT_FILE` and `TEAMEVOLVER_API_TLS_KEY_FILE` in the API process, then restart; `52010` then serves HTTPS directly. Alternatively, use an HTTPS reverse proxy on a trusted hostname and forward to an API bound to loopback, preserving the original Host and setting `X-Forwarded-Proto: https`. Do not expose Worker health or PostgreSQL as Agent endpoints.

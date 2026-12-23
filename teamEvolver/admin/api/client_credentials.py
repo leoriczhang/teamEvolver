@@ -1,11 +1,10 @@
 """Issue client credentials under the caller's interactive console identity."""
 
-from pathlib import Path as FilePath
-
 from fastapi import APIRouter, Path, Request
 from fastapi.responses import FileResponse
 from starlette.exceptions import HTTPException
 
+from teamEvolver.agent_skill_package import find_skill_package
 from teamEvolver.security.agent_principal import normalize_user_id
 
 from ..client_credentials import TOKEN_HASH, ClientCredentialRepository
@@ -36,13 +35,11 @@ def create_router(services):
         user = getattr(request.state, "console_user", None) or {}
         if getattr(request.state, "tenant_source", "") != "console" or not user.get("id"):
             raise HTTPException(403, "CONSOLE_LOGIN_REQUIRED")
-        package_root = FilePath(__file__).resolve().parents[3]
-        candidates = (package_root / "te-connect.zip", package_root / "dist/te-connect.zip")
-        for candidate in candidates:
-            if candidate.is_file():
-                return FileResponse(candidate, filename="te-connect.zip", media_type="application/zip",
-                                    headers={"Cache-Control": "private, no-store"})
-        raise HTTPException(404, "TE_SKILL_PACKAGE_NOT_INSTALLED")
+        package = find_skill_package()
+        if package is None:
+            raise HTTPException(404, "TE_SKILL_PACKAGE_NOT_INSTALLED")
+        return FileResponse(package, filename="te-connect.zip", media_type="application/zip",
+                            headers={"Cache-Control": "private, no-store"})
 
     @router.get(
         "/api/client-credentials", summary="列出自己的 TE 客户端凭证",

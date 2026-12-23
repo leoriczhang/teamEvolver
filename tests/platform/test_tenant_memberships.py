@@ -245,15 +245,29 @@ def test_only_target_tenant_admin_can_view_or_import_key(app, root, store):
     ).status_code == 403
 
 
-def test_tenant_admin_downloads_prefilled_zip_without_changing_portable_client(app, root, store, tmp_path, monkeypatch):
-    from teamEvolver.tenants.api import agent_package
+@pytest.mark.parametrize("bundled", [True, False], ids=["wheel", "deployment-override"])
+def test_tenant_admin_downloads_prefilled_zip_without_changing_portable_client(
+    app, root, store, tmp_path, monkeypatch, bundled,
+):
+    from teamEvolver import agent_skill_package
+    from teamEvolver.admin.api.client_credentials import create_router
 
-    monkeypatch.setattr(agent_package, "__file__", str(tmp_path / "teamEvolver/tenants/api/agent_package.py"))
+    # The lightweight tenant fixture does not mount PostgreSQL-only console routes.
+    app.include_router(create_router(SimpleNamespace(tx=_FakeTx())))
+    package = tmp_path / "teamEvolver"
+    package.mkdir()
+    monkeypatch.setattr(agent_skill_package, "__file__", str(package / "agent_skill_package.py"))
     monkeypatch.setenv("TEAMEVOLVER_AGENT_HTTPS_URL", "https://te.example:8443")
     monkeypatch.setenv("TEAMEVOLVER_AGENT_CERTIFICATE_SHA256", "a" * 64)
-    with ZipFile(tmp_path / "te-connect.zip", "w") as archive:
+    with ZipFile(package / "te-connect.zip", "w") as archive:
         archive.writestr("te-connect/SKILL.md", "Skill instructions")
         archive.writestr("te-connect/scripts/te.pyz", b"unchanged client bytes")
+    client = b"unchanged client bytes"
+    if not bundled:
+        client = b"independently updated client"
+        with ZipFile(tmp_path / "te-connect.zip", "w") as archive:
+            archive.writestr("te-connect/SKILL.md", "Newer Skill instructions")
+            archive.writestr("te-connect/scripts/te.pyz", client)
     created = root.post("/api/tenants", json={"display_name": "FDE Team", "account_id": "fde"}).json()
     member = _register(app, "fde-member")
     store.set_member("fde", "fde-member", "member", "active", "root")
@@ -265,11 +279,16 @@ def test_tenant_admin_downloads_prefilled_zip_without_changing_portable_client(a
     assert response.headers["content-type"] == "application/zip"
     assert response.headers["cache-control"] == "private, no-store"
     with ZipFile(io.BytesIO(response.content)) as archive:
-        assert archive.read("te-connect/scripts/te.pyz") == b"unchanged client bytes"
+        assert archive.read("te-connect/scripts/te.pyz") == client
         assert json.loads(archive.read("te-connect/scripts/connection.json")) == {
             "url": "https://te.example:8443", "tenant": "fde", "tenant_name": "FDE Team",
             "key": created["agent_token"], "fingerprint": "a" * 64,
         }
+    generic = member.get("/api/client-credentials/skill-package", headers=headers)
+    assert generic.status_code == 200
+    with ZipFile(io.BytesIO(generic.content)) as archive:
+        assert archive.read("te-connect/scripts/te.pyz") == client
+        assert "te-connect/scripts/connection.json" not in archive.namelist()
 
 
 def test_create_tenant_requires_platform_admin(app, root: TestClient):

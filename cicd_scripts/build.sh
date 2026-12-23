@@ -3,7 +3,7 @@
 #
 #   release/
 #     teamEvolver-<version>-py3-none-any.whl   application (Python packages,
-#                                               schema SQL, console assets)
+#                                               schema SQL, console assets, te-connect.zip)
 #     wheels/                                   hashed dependency wheelhouse;
 #                                               source-only dependencies keep
 #                                               their locked sdist
@@ -120,6 +120,11 @@ find "$STAGE_DIR/src" -type d -name "__pycache__" -prune -exec rm -rf {} +
 find "$STAGE_DIR/src" -type f \( -name "*.pyc" -o -name ".DS_Store" \) -delete
 cp "$ROOT_DIR/build-requirements.lock" "$STAGE_DIR/"
 
+echo "[build] portable Agent client"
+"$PYTHON_BIN" "$ROOT_DIR/scripts/te_client_zipapp.py" "$RELEASE_DIR/te.pyz" \
+  --skill-zip "$RELEASE_DIR/te-connect.zip" --release "${TE_CLIENT_RELEASE:-0}"
+cp "$RELEASE_DIR/te-connect.zip" "$STAGE_DIR/src/teamEvolver/te-connect.zip"
+
 echo "[build] offline application wheel build in $RUNTIME_IMAGE ($docker_platform)"
 docker run --rm --platform "$docker_platform" --network none \
   -v "$STAGE_DIR:/stage" -v "$RELEASE_DIR:/release" "$RUNTIME_IMAGE" sh -ec '
@@ -131,8 +136,6 @@ rm -rf "$STAGE_DIR"
 cp "$ROOT_DIR/requirements.lock" "$ROOT_DIR/build-requirements.lock" "$RELEASE_DIR/"
 cp "$ROOT_DIR/cicd_scripts/install.sh" "$ROOT_DIR/container_start.sh" "$RELEASE_DIR/"
 chmod +x "$RELEASE_DIR/install.sh" "$RELEASE_DIR/container_start.sh"
-"$PYTHON_BIN" "$ROOT_DIR/scripts/te_client_zipapp.py" "$RELEASE_DIR/te.pyz" \
-  --skill-zip "$RELEASE_DIR/te-connect.zip" --release "${TE_CLIENT_RELEASE:-0}"
 
 echo "[build] manifest"
 "$PYTHON_BIN" - "$ROOT_DIR" "$RELEASE_DIR" "$TARGET_ARCH" "$RUNTIME_IMAGE" <<'PY'
