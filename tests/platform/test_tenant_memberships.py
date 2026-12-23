@@ -606,6 +606,39 @@ def test_team_package_signup_rejects_taken_identity_without_binds(app, root: Tes
     assert len(store.memberships(user_id="new-starter", tenant_id=tenant)) == 1
 
 
+def test_team_package_binds_existing_account_only_after_password_verification(app, root, store):
+    tenant = root.post("/api/tenants", json={"display_name": "ASIS", "account_id": "asis"}).json()
+    tid = tenant["tenant"]["tenant_id"]
+    agent = TestClient(app, base_url="http://192.0.2.10:1080")
+    headers = {"Authorization": f"Bearer {tenant['agent_token']}"}
+    path = "/internal/agents/users/bind"
+    _register(app, "existing-user")
+    before = next(u for u in store.load_registry()["users"] if u["id"] == "existing-user")
+    for payload in ({"user_id": "existing-user", "password": "bad"}, {"user_id": "missing", "password": "foo"},
+                    {"user_id": "existing-user"}):
+        resp = agent.post(path, headers=headers, json=payload)
+        assert (resp.status_code, resp.json()["detail"]) == (401, "INVALID_ACCOUNT_CREDENTIALS")
+    assert not store.memberships(user_id="existing-user", tenant_id=tid)
+    assert all(u["id"] != "missing" for u in store.load_registry()["users"])
+    body = {"user_id": "existing-user", "password": "test-password", "runtimes": ["codex"], "machine": "mac"}
+    assert agent.post(path, json=body).status_code == 401
+    bound = agent.post(path, headers=headers, json=body)
+    assert bound.status_code == 200, bound.text
+    assert bound.json()["created"] is False and bound.json()["membership_created"] is True
+    assert bound.json()["user"]["id"] == "existing-user"
+    assert "test-password" not in bound.text
+    assert next(u for u in store.load_registry()["users"] if u["id"] == "existing-user")["password_hash"] == \
+        before["password_hash"]
+    store.set_member(tid, "existing-user", "tenant_admin", "active", "root")
+    again = agent.post(path, headers=headers, json=body)
+    assert again.status_code == 200 and again.json()["membership_created"] is False
+    assert store.memberships(user_id="existing-user", tenant_id=tid)[0]["role"] == "tenant_admin"
+    _register(app, "disabled-user")
+    store.set_member(tid, "disabled-user", "member", "disabled", "root")
+    blocked = agent.post(path, headers=headers, json={**body, "user_id": "disabled-user"})
+    assert (blocked.status_code, blocked.json()["detail"]) == (403, "MEMBERSHIP_DISABLED")
+
+
 def test_agent_token_mismatch_and_invalid_are_rejected(app, root: TestClient):
     created = root.post("/api/tenants", json={"display_name": "Mismatch", "account_id": "mis"}).json()
     token = created["agent_token"]

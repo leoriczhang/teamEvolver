@@ -238,7 +238,7 @@ class IdentityStore:
         return self._run(run())
 
     def edit_users(self, edit: Callable, *, actor="", action="user.update",
-                   membership_updates=None, membership_action="membership.import"):
+                   membership_updates=None, membership_action="membership.import", ensure_member=None):
         """Run validation and read/modify/write in one transaction."""
         async def run():
             async with self._connection() as conn:
@@ -260,6 +260,17 @@ class IdentityStore:
                 memberships = [json.loads(row["record"]) for row in await conn.fetch(
                     f"SELECT record FROM {self.prefix}tenant_memberships"
                 )]
+                joined = None
+                if ensure_member:
+                    tenant, user_id = ensure_member
+                    existing = next((m for m in memberships
+                                     if (m["tenant_id"], m["user_id"]) == (tenant, user_id)), None)
+                    if existing is not None and existing["status"] != "active":
+                        raise HTTPException(403, "MEMBERSHIP_DISABLED")
+                    if existing is None:
+                        now = time.time()
+                        joined = {"tenant_id": tenant, "user_id": user_id, "role": "member", "status": "active",
+                                  "created_at": now, "updated_at": now, "created_by": actor}
                 active_ids = {u["id"] for u in users if u.get("status", "active") == "active"}
                 for member in memberships:
                     if member["user_id"] in disabled_ids and member["role"] == "tenant_admin" \
@@ -282,13 +293,18 @@ class IdentityStore:
                     await self._audit(conn, actor, membership_action, member["tenant_id"], {
                         "user_id": member["user_id"], "role": member["role"],
                     })
+                if joined:
+                    await self._put_member(conn, joined)
+                    await self._audit(conn, actor, "membership.update", joined["tenant_id"], {
+                        "user_id": joined["user_id"], "role": "member", "status": "active",
+                    })
                 old = {u["id"]: u for u in before}
                 changes = [{key: u.get(key) for key in ("id", "platform_role", "status")}
                            for u in users if u != old.get(u["id"])]
                 await self._audit(conn, actor, action, "", {
                     "changes": changes, "removed": sorted(set(old) - next_ids),
                 })
-                return result
+                return (result, joined is not None) if ensure_member else result
         return self._run(run())
 
     def memberships(self, user_id=None, tenant_id=None):

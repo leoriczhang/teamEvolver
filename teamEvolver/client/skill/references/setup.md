@@ -149,8 +149,10 @@ identity is unchanged. The signed client update channel remains shared locally.
 
 For a tenant package from an administrator, install the complete `te-connect`
 folder and invoke its `scripts/te.pyz configure`. The bundled tenant details
-are already filled; enter a new Agent user ID, choose the tools you use, then
-click **保存并连接**. Use **可选设置** for reporting, sync, and evolution options.
+are already filled. Select **使用已有账号** and enter your user ID and password,
+or select **注册新账号** and enter an unused ID if you do not have an account.
+Password sign-in requires HTTPS or a local forward. Choose the tools you use,
+then click **保存并连接**. Use **可选设置** for reporting, sync, and evolution options.
 For new browser connections, the preselected tools are Trae, Codex, and
 豆包工作. The default is to report new Sessions across local projects with
 redacted tool arguments and results, automatically sync published team Skills,

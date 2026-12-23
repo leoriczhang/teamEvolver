@@ -174,6 +174,8 @@ def apply_payload(profile, payload, args=None, *, start_worker=None):
     previous = read_json(base / "config.json", {}) or {}
     bundle = package_config.prefill(args, previous)
     member_package = package_config.member_package(args, previous)
+    existing_account = bool(bundle) and payload.get("account_mode") == "existing"
+    account_password = str(payload.get("account_password") or "") if existing_account else None
     credential = read_json(base / "credential.json", {}) or {}
     project = _project_from_payload(payload, args)
 
@@ -286,7 +288,8 @@ def apply_payload(profile, payload, args=None, *, start_worker=None):
     registration = configure.register_agent_user(
         api, user_id, password=password, runtimes=runtimes,
         project=project.name if project else "", username=configure.local_username(),
-        machine=configure.local_machine(), new_member=bool(bundle))
+        machine=configure.local_machine(), new_member=bool(bundle) and not existing_account,
+        account_password=account_password)
     return configure.apply_profile(
         profile, previous, url=url, tenant=tenant, user_id=user_id, certificate=certificate,
         key=key, runtimes=runtimes, features=features, project=project, api=api,
@@ -397,6 +400,8 @@ def _handler_factory(profile, args, token, done, holder, start_worker):
                                  "state": _settings_state(selected, state_args)})
             except configure.AgentUserIdError as exc:
                 self._send(200, {"ok": False, "field": "user_id", "error": str(exc)})
+            except configure.AgentAccountError as exc:
+                self._send(200, {"ok": False, "field": "account_password", "error": str(exc)})
             except (ClientError, OSError, ValueError, UnicodeError) as exc:
                 self._send(200, {"ok": False, "error": str(exc)})
 

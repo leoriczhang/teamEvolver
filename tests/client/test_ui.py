@@ -171,6 +171,20 @@ def test_prefilled_package_joins_separate_tenant_without_typing_key(monkeypatch,
     assert register.call_args.kwargs["new_member"] is False
 
 
+def test_account_password_binding_refuses_remote_plaintext_and_uses_bind():
+    api = Mock(url="http://te.example")
+    with pytest.raises(configure.AgentAccountError, match="HTTPS"):
+        configure.register_agent_user(api, "alice", account_password="secret-for-test")
+    api.request.assert_not_called()
+    api.url = "https://te.example"
+    api.request.return_value = (200, {}, {"registered": True, "created": False, "tenant_id": "pilot"})
+    result = configure.register_agent_user(api, "alice", account_password="secret-for-test")
+    api.request.assert_called_once_with("POST", "/internal/agents/users/bind",
+                                       body={"user_id": "alice", "password": "secret-for-test"})
+    assert result["created"] is False
+    assert "secret-for-test" not in json.dumps(result)
+
+
 def test_desktop_channels_configure_and_report_without_hooks(monkeypatch, tmp_path):
     monkeypatch.setenv("TEAMEVOLVER_CLIENT_HOME", str(tmp_path / "state"))
     monkeypatch.setenv("HOME", str(tmp_path / "home"))

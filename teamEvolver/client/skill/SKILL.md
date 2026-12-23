@@ -41,10 +41,10 @@ running setup.
    `127.0.0.1` and a one-time local URL; also print the URL so the user can
    open it if the browser does not open automatically.
 2. With a tenant package from the administrator, the window shows the team name
-   and already has its connection details. The user must choose an unused Agent
-   user ID and select their tools. Saving creates the user and joins the team;
-   if the ID is already in use, the user must choose another ID or contact the
-   administrator to connect an existing account. No TE console login is needed.
+   and already has its connection details. Users with an account choose
+   **使用已有账号** and enter their Agent user ID and password. Users without an
+   account choose **注册新账号** and enter an unused ID. Neither flow requires
+   opening the TE console. Account passwords are not stored by the client.
    New browser connections preselect Trae, Codex and 豆包工作, with automatic
    reporting of new Sessions, redacted tool details, automatic team Skill sync,
    and all local projects eligible for team Skill evolution. Ask the user to

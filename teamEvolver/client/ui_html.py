@@ -81,6 +81,10 @@ button:disabled{opacity:.55;cursor:wait}
       <section class="card glass">
         <h2><span class="step" aria-hidden="true">1</span> 填写你的账号</h2>
         <p class="sub" id="connectionHint">已有账号时，请填写管理员提供的连接信息。</p>
+        <div class="seg" id="accountMode" aria-label="接入方式" hidden>
+          <button type="button" data-value="existing">使用已有账号</button>
+          <button type="button" data-value="signup">注册新账号</button>
+        </div>
         <div class="grid2" id="manualConnection">
           <label class="field">TE 地址<input type="text" id="fieldUrl" placeholder="https://te.example.com:52010"></label>
           <label class="field">团队 ID<input type="text" id="fieldTenant" placeholder="例如 my-team"></label>
@@ -94,6 +98,12 @@ button:disabled{opacity:.55;cursor:wait}
         </label>
         <p class="field-error" id="userError" role="alert" hidden></p>
         <p class="hint" id="userHint">这是 TE 用来识别你的账号。</p>
+        <label class="field" id="accountPasswordWrap" hidden>
+          <span>已有 TE 账号密码<span class="required">必填</span></span>
+          <input type="password" id="fieldAccountPassword" autocomplete="current-password"
+                 maxlength="1024" placeholder="填写已有账号的密码" aria-describedby="accountError">
+        </label>
+        <p class="field-error" id="accountError" role="alert" hidden></p>
       </section>
 
       <section class="card glass">
@@ -189,6 +199,7 @@ button:disabled{opacity:.55;cursor:wait}
 <script>
 const TOKEN = "__TE_TOKEN__";
 let S = null;
+let ACCOUNT_MODE = "signup";
 let FORM = {runtimes:new Set(), capture:{mode:"off",scope:"project"}, toolContent:"text", team:{mode:"off",dests:{}}, evolution:"none", applied:false};
 const $ = (id) => document.getElementById(id);
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -228,14 +239,18 @@ function hydrate() {
   $("fieldUser").value = c.user_id || "";
   $("fieldKey").value = "";
   $("fieldRegisterPassword").value = "";
+  $("fieldAccountPassword").value = "";
   const bundled = Boolean(S.bundled_tenant);
+  $("accountMode").hidden = !bundled || S.configured;
+  ACCOUNT_MODE = "signup";
   $("manualConnection").hidden = bundled;
   $("fieldUser").readOnly = bundled && S.configured;
   $("intro").textContent = bundled ? `把你使用的 Agent 连接到「${S.bundled_tenant}」。` : "填写你的账号，选好你使用的工具，然后保存。";
   $("connectionHint").textContent = bundled
-    ? (S.configured ? "这里显示这台电脑已连接的账号。" : "管理员已填好团队信息。请给自己起一个团队内未使用的 ID。")
+    ? (S.configured ? "这里显示这台电脑已连接的账号。" : "管理员已填好团队信息。有账号就用原账号，没有再注册。")
     : "有团队接入包时，直接打开包内的向导。手动连接请填写管理员提供的信息。";
   $("userHint").textContent = bundled ? (S.configured ? "可继续调整已连接的工具和选项。" : "可用汉字、字母和数字，词之间可用短横线、下划线或点。保存时会检查是否重名。") : "使用个人 Key 时，填写该 Key 对应的用户 ID。";
+  renderAccountMode();
   $("keyHint").textContent = c.has_key ? "接入 Key 已保存，留空会继续使用。更换账号或地址时，需要填写新的 Key。"
     : "使用个人 Key 时，请把控制台登录密码留空。";
   $("savedPanel").hidden = !S.configured;
@@ -361,6 +376,7 @@ function collect() {
     profile:S.profile,
     url:$("fieldUrl").value.trim(), tenant:$("fieldTenant").value.trim(), user_id:$("fieldUser").value.trim(),
     key:$("fieldKey").value.trim(), register_password:$("fieldRegisterPassword").value, runtimes,
+    account_mode:ACCOUNT_MODE,
     capture:{mode:FORM.capture.mode, scope:FORM.capture.mode === "auto" ? FORM.capture.scope : "project"},
     tool_content:FORM.toolContent,
     team_skills:{mode:FORM.team.mode, dests:{...FORM.team.dests}},
@@ -368,6 +384,8 @@ function collect() {
     project:$("fieldProject").value.trim() || null,
     pull_skills:$("pullSkills").checked
   };
+  if (ACCOUNT_MODE === "existing" && !$("accountMode").hidden)
+    payload.account_password = $("fieldAccountPassword").value;
   return payload;
 }
 function showMsg(text, kind) {
@@ -379,12 +397,37 @@ function userError(text) {
   $("fieldUser").setAttribute("aria-invalid", String(Boolean(text)));
   if (text) $("fieldUser").focus();
 }
+function accountError(text) {
+  $("accountError").textContent = text;
+  $("accountError").hidden = !text;
+  $("fieldAccountPassword").setAttribute("aria-invalid", String(Boolean(text)));
+  if (text) $("fieldAccountPassword").focus();
+}
+function renderAccountMode() {
+  const existing = ACCOUNT_MODE === "existing" && !$("accountMode").hidden;
+  $("accountPasswordWrap").hidden = !existing;
+  $("fieldAccountPassword").required = existing;
+  $("fieldUser").autocomplete = existing ? "username" : "off";
+  $("fieldUser").placeholder = existing ? "填写已有的 Agent 用户 ID" : "例如 zhangsan-design";
+  if (!$("accountMode").hidden) $("userHint").textContent = existing
+    ? "用已有账号验证身份，不会重复注册。"
+    : "请填写一个未被使用的 ID，保存时会检查是否重名。";
+  $("accountMode").querySelectorAll("button").forEach(button => {
+    const active = ACCOUNT_MODE === button.dataset.value;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-pressed", String(active));
+  });
+  accountError("");
+}
 async function apply() {
   if (!S) return;
   const payload = collect();
   $("msg").className = "msg";
   if (!payload.user_id) return userError("请填写 Agent 用户 ID。");
   userError("");
+  if (payload.account_mode === "existing" && !payload.account_password)
+    return accountError("请填写已有 TE 账号的密码。");
+  accountError("");
   if (!payload.runtimes.length) return showMsg("请选择至少一个工具。", "error");
   if (!payload.url || !payload.tenant) return showMsg("请填写 TE 地址和团队 ID。", "error");
   if (payload.team_skills.mode !== "off") {
@@ -402,6 +445,10 @@ async function apply() {
       if (res.field === "user_id") {
         $("msg").className = "msg";
         userError(res.error);
+      } else if (res.field === "account_password") {
+        $("msg").className = "msg";
+        $("fieldAccountPassword").value = "";
+        accountError(res.error);
       } else showMsg(res.error || "连接失败", "error");
       return;
     }
@@ -461,6 +508,13 @@ document.querySelectorAll("#evolutionScope button").forEach(b => b.addEventListe
 $("fieldUrl").addEventListener("input", renderSummary);
 $("fieldTenant").addEventListener("input", renderSummary);
 $("fieldUser").addEventListener("input", () => { userError(""); renderSummary(); });
+$("fieldAccountPassword").addEventListener("input", () => accountError(""));
+$("accountMode").querySelectorAll("button").forEach(button => button.addEventListener("click", () => {
+  ACCOUNT_MODE = button.dataset.value;
+  $("fieldAccountPassword").value = "";
+  userError("");
+  renderAccountMode();
+}));
 $("fieldKey").addEventListener("input", renderSummary);
 $("applyBtn").addEventListener("click", apply);
 $("profileSelect").addEventListener("change", e => switchProfile(e.target.value));

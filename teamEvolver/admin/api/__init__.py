@@ -525,6 +525,11 @@ def _register_agent_user_routes(router: APIRouter, config, effective_config) -> 
     """Self-registration for coding Agent users authenticated with a tenant Key."""
 
     @router.post(
+        "/internal/agents/users/bind",
+        summary="用已有 TE 账号密码接入团队",
+        description="验证现有账号密码后登记设备；未加入时按普通成员加入。不创建新账号或修改密码。",
+    )
+    @router.post(
         "/internal/agents/users/signup",
         summary="使用团队接入包注册新的 Agent 用户",
         description="仅创建新用户和当前租户的成员关系。已存在的用户 ID 返回 409，不关联已有账号。",
@@ -545,7 +550,8 @@ def _register_agent_user_routes(router: APIRouter, config, effective_config) -> 
         if source not in {"token", "client"}:
             raise HTTPException(status_code=401, detail="TENANT_TOKEN_REQUIRED")
         signup = request.url.path.endswith("/signup")
-        if signup and personal:
+        bind = request.url.path.endswith("/bind")
+        if (signup or bind) and personal:
             raise HTTPException(status_code=401, detail="TENANT_TOKEN_REQUIRED")
         raw_user = body.get("user_id") if isinstance(body, dict) else None
         try:
@@ -559,13 +565,32 @@ def _register_agent_user_routes(router: APIRouter, config, effective_config) -> 
         display_name = str(body.get("display_name") or user_id).strip()[:160] or user_id
         password = ""
         if body.get("password") is not None:
-            password = str(body.get("password") or "")
-            if password and not 8 <= len(password) <= 128:
+            if bind and not isinstance(body["password"], str):
+                raise HTTPException(401, "INVALID_ACCOUNT_CREDENTIALS")
+            password = str(body["password"] or "")
+            if not bind and password and not 8 <= len(password) <= 128:
                 raise HTTPException(status_code=400, detail="PASSWORD_INVALID")
         tenant_id = current_tenant_id()
         cfg = effective_config()
         store = IdentityStore(config)
         now = _now()
+        verified_hash = ""
+        if bind:
+            if not password or len(password) > 1024:
+                raise HTTPException(401, "INVALID_ACCOUNT_CREDENTIALS")
+
+            def verify_existing():
+                data = store.load_registry()
+                try:
+                    _, record = _find_user(data, user_id)
+                except HTTPException:
+                    return ""
+                encoded = str(record.get("password_hash") or "")
+                return encoded if encoded and _verify_password(password, encoded) else ""
+
+            verified_hash = await asyncio.to_thread(verify_existing)
+            if not verified_hash:
+                raise HTTPException(401, "INVALID_ACCOUNT_CREDENTIALS")
         raw_runtimes = body.get("runtimes") if isinstance(body.get("runtimes"), list) else []
         runtimes: list[str] = []
         for item in raw_runtimes[:10]:
@@ -620,6 +645,8 @@ def _register_agent_user_routes(router: APIRouter, config, effective_config) -> 
                 raise HTTPException(409, "USER_ID_TAKEN")
             for existing in data.get("users") or []:
                 if str(existing.get("id") or "") == user_id:
+                    if bind and existing.get("password_hash") != verified_hash:
+                        raise HTTPException(401, "INVALID_ACCOUNT_CREDENTIALS")
                     if str(existing.get("status") or "active") != "active":
                         raise HTTPException(status_code=403, detail="USER_DISABLED")
                     if runtimes:
@@ -629,6 +656,8 @@ def _register_agent_user_routes(router: APIRouter, config, effective_config) -> 
                             config=cfg,
                         )
                     return existing, False
+            if bind:
+                raise HTTPException(401, "INVALID_ACCOUNT_CREDENTIALS")
             if personal:
                 raise HTTPException(403, "ACTIVE_MEMBER_REQUIRED")
             payload = {"id": user_id, "display_name": display_name, "role": "user",
@@ -639,7 +668,12 @@ def _register_agent_user_routes(router: APIRouter, config, effective_config) -> 
             return user, True
 
         actor = "agent-self-register"
-        if signup:
+        if bind:
+            (user, created), membership_created = await asyncio.to_thread(
+                store.edit_users, ensure_account, actor="agent-account-bind",
+                action="user.agent_bind", ensure_member=(tenant_id, user_id),
+            )
+        elif signup:
             registered_at = time.time()
             user, created = await asyncio.to_thread(
                 store.edit_users, ensure_account, actor=actor, action="user.agent_register",

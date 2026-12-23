@@ -312,6 +312,10 @@ class AgentUserIdError(ClientError):
     """An ID validation error the wizard can show next to the user field."""
 
 
+class AgentAccountError(ClientError):
+    """An account-password error the wizard can show in the sign-in section."""
+
+
 def explicit_user_id(user_text, previous):
     if not user_text:
         raise AgentUserIdError("请填写 Agent 用户 ID。")
@@ -326,10 +330,16 @@ def explicit_user_id(user_text, previous):
 
 
 def register_agent_user(api, user_id, *, password="", runtimes=None, project="", username="", machine="",
-                        new_member=False):
+                        new_member=False, account_password=None):
     """Ensure the Agent user exists in TE and has an active membership via the tenant Key."""
     payload = {"user_id": user_id}
-    if password:
+    if account_password is not None:
+        if not isinstance(account_password, str) or not 1 <= len(account_password) <= 1024:
+            raise AgentAccountError("请填写已有 TE 账号的密码。")
+        if onboarding.is_remote_http(api.url):
+            raise AgentAccountError("已有账号密码需要通过 HTTPS 或本机转发提交，请向管理员获取 HTTPS 接入地址。")
+        payload["password"] = account_password
+    elif password:
         payload["password"] = password
     if runtimes:
         payload["runtimes"] = list(runtimes)
@@ -340,16 +350,20 @@ def register_agent_user(api, user_id, *, password="", runtimes=None, project="",
     if machine:
         payload["machine"] = str(machine)
     try:
-        action = "signup" if new_member else "register"
+        action = "bind" if account_password is not None else "signup" if new_member else "register"
         _, _, result = api.request("POST", f"/internal/agents/users/{action}", body=payload)
     except ApiError as exc:
         if exc.status == 404:
+            if account_password is not None:
+                raise AgentAccountError("当前 TE 服务尚不支持账号密码接入，请联系管理员升级或使用个人 Key。") from exc
             if new_member:
                 raise ClientError("当前 TE 服务不支持团队接入包注册，请联系团队管理员。") from exc
             return {"registered": False, "skipped": True,
                     "warning": "当前 TE 服务版本暂不支持自助注册用户，已跳过"}
         if exc.code == "USER_ID_TAKEN":
-            raise AgentUserIdError("这个 Agent 用户 ID 已被使用，请换一个。已有账号请联系团队管理员。") from exc
+            raise AgentUserIdError("这个 Agent 用户 ID 已被使用。如果是你的账号，请选择「使用已有账号」。") from exc
+        if exc.code == "INVALID_ACCOUNT_CREDENTIALS":
+            raise AgentAccountError("账号或密码不正确。若账号未设置密码，请联系管理员。") from exc
         if exc.code == "USER_DISABLED":
             raise ClientError("该 TE 用户已被停用，请联系租户管理员恢复后再试") from exc
         if exc.code == "MEMBERSHIP_DISABLED":
@@ -358,7 +372,8 @@ def register_agent_user(api, user_id, *, password="", runtimes=None, project="",
             raise ClientError("控制台登录密码长度需在 8 到 128 个字符之间") from exc
         raise ClientError(f"自助注册 TE 用户失败：{exc.code}") from exc
     if (not isinstance(result, dict) or not result.get("registered")
-            or (new_member and not (result.get("created") and result.get("membership_created")))):
+            or (new_member and not (result.get("created") and result.get("membership_created")))
+            or (account_password is not None and result.get("created") is not False)):
         raise ClientError("TE 自助注册用户响应无效")
     return {
         "registered": True,
@@ -613,6 +628,9 @@ def _run(args, prompts, *, start_worker):
         tenant = prompts.text("租户 ID（从 TE 控制台复制）", previous.get("tenant", ""))
     if not url_text or not tenant:
         raise ClientError("TE address and tenant ID are required")
+    existing_account = bool(bundle) and prompts.choice(
+        "如何连接这个团队？", [("register", "注册新账号"), ("existing", "使用已有账号")],
+    ) == "existing"
     user_text = prompts.text("Agent 用户 ID（必填，例如 zhangsan-design）", previous.get("user_id", ""))
     user_id = explicit_user_id(user_text, previous)
     if package_config.member_package(args, previous) and previous.get("user_id", user_id) != user_id:
@@ -747,9 +765,11 @@ def _run(args, prompts, *, start_worker):
     )
     if not prompts.confirm("确认写入以上配置并应用？", True):
         raise ClientError("Nothing applied")
+    account_password = prompts.secret("已有 TE 账号密码") if existing_account else None
     registration = register_agent_user(
         api, user_id, runtimes=runtimes, project=project.name if project else "",
-        username=local_username(), machine=local_machine(), new_member=bool(bundle))
+        username=local_username(), machine=local_machine(), new_member=bool(bundle) and not existing_account,
+        account_password=account_password)
 
     result = apply_profile(
         args.profile, previous, url=url, tenant=tenant, user_id=user_id, certificate=certificate,
