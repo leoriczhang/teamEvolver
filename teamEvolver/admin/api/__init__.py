@@ -532,7 +532,7 @@ def _register_agent_user_routes(router: APIRouter, config, effective_config) -> 
     @router.post(
         "/internal/agents/users/signup",
         summary="使用团队接入包注册新的 Agent 用户",
-        description="仅创建新用户和当前租户的成员关系。已存在的用户 ID 返回 409，不关联已有账号。",
+        description="需要设置密码。仅创建新用户和当前租户的成员关系，已有账号请走 bind。",
     )
     @router.post(
         "/internal/agents/users/register",
@@ -565,11 +565,15 @@ def _register_agent_user_routes(router: APIRouter, config, effective_config) -> 
         display_name = str(body.get("display_name") or user_id).strip()[:160] or user_id
         password = ""
         if body.get("password") is not None:
-            if bind and not isinstance(body["password"], str):
-                raise HTTPException(401, "INVALID_ACCOUNT_CREDENTIALS")
+            if (signup or bind) and not isinstance(body["password"], str):
+                if bind:
+                    raise HTTPException(401, "INVALID_ACCOUNT_CREDENTIALS")
+                raise HTTPException(400, "PASSWORD_INVALID")
             password = str(body["password"] or "")
             if not bind and password and not 8 <= len(password) <= 128:
                 raise HTTPException(status_code=400, detail="PASSWORD_INVALID")
+        if signup and not password.strip():
+            raise HTTPException(400, "PASSWORD_REQUIRED")
         tenant_id = current_tenant_id()
         cfg = effective_config()
         store = IdentityStore(config)

@@ -1,4 +1,4 @@
-# Configure teamEvolver
+# Configure TeamEvolver
 
 ## Startup settings
 

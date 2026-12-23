@@ -35,7 +35,7 @@ def start(role, port, daemon, log_file):
         with runtime_state.daemon_start_lock():
             pid = runtime_state.read_pid()
             if pid and runtime_state.process_alive(pid):
-                raise click.ClickException(f"teamEvolver is already running (PID={pid})")
+                raise click.ClickException(f"TeamEvolver is already running (PID={pid})")
             log_path = Path(log_file or "/tmp/te_runtime.log")
             command = [sys.executable, "-m", "teamEvolver", "start", "--role", role]
             if port:
@@ -67,7 +67,7 @@ def stop():
     """Signal the recorded runtime PID."""
     pid = runtime_state.read_pid()
     if not pid:
-        click.echo("teamEvolver is not running")
+        click.echo("TeamEvolver is not running")
         return
     try:
         os.kill(pid, signal.SIGTERM)
@@ -81,4 +81,4 @@ def stop():
 def status():
     """Inspect the recorded runtime process."""
     pid = runtime_state.read_pid()
-    click.echo(f"teamEvolver: running (PID={pid})" if pid else "teamEvolver: not running")
+    click.echo(f"TeamEvolver: running (PID={pid})" if pid else "TeamEvolver: not running")

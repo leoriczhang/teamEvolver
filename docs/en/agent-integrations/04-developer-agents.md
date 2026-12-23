@@ -35,14 +35,14 @@ On the Codex execution host, extract the ZIP so `~/.agents/skills/te-connect/SKI
 
 > Install and configure the TE Skill.
 
-The Skill runs the bundled client's `configure` command. With a tenant package, choose **使用已有账号** and enter an existing Agent user ID and password, or choose **注册新账号** and enter an unused ID if you do not have an account. New browser configurations preselect Trae, Codex, and Doubao Work. Saving enables automatic reporting of new Sessions across local projects with redacted tool details, automatic sync of published team Skills, and participation of eligible new Sessions in team Skill evolution. The wizard gets the local directories from the computer running it. Change the defaults under **可选设置** if a project needs a narrower scope:
+The Skill runs the bundled client's `configure` command. With a tenant package, choose **使用已有账号** and enter an existing Agent user ID and password, or choose **注册新账号**, enter an unused ID, and set and confirm a password of 8 to 128 characters. There is no initial password. On another computer, open the same team's package and use the same ID and password. If your account has no password, ask the administrator to set one on your existing account. New browser configurations preselect Trae, Codex, and Doubao Work. Saving enables automatic reporting of new Sessions across local projects with redacted tool details, automatic sync of published team Skills, and participation of eligible new Sessions in team Skill evolution. The wizard gets the local directories from the computer running it. Change the defaults under **可选设置** if a project needs a narrower scope:
 
 - Agent runtime (multi-select): choose the runtimes you use and follow their setup steps below. Only new Sessions in the authorized scope are eligible for automatic reporting;
 - Session reporting: off (manual reporting still available), manual only, or automatic reporting of new Sessions; automatic reporting then asks for current project only or all projects on this machine;
 - team Skill sync: off, manual on demand, or automatic sync of published team Skills;
 - team Skill self-evolution: do not participate, participate with current-project Sessions as evidence, or participate with all projects on this machine as evidence.
 
-The window verifies the address, certificate, tenant, user ID, and Key before saving. Existing passwords are verified over HTTPS or a local forward and are never retained by the client. Existing users can also connect with a personal Key. Keys are never echoed or stored in the Skill or repository. Re-running `configure` or `te ui` manages the same profile; use a different `--profile` before the subcommand for another connection. After configuration, run `te status` to inspect enabled capabilities, `skill_reporting` runtimes, and scopes without printing secrets.
+The window verifies the address, certificate, tenant, user ID, and Key before saving. Account setup uses the address in the package, including HTTP for internal deployments. The client never stores the password. Existing users can also connect with a personal Key. Keys are never echoed or stored in the Skill or repository. Re-running `configure` or `te ui` manages the same profile; use a different `--profile` before the subcommand for another connection. After configuration, run `te status` to inspect enabled capabilities, `skill_reporting` runtimes, and scopes without printing secrets.
 
 The open-source bundle contains no deployment settings. HTTP is used only for the public hint (`GET /api/agent-connect`), never for a password, key, or Session. The client probes HTTPS advertised on the same host. Normally trusted HTTPS needs no certificate file or fingerprint. For a self-signed certificate on a private IP, an operator can enable first-use confirmation on a trusted network. The user confirms in their terminal without sharing a certificate or fingerprint with the Agent. For stricter environments, pass `--fingerprint` or a public CA PEM (`--certificate`) obtained from the operator over a trusted channel to `configure`. Changed certificates are not accepted automatically. If there is no usable HTTPS, [ask the operator to enable and advertise it](../guides/02-deployment.md#expose-https-for-agents), or use an existing localhost SSH forward.
 
@@ -77,13 +77,15 @@ The Sessions page groups client batches by original conversation. Expand a conve
 
 The Codex and Claude Code worker rechecks idle transcripts previously observed by an authorized hook every five minutes. It repairs only missing turns within the current authorization. It retains file-based pending markers across network outages longer than 72 hours. `te capture gaps` shows local evidence of gaps and pre-authorization turns. On the original computer, run `te session reconcile --source-id FINGERPRINT` to compare completed native turns with TE receipts. Add `--preview-dir ./review --include-history` to **prepare** missing authorized-project history locally. Review each preview and use `te session submit FILE` to confirm its transfer. Reconcile again to distinguish accepted turns from archived turns. A missing source, conflicting evidence or unavailable receiver does not count as a successful repair.
 
-### Trae and other coding Agents (Skill-triggered reporting)
+### Task completion reporting for tools without Hooks
 
-Selecting Trae with `auto` installs the `te-connect` Skill into `~/.trae-cn/skills/te-connect` and saves project or global authorization. New Trae Sessions need no local Hook: the Skill chooses natural completion moments—such as after a substantive multi-turn exchange or explicit user acceptance/thanks—and reports only real observed prompts, final replies, and observable tool calls from a private temporary JSON file:
+Trae, WorkBuddy, DeepSeek Harness, Doubao Work, and QwenWork use the same task completion check in `te-connect`. After you enable automatic reporting and save, the client writes the rule for Trae and local WorkBuddy code projects. For other environments, the Agent uses the tool's supported settings to import the Skill if needed, add the instruction, and check that it was saved. If the tool cannot load the instruction or run the local client, the Agent reports the specific blocker.
+
+In a new local Session, the Agent checks authorization for the actual tool and project at task completion, and sends only completed, previously unreported turns from a private temporary JSON file:
 
 ```bash
-python3 /absolute/path/te-connect/scripts/te.pyz session report \
-  --runtime trae --project /absolute/path/to/project --file /tmp/te-report.json
+python3 /absolute/path/te-connect/scripts/te.pyz --profile PROFILE session report \
+  --runtime RUNTIME --project /absolute/path/to/project --file /tmp/te-report.json
 ```
 
 Other coding Agents can use the same command. `session report` accepts uploads only when the profile uses `auto`, the runtime is configured, and the project is authorized; it drops turns older than the authorization, applies local redaction and `tool_content` policy, never backfills history, and rejects invented summaries. `te status` lists Skill-driven runtimes under `skill_reporting`.

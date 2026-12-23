@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://teamevolver.local/schemas/agent-context-result-v2.schema.json",
-  "title": "teamEvolver Context Result V2",
+  "title": "TeamEvolver Context Result V2",
   "type": "object",
   "required": ["schema_version", "subject", "snapshot_id", "items", "receipts", "budget", "skills_etag"],
   "properties": {

@@ -9,7 +9,7 @@ unavailable (see ``build_object_store(allow_fallback=...)``).
 ``InMemoryObjectStore`` implements the same contract for unit tests and
 mock-mode engines and is never selectable as a sharing backend.
 
-Public surface (kept stable for teamEvolver integrations and tests):
+Public surface (kept stable for TeamEvolver integrations and tests):
 ``build_object_store``, ``ObjectInfo``, ``InMemoryObjectStore``,
 ``LocalObjectStore``, ``OpenVikingObjectStore``, ``normalize_backend``,
 ``peer_key_prefix``, ``is_not_found_error``, ``probe_viking_availability``.

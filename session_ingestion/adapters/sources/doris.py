@@ -610,7 +610,7 @@ class DorisSourceAdapter:
         return session, traces
 
     def convert_session(self, session, traces):
-        """将 Doris 拉取的 trace 数据转为 teamEvolver 标准 session 格式。
+        """将 Doris 拉取的 trace 数据转为 TeamEvolver 标准 session 格式。
 
         复用 langfuse_convert 的转换逻辑（trace 结构与 Langfuse API 同构）。
         如果 adapter 提供了 session_mapper，在转换后调用以覆盖 title / user_alias 等。

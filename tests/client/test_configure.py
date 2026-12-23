@@ -22,13 +22,18 @@ def test_workbuddy_rule_is_user_scoped_and_respects_local_edits(tmp_path, monkey
     root = tmp_path / ".codebuddy/skills"
     rule = configure.desktop_reporting_rule("workbuddy", "dev", root, enabled=True)
     assert rule == tmp_path / ".codebuddy/rules/te-connect-dev.md"
-    assert "--profile dev status" in rule.read_text()
+    assert "Task completion reporting" in rule.read_text()
+    assert configure.has_desktop_reporting_rule("workbuddy", "dev", root)
+    _, legacy = configure._desktop_rule_bodies("workbuddy", "dev")
+    rule.write_bytes(legacy)
+    assert configure.has_desktop_reporting_rule("workbuddy", "dev", root)
     configure.desktop_reporting_rule("workbuddy", "dev", root, enabled=False)
     assert not rule.exists()
     rule.write_text("my rules")
     with pytest.raises(ClientError, match="保留"):
         configure.desktop_reporting_rule("workbuddy", "dev", root, enabled=True)
     assert rule.read_text() == "my rules"
+    assert not configure.has_desktop_reporting_rule("workbuddy", "dev", root)
 
 
 class FakePrompts:
@@ -186,6 +191,9 @@ def test_deepseek_harness_auto_capture_uses_skill_reporting(monkeypatch, wizard_
     ])
     assert result["features"]["capture"] == {"mode": "auto", "scope": "project"}
     assert result["skill_reporting"] == ["deepseek-harness"]
+    setup = result["completion_setup"]
+    assert setup["tools"]["deepseek-harness"]["state"] == "agent_setup"
+    assert "Task completion reporting" in setup["instruction"]
     assert result["capture_scope"] == "project"
     assert set(capture_policy("default", runtime="deepseek-harness")) == {str(wizard_env)}
 
@@ -241,6 +249,9 @@ def test_trae_only_auto_capture_uses_skill_reporting_and_installs_skill(monkeypa
     assert cfg["runtimes"] == ["trae"]
     status = cli.status(type("Args", (), {"profile": "default"})())
     assert status["skill_reporting"] == ["trae"]
+    rule = status["completion_setup"]["tools"]["trae"]
+    assert rule["state"] == "rule_written"
+    assert rule["rule"] == str(tmp_path / "home/.trae-cn/user_rules/te-connect-default.md")
     assert status["installed_team_skills"] == []
 
 

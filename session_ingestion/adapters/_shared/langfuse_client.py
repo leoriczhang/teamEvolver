@@ -1,6 +1,6 @@
 """HTTP client for the Langfuse v3 public REST API (verified: v3.117.2).
 
-Uses ``httpx`` (already a teamEvolver dependency) so we do not couple to a
+Uses ``httpx`` (already a TeamEvolver dependency) so we do not couple to a
 particular ``langfuse`` SDK release. Authentication is HTTP Basic with the
 project public key as username and secret key as password, exactly as the
 Langfuse public API expects.

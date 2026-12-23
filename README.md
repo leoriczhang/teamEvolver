@@ -1,4 +1,4 @@
-# teamEvolver
+# TeamEvolver
 
 > **TeamEvolver（TE）从真实任务中提出 Skill 改进，让团队用旧任务验证新做法，再把有效的版本分享给其他 Agent。**
 
@@ -99,9 +99,9 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-    C["编程 Agent / Web 控制台"] --> A["teamEvolver API"]
+    C["编程 Agent / Web 控制台"] --> A["TeamEvolver API"]
     A -->|记录任务| P[("PostgreSQL")]
-    W["teamEvolver Worker"] <-->|领取任务、写回结果| P
+    W["TeamEvolver Worker"] <-->|领取任务、写回结果| P
     W -->|执行回放| R["业务 Agent 运行环境"]
     W -->|发布 MA Skill| M["MA 云端"]
     W -->|按需读写知识| O["OpenViking"]
@@ -136,4 +136,4 @@ PostgreSQL 保存会话、候选和发布记录；MA Skill 的正式版本和成
 
 ## Star 趋势
 
-[![teamEvolver 在 GitHub 上的累计 Star 数随日期的变化](https://api.star-history.com/image?repos=leoriczhang/teamEvolver&type=date&legend=top-left)](https://www.star-history.com/#leoriczhang/teamEvolver&Date)
+[![TeamEvolver 在 GitHub 上的累计 Star 数随日期的变化](https://api.star-history.com/image?repos=leoriczhang/teamEvolver&type=date&legend=top-left)](https://www.star-history.com/#leoriczhang/teamEvolver&Date)

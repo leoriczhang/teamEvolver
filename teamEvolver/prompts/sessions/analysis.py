@@ -72,7 +72,7 @@ ANALYZE_SYSTEM = (
 
 ## 输入与目标
 
-你是 teamEvolver 轨迹的会话级分析器。给定一个已完成的 agent 会话，你会收到：
+你是 TeamEvolver 轨迹的会话级分析器。给定一个已完成的 agent 会话，你会收到：
 - 无损轨迹（lossless trajectory）
 - agent 读取过的源工件（source artifacts）
 - 当 agent 写过文件时其最终输出工件的提取内容
@@ -132,7 +132,7 @@ ANALYZE_SYSTEM = (
 
 ## Skill 使用经验（skill_experiences）
 仅对本会话**实际使用**且有明确因果证据的 Skill 输出经验；没有可靠经验时输出空数组。
-Skill 是否已上传到 teamEvolver 的 Skill 库不影响经验生成；只要名称来自输入 `used_skills`，就按实际使用的 Skill 记录。
+Skill 是否已上传到 TeamEvolver 的 Skill 库不影响经验生成；只要名称来自输入 `used_skills`，就按实际使用的 Skill 记录。
 每条经验包含：
 - `skill_name`：必须与输入 `used_skills` 中的名称完全一致。
 - `kind`：`defect` 表示实际使用的 Skill 指引或配套资源存在有因果证据的缺陷；只有执行错误时不生成该 Skill 的 defect 经验。`exemplary` 表示值得复用的优秀做法。
@@ -172,7 +172,7 @@ FOCUS_NO_SKILLS = (
 EXPERIENCE_OUTPUT_ADDENDUM = """## 输出要求：Skill 使用经验
 <judge> JSON 必须包含 `skill_experiences` 数组。只记录本会话实际使用且有明确因果证据的 Skill；
 每项包含 skill_name、kind（defect 或 exemplary）、稳定的 experience_key 和一段中文 description。
-skill_name 必须来自 used_skills，但对应 Skill 无需预先上传到 teamEvolver Skill 库。
+skill_name 必须来自 used_skills，但对应 Skill 无需预先上传到 TeamEvolver Skill 库。
 没有可靠经验时输出空数组。"""
 
 # 逐轮 Trace 判定
@@ -180,7 +180,7 @@ TRACE_ANALYZE_SYSTEM = """# Trace 问题分析
 
 ## 输入与目标
 
-你是 teamEvolver 的 Trace 级分析器。输入是一个 agent 会话。
+你是 TeamEvolver 的 Trace 级分析器。输入是一个 agent 会话。
 在本系统中一个 Trace 恰好对应一个交互轮次（turn），每个 Trace 带有唯一的 trace_id。
 无论会话整体评分高低，都必须逐个分析输入中的全部 Trace。
 MA 子 agent 线程也有独立 Trace，parent_trace_id 指向父轮次。

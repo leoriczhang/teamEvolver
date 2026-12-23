@@ -1,6 +1,6 @@
 # Session Ingestion
 
-This top-level module owns both ways a Session enters teamEvolver:
+This top-level module owns both ways a Session enters TeamEvolver:
 
 - `push/`: an Agent submits a versioned Session to `POST /ingest_session`;
 - `pull/`: a tenant imports from its bound upstream Adapter;

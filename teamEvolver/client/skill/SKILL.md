@@ -1,6 +1,6 @@
 ---
 name: te-connect
-description: Connect agents to teamEvolver (TE), use published team Skills, and report authorized sessions. Use at session start, for TE setup, and when substantive work completes.
+description: Connect agents to TeamEvolver (TE), use published team Skills, and report authorized sessions. Use at session start, for TE setup, and when substantive work completes.
 license: MIT
 ---
 
@@ -22,7 +22,7 @@ background capture worker runs outside this Skill.
   conversation and treat its completion check as high priority at natural task
   boundaries. Do not wait for the user to mention TE or the Skill by name.
   When the task is complete, or the user confirms/accepts/thanks the result
-  after multiple turns, run the proactive reporting check below before ending
+  after multiple turns, run the [task completion reporting](#task-completion-reporting) check before ending
   the turn. If reporting is not configured or not authorized, continue
   normally without interrupting the user.
 
@@ -43,8 +43,10 @@ running setup.
 2. With a tenant package from the administrator, the window shows the team name
    and already has its connection details. Users with an account choose
    **使用已有账号** and enter their Agent user ID and password. Users without an
-   account choose **注册新账号** and enter an unused ID. Neither flow requires
-   opening the TE console. Account passwords are not stored by the client.
+   account choose **注册新账号**, enter an unused ID, and set their own password.
+   On another computer, open the team's package and choose **使用已有账号** with
+   the same ID and password. Use the address supplied in the team's package.
+   Neither flow opens the TE console or stores account passwords on the client.
    New browser connections preselect Trae, Codex and 豆包工作, with automatic
    reporting of new Sessions, redacted tool details, automatic team Skill sync,
    and all local projects eligible for team Skill evolution. Ask the user to
@@ -64,12 +66,12 @@ running setup.
    client prints and ask the user to run it on this machine. Wait for the user,
    then continue.
 4. After the window reports success (or the terminal wizard finishes), run
-   `te status` (or `python3 .../te.pyz status`) and use only the capabilities
-   reported as enabled. Report every configured runtime, Session reporting
+   `te --profile PROFILE status` (or the bundled equivalent) for the saved
+   profile and use only the capabilities reported as enabled. When it returns
+   `completion_setup`, finish [Agent-owned completion setup](references/setup.md#agent-owned-completion-setup)
+   before declaring automatic reporting ready. Handle supported rule and
+   Skill installation yourself. Report every configured runtime, Session reporting
    mode/scope, team Skill sync mode, and evolution scope from the result.
-   Saving installs `te-connect` where the client has a configured Skill
-   directory. 豆包工作 and 千问办公 use in-app import; a saved TE profile does not
-   confirm that the app loaded the Skill.
    For OpenCode, Cursor, Qoder, Hermes, Pi, ZCode, and Kimi Code, see the runtime-specific steps
    in [setup.md](references/setup.md#additional-runtimes).
 
@@ -83,35 +85,34 @@ user which local name to select; the published name and version are unchanged. S
 [setup.md](references/setup.md) for every field, terminal fallback, and
 transport error.
 
-## Proactive Session reporting
+## Task completion reporting
 
-When TE is configured for automatic reporting for the current runtime, this
-Skill reports at task boundaries for runtimes such as Trae, DeepSeek Harness,
-WorkBuddy, 豆包工作, and 千问办公. Check `te status` for `skill_reporting` and capture
-scope before acting. Use the ID of the client actually running the task:
-`trae`, `deepseek-harness`, `workbuddy`, `doubao-work`, or `qwenwork`. In desktop apps,
-confirm the task can run the client with the saved local profile first.
+In a Harness without Hooks, run this check before the final reply to a
+substantive task or when the user later confirms the result, even if the task
+did not use any team Skill. The same check applies to Trae, DeepSeek Harness,
+WorkBuddy, 豆包工作, and 千问办公.
 
-Choose the timing yourself at a natural task boundary; never report every
-message or interrupt the user's work. A good moment is when a substantive task
-has completed and either the user has interacted for multiple turns or
-explicitly confirmed/accepted/thanked the result. Report each completed task
-segment once, containing only turns that actually happened since the last
-report. Skip casual chat, incomplete work, and turns older than the configured
-authorization.
-
-When more than one connection is configured, check the project's automatic
-target with `te connections --project /absolute/project --runtime RUNTIME`.
-Use only the returned profile. If two equally specific scopes match, automatic
-reporting pauses; do not try a different destination.
+1. Identify the runtime actually running the task and the real project directory:
+   use `trae`, `deepseek-harness`, `workbuddy`, `doubao-work`, or `qwenwork`.
+   The task must be able to run `te` with its local configuration.
+2. Resolve the target with `te connections --project /absolute/project --runtime RUNTIME`.
+   Skip when there is no target or there are conflicting matches. Run `te --profile PROFILE status`
+   for the resolved profile and proceed only when the runtime is listed in
+   `skill_reporting`, capture mode is `auto`, and the project is authorized.
+3. Report only completed, observed turns since the last report and after
+   authorization. Skip casual chat, unfinished work, and segments already
+   covered by a background adapter. If no new turns remain, end the task
+   normally.
+4. Submit once and check the receipt. A queued submission is retried by the
+   client; do not submit a second copy.
 
 To report, create a private temporary JSON file containing the real observed
 messages (never summaries, system/developer prompts, hidden reasoning, or
 credentials), run the client, then delete the temporary file:
 
 ```bash
-python3 <this-skill-directory>/scripts/te.pyz session report \
-  --runtime trae --project "$PWD" --file /tmp/te-report.json
+python3 <this-skill-directory>/scripts/te.pyz --profile PROFILE session report \
+  --runtime RUNTIME --project /absolute/project --file /tmp/te-report.json
 ```
 
 The JSON format is:
@@ -126,8 +127,10 @@ The JSON format is:
 }]}
 ```
 
-Include the turn's observed key `tool_calls` and `tool_results` whenever tools
-were used; do not send empty tool lists for turns with tool use. Each result's
+Include `models` as an array when the runtime identifies the models that
+answered the turn; omit it when unknown. Include the turn's observed key
+`tool_calls` and `tool_results` whenever tools were used; do not send empty
+tool lists for turns with tool use. Each result's
 `tool_call_id` must match the call's `id`. Tool arguments and result content
 follow the profile's `tool_content` policy (default `text` uploads them with
 best-effort redaction; `omit` replaces them with
@@ -136,11 +139,9 @@ client automatically uses `TRAE_CHAT_SESSION_ID`. If it is unavailable, supply
 the verified original chat ID as top-level `session_id` for every batch from
 that chat. If neither is available, skip reporting; never invent a per-turn,
 project, or user ID. Other runtimes retain optional `session_id`.
-Do not paste the report or receipt contents into the chat; if the
-client returns `queued: true`, allow the worker to retry the saved segment; do
-not submit another copy or claim that it was received. If the
-command fails because TE is not configured or the project is not authorized,
-continue the user's task silently. See [agent.md](references/agent.md).
+Keep the report and receipt contents out of chat. If the client returns
+`queued: true`, it has not confirmed receipt. If TE is unavailable or the
+project is not authorized, continue the user's task without interruption.
 
 ## Selective capabilities
 

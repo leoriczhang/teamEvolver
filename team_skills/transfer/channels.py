@@ -150,7 +150,7 @@ class MarketplaceAdapter:
         item = packages[0]
         payload = {"slug": str(options.get("slug") or item.name),
                    "displayName": str(options.get("display_name") or item.name),
-                   "version": version, "changelog": str(options.get("changelog") or "Export from teamEvolver"),
+                   "version": version, "changelog": str(options.get("changelog") or "Export from TeamEvolver"),
                    "tags": ["latest"]}
         options.get("_checkpoint", lambda _: None)({"effect": "marketplace_upload"})
         request_json("POST", f"{base}/api/v1/skills", headers=headers,

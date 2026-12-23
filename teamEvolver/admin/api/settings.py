@@ -185,7 +185,7 @@ def create_router(services):
     async def team(request: Request):
         authorize(request, True)
         row = await global_read()
-        name = row.config.get("display_name", "teamEvolver")
+        name = row.config.get("display_name", "TeamEvolver")
         return {"display_name": name, "configured_display_name": name}
 
     @router.put(

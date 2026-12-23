@@ -176,6 +176,16 @@ def apply_payload(profile, payload, args=None, *, start_worker=None):
     member_package = package_config.member_package(args, previous)
     existing_account = bool(bundle) and payload.get("account_mode") == "existing"
     account_password = str(payload.get("account_password") or "") if existing_account else None
+    signup = bool(bundle) and not existing_account
+    if signup:
+        password = payload.get("account_password")
+        configure.validate_new_password(password)
+        if payload.get("confirm_password") != password:
+            raise configure.AgentAccountError("两次输入的密码不同。")
+    else:
+        password = "" if member_package else str(payload.get("register_password") or "")
+        if password and not 8 <= len(password) <= 128:
+            raise ClientError("控制台登录密码长度需在 8 到 128 个字符之间")
     credential = read_json(base / "credential.json", {}) or {}
     project = _project_from_payload(payload, args)
 
@@ -228,10 +238,6 @@ def apply_payload(profile, payload, args=None, *, start_worker=None):
         if exc.status in {401, 403}:
             raise ClientError("接入校验失败，请核对租户、控制台用户 ID 和 Key") from exc
         raise
-    password = "" if member_package else str(payload.get("register_password") or "")
-    if password and not 8 <= len(password) <= 128:
-        raise ClientError("控制台登录密码长度需在 8 到 128 个字符之间")
-
     capture_payload = payload.get("capture") if isinstance(payload.get("capture"), dict) else {}
     capture_mode = capture_payload.get("mode") or "off"
     if capture_mode not in {"off", "manual", "auto"}:
@@ -288,7 +294,7 @@ def apply_payload(profile, payload, args=None, *, start_worker=None):
     registration = configure.register_agent_user(
         api, user_id, password=password, runtimes=runtimes,
         project=project.name if project else "", username=configure.local_username(),
-        machine=configure.local_machine(), new_member=bool(bundle) and not existing_account,
+        machine=configure.local_machine(), new_member=signup,
         account_password=account_password)
     return configure.apply_profile(
         profile, previous, url=url, tenant=tenant, user_id=user_id, certificate=certificate,
@@ -396,7 +402,8 @@ def _handler_factory(profile, args, token, done, holder, start_worker):
                 holder["result"] = result
                 state_args = SimpleNamespace(project=_project_from_payload(payload, selected_args),
                                              onboarding_bundle=getattr(selected_args, "onboarding_bundle", None))
-                self._send(200, {"ok": True, "result": result,
+                public_result = {key: value for key, value in result.items() if key != "completion_setup"}
+                self._send(200, {"ok": True, "result": public_result,
                                  "state": _settings_state(selected, state_args)})
             except configure.AgentUserIdError as exc:
                 self._send(200, {"ok": False, "field": "user_id", "error": str(exc)})

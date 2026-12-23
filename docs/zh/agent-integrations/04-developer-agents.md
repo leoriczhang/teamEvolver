@@ -32,14 +32,14 @@ python3 scripts/te_client_zipapp.py te.pyz --skill-zip te-connect.zip
 
 > 安装并配置 TE Skill。
 
-Skill 会运行自带客户端的 `configure` 命令，打开本机配置窗口。使用租户接入包时，已有账号的成员选「使用已有账号」并填写 Agent 用户 ID 和密码；没有账号的成员选「注册新账号」并填写一个未被占用的 ID。首次配置默认勾选 Trae、Codex、豆包工作，保存后自动上报本机所有项目的新会话和脱敏后的工具内容、自动同步已发布的团队 Skill，并允许符合条件的新会话参与自进化。系统从运行向导的电脑识别本地目录；有特殊需求可在「可选设置」调整：
+Skill 会运行自带客户端的 `configure` 命令，打开本机配置窗口。使用租户接入包时，已有账号的成员选「使用已有账号」，输入原来的 Agent 用户 ID 和密码。没有账号的成员选「注册新账号」，填写未被占用的 ID，设置并确认自己的密码（8 到 128 个字符）。没有系统初始密码。换电脑时，打开同一团队的接入包，用这组账号和密码接入；旧账号没设过密码，请管理员在原账号上设置。首次配置默认勾选 Trae、Codex、豆包工作，保存后自动上报本机所有项目的新会话和脱敏后的工具内容、自动同步已发布的团队 Skill，并允许符合条件的新会话参与自进化。系统从运行向导的电脑识别本地目录；有特殊需求可在「可选设置」调整：
 
 - Agent Runtime：支持多选，见下方各运行时的接入方式。只有所选范围内的新会话可自动上报；
 - 会话上报方式：关闭自动上报（仍可手动上报）/ 仅手动上报 / 自动上报新会话；选自动上报时再选「当前项目」或「本机所有项目」；
 - 团队 Skill 同步：关闭 / 按需手动同步 / 自动同步已发布的团队 Skill；
 - 团队 Skill 自进化：不参与 / 参与（仅当前项目会话作为进化证据）/ 参与（本机所有项目会话作为进化证据）。
 
-窗口提交时会校验地址、证书、租户、用户 ID 和 Key。已有账号的密码通过 HTTPS 或本机转发验证，客户端不保存密码；注册时遇到已占用的 ID 会提示使用已有账号或换一个 ID。已有 TE 账号也可用个人 Key 接入。Key 不回显、不写入页面状态、Skill 或业务仓库。保存时在已知的 Skills 目录安装或更新 `te-connect`，豆包工作通过客户端导入。偏好终端或无浏览器环境可运行 `configure --terminal` 使用交互式问答；重新运行 `configure` 或 `te ui` 可管理已保存的配置。不同租户或独立连接使用不同的 `--profile`（放在子命令前）。配置完成后可运行 `te status` 查看已启用的能力、Runtime、作用范围与 `skill_reporting`（不输出密钥）。
+窗口提交时会校验地址、证书、租户、用户 ID 和 Key。注册和验证密码都使用接入包预填的地址，内网部署可使用 HTTP；客户端不保存密码。注册时遇到已占用的 ID 会提示使用已有账号或换一个 ID。已有 TE 账号也可用个人 Key 接入。Key 不回显、不写入页面状态、Skill 或业务仓库。保存时在已知的 Skills 目录安装或更新 `te-connect`，豆包工作通过客户端导入。偏好终端或无浏览器环境可运行 `configure --terminal` 使用交互式问答；重新运行 `configure` 或 `te ui` 可管理已保存的配置。不同租户或独立连接使用不同的 `--profile`（放在子命令前）。配置完成后可运行 `te status` 查看已启用的能力、Runtime、作用范围与 `skill_reporting`（不输出密钥）。
 
 开源包不预填任何部署信息。客户端只用 HTTP 查公开接入提示（`GET /api/agent-connect`），不在该连接上发密码、Key 或 Session。TE 在同一主机公布 HTTPS 时，客户端会自动探测。受信 HTTPS 不需要证书文件或指纹。对于内网 IP 上的自签证书，管理员可为受信网络启用首次人工确认；用户只在终端确认一次，不必把证书或指纹发给 Agent。更严格的环境请用管理员通过可信渠道提供的 `--fingerprint` 或公开 CA PEM（`--certificate`），在运行 `configure` 时传入。客户端不会自动信任变更后的证书。若没有可用 HTTPS，请管理员按[部署指南](../guides/02-deployment.md#为-agent-提供-https-入口)开启并公布入口；也可用已建立的本机 SSH 隧道。
 
@@ -84,13 +84,15 @@ te session reconcile --source-id 原会话指纹
 
 也可用 `te session reconcile 原文件 --runtime codex --id 原生会话ID` 指定来源。`accepted` 表示已受理，`archived` 表示轮次已在归档中核对到；`before_authorization` 不会自动补传，`needs_review` 不会猜测覆盖范围。提交前会再次检查是否已受理，部分重叠须重新对账。来源文件已删除、授权已撤销，或服务端不可达时不宣告补齐。
 
-### Trae 与其他 Coding Agent（Skill 自主上报）
+### 无 Hook 的工具：任务结束后自动上报
 
-选择 Trae 并以 `auto` 保存后，客户端把 `te-connect` Skill 安装到 `~/.trae-cn/skills/te-connect`，并保存所选项目或全局范围的授权。之后新开的 Trae 会话无需任何本机 Hook：Skill 会在合适的完成时机（例如用户已完成多轮实际交互，或明确肯定/接受/感谢交付结果）自主上报；其他 Coding Agent 也可以使用同一种方式。Agent 只把真实发生的用户消息、最终回复和可核对的工具调用写入私有临时 JSON，并执行：
+Trae、WorkBuddy、DeepSeek Harness、豆包工作和千问办公共用 `te-connect` 的任务收尾检查。开启自动上报并保存后，客户端为 Trae 和 WorkBuddy 本地代码项目写入规则；其余工具由 Agent 通过可用的工具设置导入 Skill、添加并核对收尾规则。向导不要求用户复制指令。如果工具没有可用的规则入口或无法运行本机客户端，Agent 会指出哪一步无法完成。
+
+新开本地会话后，Agent 在实质任务收尾时按实际工具和项目确认授权，只把尚未上报的已完成交互写入私有临时 JSON，并按选定连接执行：
 
 ```bash
-python3 /绝对路径/te-connect/scripts/te.pyz session report \
-  --runtime trae --project /absolute/path/to/project --file /tmp/te-report.json
+python3 /绝对路径/te-connect/scripts/te.pyz --profile PROFILE session report \
+  --runtime RUNTIME --project /absolute/path/to/project --file /tmp/te-report.json
 ```
 
 `session report` 只在当前 profile 的 `capture.mode` 为 `auto`、Runtime 已配置、项目在授权范围内时接受上报，自动丢弃授权时间之前的轮次，沿用本地脱敏和 `tool_content` 策略，不补传历史，也不接受凭摘要编造的记录。`te status` 的 `skill_reporting` 会列出当前由 Skill 自主上报的 Runtime。

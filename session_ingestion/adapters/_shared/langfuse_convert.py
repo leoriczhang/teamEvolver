@@ -1,11 +1,11 @@
-"""Convert Langfuse sessions/traces into the teamEvolver session format.
+"""Convert Langfuse sessions/traces into the TeamEvolver session format.
 
 These functions are intentionally pure (no network, no config) so the mapping
 logic can be unit-tested with fixture payloads. They translate the Langfuse v3
 public-API shapes into the same session dict that ``/ingest_session`` and
 ``SessionStore`` already consumes from Agent runtimes:
 
-    Langfuse session            -> teamEvolver session
+    Langfuse session            -> TeamEvolver session
     Langfuse trace (chronological) -> one interaction turn
     Langfuse GENERATION obs      -> model/api call + token usage
     OpenAI-style tool_calls / role="tool" messages -> tool_calls / tool_results
@@ -492,7 +492,7 @@ def convert_langfuse_session(
     *,
     mapper: Optional[Callable[..., dict[str, Any]]] = None,
 ) -> dict[str, Any]:
-    """Convert a Langfuse session plus its full traces into a teamEvolver session.
+    """Convert a Langfuse session plus its full traces into a TeamEvolver session.
 
     ``session`` is the object returned by ``GET /api/public/sessions/513386726504_AWS_us-west-1`` (or a
     minimal ``{"id":...}`` when only the id is known). ``traces`` is a list of

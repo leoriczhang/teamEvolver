@@ -95,7 +95,7 @@ class SkillHub(SkillCacheOperations):
         # ``local_root`` selects the root of the built-in local backend and
         # doubles as an alias for ``fallback_root``: when ``allow_fallback``
         # is set and the configured OpenViking endpoint is unavailable, the
-        # bucket becomes teamEvolver's own filesystem store.
+        # bucket becomes TeamEvolver's own filesystem store.
         effective_endpoint = endpoint or viking_endpoint
         self._bucket = build_object_store(
             backend=backend,
@@ -190,7 +190,7 @@ class SkillHub(SkillCacheOperations):
         Per-purpose split: ``sharing_session_backend`` / ``sharing_skill_backend``
         default to the built-in local backend (empty → "local"); OpenViking is
         kept only as the cross-machine mirror target for the team skill
-        subtree. teamEvolver's own ledgers (registry / manifest / indexes /
+        subtree. TeamEvolver's own ledgers (registry / manifest / indexes /
         validation / session queue) therefore stay on the local store while
         remote Agents still read skills from ``viking://resources/...``.
         """

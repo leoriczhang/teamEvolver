@@ -44,6 +44,18 @@ RUNTIME_KEYS = tuple(key for key, _ in RUNTIMES)
 RUNTIME_LABELS = dict(RUNTIMES)
 NO_HOOK_RUNTIMES = {"deepseek-harness", "trae", "workbuddy", DOUBAO_WORK, QWENWORK}
 DESKTOP_IMPORT_RUNTIMES = {DOUBAO_WORK, QWENWORK}
+LOCAL_RULE_RUNTIMES = ("trae", "workbuddy")
+TASK_COMPLETION_RULE = (
+    "完成实质任务、准备最终回复时，或用户随后确认验收时，即使本轮未使用 te-connect，"
+    "也要读取 te-connect 的 SKILL.md，执行其中的「Task completion reporting」检查。"
+)
+TASK_COMPLETION_LOCATIONS = {
+    "trae": "Trae 的「设置 → 规则与记忆」",
+    "workbuddy": "WorkBuddy 的项目指令",
+    "deepseek-harness": "DeepSeek Harness 的常驻指令或项目指令（如支持）",
+    DOUBAO_WORK: "豆包工作的任务偏好指令（使用本地电脑任务）",
+    QWENWORK: "千问办公的常驻指令或项目指令（如支持）",
+}
 
 
 def _strip_label(value):
@@ -232,15 +244,19 @@ def runtime_label(runtime):
     return RUNTIME_LABELS.get(runtime, runtime)
 
 
-def desktop_reporting_rule(runtime, profile, skill_root, *, enabled):
-    """Maintain only our own global rule; never replace a user's edits."""
+def _desktop_rule_path(runtime, profile, skill_root):
     profile_key(profile)  # Validate before using the name as part of a filename.
     edition = ".trae" if Path(skill_root).parent == Path.home() / ".trae" else ".trae-cn"
     directory = {"trae": Path.home() / edition / "user_rules",
                  "workbuddy": Path.home() / ".codebuddy" / "rules"}[runtime]
+    return directory / f"te-connect-{profile}.md"
+
+
+def _desktop_rule_bodies(runtime, profile):
     label = {"trae": "TRAE", "workbuddy": "WorkBuddy"}[runtime]
-    path = directory / f"te-connect-{profile}.md"
-    text = (
+    current = f"# TE 任务收尾（{profile}）\n\n{TASK_COMPLETION_RULE}\n"
+    # Older clients wrote a longer trigger. Keep recognizing unedited copies.
+    legacy = (
         f"# TE 任务收尾（{profile}）\n\n"
         f"在 {label} 中完成实质任务、准备最终答复时，或用户随后确认验收时，即使本轮没有用团队 Skill，"
         "也要打开 te-connect 的 SKILL.md，执行 Session 上报检查。"
@@ -249,18 +265,60 @@ def desktop_reporting_rule(runtime, profile, skill_root, *, enabled):
         "符合条件才按 Skill 提交尚未上报的已完成交互。`--project` 填实际项目目录，不能填主目录。"
         "核对提交回执；没有新增交互时跳过。\n"
     )
+    return current.encode(), legacy.encode()
+
+
+def desktop_reporting_rule(runtime, profile, skill_root, *, enabled):
+    """Maintain only our own global rule; never replace a user's edits."""
+    path = _desktop_rule_path(runtime, profile, skill_root)
+    current, legacy = _desktop_rule_bodies(runtime, profile)
     if path.is_symlink():
         raise ClientError(f"保留已有规则链接：{path}")
     if path.exists():
-        if path.read_bytes() != text.encode():
-            raise ClientError(f"保留已有同名规则，请在 {label} 设置中核对：{path}")
+        if not path.is_file() or path.read_bytes() not in (current, legacy):
+            raise ClientError(f"保留已有同名规则，请在 {runtime_label(runtime)} 设置中核对：{path}")
         if not enabled:
             path.unlink()
     elif enabled:
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("xb") as out:
-            out.write(text.encode())
+            out.write(current)
     return path
+
+
+def has_desktop_reporting_rule(runtime, profile, skill_root):
+    path = _desktop_rule_path(runtime, profile, skill_root)
+    try:
+        return not path.is_symlink() and path.is_file() and path.read_bytes() in _desktop_rule_bodies(runtime, profile)
+    except OSError:
+        return False
+
+
+def completion_setup(profile, cfg, skill_reporting):
+    """Give the configuring Agent the local handoff for each Skill runtime."""
+    if not skill_reporting:
+        return {}
+    features = cfg.get("features") or {}
+    runtimes = cfg.get("runtimes") or [cfg.get("runtime")]
+    tools = {}
+    for runtime in skill_reporting:
+        setup = {"state": "agent_setup", "settings": TASK_COMPLETION_LOCATIONS[runtime]}
+        if runtime in LOCAL_RULE_RUNTIMES:
+            root = default_team_dest(runtime, features, runtimes) or bundles.default_skill_dir(runtime)
+            skill = Path(root) / "te-connect" / "SKILL.md"
+            if skill.is_file() and has_desktop_reporting_rule(runtime, profile, root):
+                setup.update(state="rule_written", rule=str(_desktop_rule_path(runtime, profile, root)),
+                             skill=str(skill))
+            else:
+                setup.update(state="needs_repair", skill=str(skill))
+        elif runtime in DESKTOP_IMPORT_RUNTIMES:
+            setup["skill_import"] = "verify_in_app"
+        elif runtime == "deepseek-harness":
+            watch_root = (cfg.get("transcript_roots") or {}).get(runtime)
+            if isinstance(watch_root, str) and watch_root and Path(watch_root).is_dir():
+                setup.update(state="watch_configured", source_root=watch_root)
+        tools[runtime] = setup
+    return {"instruction": TASK_COMPLETION_RULE, "tools": tools}
 
 
 def resolve_capture(runtimes, capture_mode, capture_scope, evolution_scope, project):
@@ -316,6 +374,11 @@ class AgentAccountError(ClientError):
     """An account-password error the wizard can show in the sign-in section."""
 
 
+def validate_new_password(password):
+    if not isinstance(password, str) or not password.strip() or not 8 <= len(password) <= 128:
+        raise AgentAccountError("请设置 8 到 128 个字符的密码，不能全是空格。")
+
+
 def explicit_user_id(user_text, previous):
     if not user_text:
         raise AgentUserIdError("请填写 Agent 用户 ID。")
@@ -333,11 +396,11 @@ def register_agent_user(api, user_id, *, password="", runtimes=None, project="",
                         new_member=False, account_password=None):
     """Ensure the Agent user exists in TE and has an active membership via the tenant Key."""
     payload = {"user_id": user_id}
+    if new_member:
+        validate_new_password(password)
     if account_password is not None:
         if not isinstance(account_password, str) or not 1 <= len(account_password) <= 1024:
             raise AgentAccountError("请填写已有 TE 账号的密码。")
-        if onboarding.is_remote_http(api.url):
-            raise AgentAccountError("已有账号密码需要通过 HTTPS 或本机转发提交，请向管理员获取 HTTPS 接入地址。")
         payload["password"] = account_password
     elif password:
         payload["password"] = password
@@ -368,11 +431,14 @@ def register_agent_user(api, user_id, *, password="", runtimes=None, project="",
             raise ClientError("该 TE 用户已被停用，请联系租户管理员恢复后再试") from exc
         if exc.code == "MEMBERSHIP_DISABLED":
             raise ClientError("你在该租户的成员资格已被停用，请联系租户管理员恢复后再试") from exc
+        if new_member and exc.code in {"PASSWORD_REQUIRED", "PASSWORD_INVALID"}:
+            raise AgentAccountError("请设置 8 到 128 个字符的密码，不能全是空格。") from exc
         if exc.code == "PASSWORD_INVALID":
             raise ClientError("控制台登录密码长度需在 8 到 128 个字符之间") from exc
         raise ClientError(f"自助注册 TE 用户失败：{exc.code}") from exc
     if (not isinstance(result, dict) or not result.get("registered")
-            or (new_member and not (result.get("created") and result.get("membership_created")))
+            or (new_member and not (result.get("created") and result.get("membership_created")
+                                    and result.get("password_set")))
             or (account_password is not None and result.get("created") is not False)):
         raise ClientError("TE 自助注册用户响应无效")
     return {
@@ -479,8 +545,9 @@ def apply_profile(profile, previous, *, url, tenant, user_id, certificate, key, 
             result["warnings"].append(f"安装 te-connect Skill 失败（{runtime_label(runtime)}）：{exc}")
     result["skill_entrypoints"] = entrypoints
 
+    rule_errors = {}
     previous_runtimes = previous.get("runtimes") or [previous.get("runtime")]
-    for runtime in ("trae", "workbuddy"):
+    for runtime in LOCAL_RULE_RUNTIMES:
         if runtime not in runtimes and runtime not in previous_runtimes:
             continue
         previous_root = ((previous.get("features") or {}).get("team_skills") or {}).get("dests") or {}
@@ -490,11 +557,13 @@ def apply_profile(profile, previous, *, url, tenant, user_id, certificate, key, 
             if runtime in previous_runtimes and Path(old_root) != Path(root):
                 desktop_reporting_rule(runtime, profile, old_root, enabled=False)
             enabled = runtime in skill_reporting and bool(entrypoints.get(runtime))
-            path = desktop_reporting_rule(runtime, profile, root, enabled=enabled)
-            if enabled:
-                result[f"{runtime}_reporting_rule"] = str(path)
+            desktop_reporting_rule(runtime, profile, root, enabled=enabled)
         except (OSError, ClientError) as exc:
-            result["warnings"].append(f"{runtime_label(runtime)} 全局收尾规则未同步：{exc}")
+            rule_errors[runtime] = str(exc)
+
+    result["completion_setup"] = completion_setup(profile, cfg, skill_reporting)
+    if rule_errors:
+        result["completion_setup"]["rule_errors"] = rule_errors
 
     team_mode = features["team_skills"]["mode"]
     dests = features["team_skills"].get("dests") or {}
@@ -522,29 +591,6 @@ def apply_profile(profile, previous, *, url, tenant, user_id, certificate, key, 
         result["next_steps"] = ["新开一个 Agent 会话使 Hook 和配置生效。"]
     else:
         result["next_steps"] = ["运行 te status 查看已启用能力；新开 Agent 会话生效。"]
-    if skill_reporting:
-        result["next_steps"].append("在已加载 te-connect Skill 的新会话中，按已授权范围自主上报。")
-    if result.get("trae_reporting_rule"):
-        result["next_steps"].append("TRAE 全局收尾规则已写入本机；在实际运行环境的「设置 → 规则与记忆」"
-                                    "核对 te-connect 规则，并开新会话。")
-    if result.get("workbuddy_reporting_rule"):
-        result["next_steps"].append("WorkBuddy：本机代码项目的用户规则已写入 ~/.codebuddy/rules/。"
-                                    "普通项目在项目指令中加入下方收尾要求。")
-    if capture_mode == "auto" and set(skill_reporting) & {"workbuddy", DOUBAO_WORK, QWENWORK}:
-        result["next_steps"].append("常驻收尾指令：完成实质任务时，即使本轮未使用 te-connect，也打开该 Skill；"
-                                    "按本机连接核对当前 Agent、项目及自动上报授权，"
-                                    "只提交未上报的已完成交互，核对回执。")
-        if DOUBAO_WORK in skill_reporting:
-            result["next_steps"].append("豆包工作：将上述指令保存到客户端的工作任务偏好指令；使用本地电脑任务。")
-    if "deepseek-harness" in skill_reporting:
-        result["next_steps"].append("DeepSeek Harness：如有专用明文 JSONL 目录，使用 te capture source-root "
-                                    "--runtime deepseek-harness DIR 授权后台监听；未配置时仍依赖 Skill。")
-    if DOUBAO_WORK in runtimes:
-        result["next_steps"].append("豆包工作：在「插件·技能·伙伴 → 技能 → 添加 → 上传技能」"
-                                    "导入解压后的 te-connect 文件夹，选择「本地电脑」并在新任务中调用。")
-    if QWENWORK in runtimes:
-        result["next_steps"].append("千问办公：从「技能」上传 te-connect.zip，在可运行本机 Python 的新任务中"
-                                    "加载技能；企业 HTTP Hook 不由此配置启用。")
     result["next_steps"].extend(hook["next_step"] for hook in hooks
                                 if hook.get("runtime") == "hermes-agent" and hook.get("next_step"))
     return result
@@ -766,8 +812,14 @@ def _run(args, prompts, *, start_worker):
     if not prompts.confirm("确认写入以上配置并应用？", True):
         raise ClientError("Nothing applied")
     account_password = prompts.secret("已有 TE 账号密码") if existing_account else None
+    password = ""
+    if bundle and not existing_account:
+        password = prompts.secret("设置账号密码（8 到 128 个字符）")
+        validate_new_password(password)
+        if prompts.secret("再次输入密码") != password:
+            raise AgentAccountError("两次输入的密码不同。")
     registration = register_agent_user(
-        api, user_id, runtimes=runtimes, project=project.name if project else "",
+        api, user_id, password=password, runtimes=runtimes, project=project.name if project else "",
         username=local_username(), machine=local_machine(), new_member=bool(bundle) and not existing_account,
         account_password=account_password)
 

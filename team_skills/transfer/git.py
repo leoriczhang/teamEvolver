@@ -143,7 +143,7 @@ class GitAdapter:
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.write_bytes(data)
             run("add", "--all")
-            run("commit", "--allow-empty", "-m", str(options.get("message") or "Export Skills from teamEvolver"))
+            run("commit", "--allow-empty", "-m", str(options.get("message") or "Export Skills from TeamEvolver"))
             if mode == "new_repository":
                 # Validate and stage all local content before the external creation.
                 url, web_url = self._create_repository(options)

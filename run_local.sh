@@ -1,5 +1,5 @@
 #!/bin/bash
-# 本地启动 teamEvolver（前台运行，Ctrl-C 退出）
+# 本地启动 TeamEvolver（前台运行，Ctrl-C 退出）
 # 配置：首次启动用 config/config.yaml 播种到 runtime/config/，之后以 runtime/config 为准
 #       （与生产容器 container_start.sh 的目录结构同构）
 # 端口：默认 52010，可用 ./run_local.sh 52013 或 PORT=52013 覆盖
@@ -57,7 +57,7 @@ cleanup() {
 }
 trap cleanup SIGINT SIGTERM EXIT
 
-echo "Starting teamEvolver on port $PORT..."
+echo "Starting TeamEvolver on port $PORT..."
 .venv/bin/teamEvolver start --role all --port "$PORT" &
 SERVER_PID=$!
 

@@ -1,6 +1,6 @@
-# teamEvolver 架构
+# TeamEvolver 架构
 
-teamEvolver 负责从 Agent Session 提炼证据、提出并验证改动、记录发布版本。Agent 继续使用自己的模型、工具、工作区和执行环境。
+TeamEvolver 负责从 Agent Session 提炼证据、提出并验证改动、记录发布版本。Agent 继续使用自己的模型、工具、工作区和执行环境。
 
 ## 服务与存储
 

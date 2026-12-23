@@ -2,7 +2,7 @@
 Persistent skill-name -> skill-id registry with version tracking.
 
 The registry is stored next to synced skills as ``evolve_skill_registry.json``.
-The filename is kept for compatibility with existing teamEvolver deployments.
+The filename is kept for compatibility with existing TeamEvolver deployments.
 """
 
 from __future__ import annotations

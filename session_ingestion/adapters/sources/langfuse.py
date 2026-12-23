@@ -196,7 +196,7 @@ class LangfuseSource:
         return rows[:max_sessions] if max_sessions else rows
 
     def convert_session(self, session, traces):
-        """将 Langfuse 直连拉取的 trace 数据转为 teamEvolver 标准 session 格式。
+        """将 Langfuse 直连拉取的 trace 数据转为 TeamEvolver 标准 session 格式。
 
         与 DorisSourceAdapter.convert_session 同构：信封展平后复用
         langfuse_convert（Langfuse REST 与 Doris 表结构同构），再依次应用

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://teamevolver.local/schemas/agent-context-snapshot-v2.schema.json",
-  "title": "teamEvolver Private Context Snapshot V2",
+  "title": "TeamEvolver Private Context Snapshot V2",
   "type": "object",
   "required": ["schema_version", "snapshot_id", "tenant_id", "user_id", "subject", "items", "manifest_hash"],
   "properties": {

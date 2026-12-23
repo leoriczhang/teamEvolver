@@ -846,7 +846,7 @@ def render_markdown(
     errors = sorted(errors, key=lambda item: (item.file, item.line))
 
     lines = [
-        "# teamEvolver 代码符号索引",
+        "# TeamEvolver 代码符号索引",
         "",
         f"> 生成日期：{date.today().isoformat()}  ",
         f"> 代码基线：`{revision}`（{worktree_state}）  ",

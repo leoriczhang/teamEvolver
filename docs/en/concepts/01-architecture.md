@@ -1,6 +1,6 @@
-# teamEvolver Architecture
+# TeamEvolver Architecture
 
-teamEvolver derives evidence from Agent Sessions, proposes and validates changes, and records published versions. Agents keep their own models, tools, workspaces and runtimes.
+TeamEvolver derives evidence from Agent Sessions, proposes and validates changes, and records published versions. Agents keep their own models, tools, workspaces and runtimes.
 
 ## Services and storage
 

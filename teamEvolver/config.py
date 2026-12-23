@@ -1,4 +1,4 @@
-"""Unified configuration for teamEvolver."""
+"""Unified configuration for TeamEvolver."""
 
 from dataclasses import dataclass, field
 
@@ -127,7 +127,7 @@ class TeamEvolverConfig:
 
     # Built-in local-storage fallback. When enabled (default), any object store
     # built for an OpenViking deployment that is currently unavailable
-    # (connection error / timeout / HTTP 5xx) falls back to teamEvolver's own
+    # (connection error / timeout / HTTP 5xx) falls back to TeamEvolver's own
     # filesystem store rooted at ``sharing_local_root`` so ingest / evolution /
     # validation keep working through an outage. 4xx responses (e.g. auth
     # misconfiguration) never trigger the fallback — the server answered, so
@@ -200,7 +200,7 @@ class TeamEvolverConfig:
     # Langfuse observability                                               #
     # ------------------------------------------------------------------ #
     # Inbound Session sources are configured in tenant adapter files. These
-    # fields only control outbound teamEvolver model/tool tracing.
+    # fields only control outbound TeamEvolver model/tool tracing.
     langfuse_tracing_enabled: bool = False
     langfuse_tracing_host: str = ""
     langfuse_tracing_public_key: str = ""

@@ -1,5 +1,5 @@
 """
-teamEvolver CLI entry point.
+TeamEvolver CLI entry point.
 
 Usage:
     teamEvolver config KEY VAL — set a config value
@@ -14,7 +14,7 @@ import sys
 try:
     import click
 except ImportError:
-    print("teamEvolver requires 'click'. Install it with: pip install click")
+    print("TeamEvolver requires 'click'. Install it with: pip install click")
     sys.exit(1)
 
 from .config_cmd import config_cmd
@@ -27,7 +27,7 @@ from .skills_cmd import skills
 
 @click.group()
 def main():
-    """teamEvolver shared library tooling."""
+    """TeamEvolver shared library tooling."""
 
 
 main.add_command(config_cmd)

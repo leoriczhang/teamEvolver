@@ -688,7 +688,7 @@ function AccountUsersPanel({
           </ListViewport>
         )}
         <div className="rounded-lg border border-border bg-background/60 p-3 text-xs leading-relaxed text-muted-foreground">
-          导入为增量操作：已存在的 teamEvolver 用户不会被覆盖；角色沿用 OpenViking account 内的角色（该 account 的管理员即为对应租户管理员）。
+          导入为增量操作：已存在的 TeamEvolver 用户不会被覆盖；角色沿用 OpenViking account 内的角色（该 account 的管理员即为对应租户管理员）。
         </div>
       </div>
     </Panel>

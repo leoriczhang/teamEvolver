@@ -2,7 +2,7 @@
 
 > **先选租户，配好分析模型并等测试成功，再接入方舟 MA。** 接入后 Worker 会自动采集和分析真实 Session；后续用这些 Session 生成候选、评估和发布，再用新会话验证改进。
 
-从已部署的 teamEvolver 开始；还没有服务时，先执行[本地部署手册](./for-agents-ma-local-setup.md)。对外调用方式见[管理 API](../../docs/zh/api/05-operations.md)。此处补充 MA 证据预览、Worker 流程和验收要点。
+从已部署的 TeamEvolver 开始；还没有服务时，先执行[本地部署手册](./for-agents-ma-local-setup.md)。对外调用方式见[管理 API](../../docs/zh/api/05-operations.md)。此处补充 MA 证据预览、Worker 流程和验收要点。
 
 ## 一、接入：准备后面要用的凭证与 ID
 
@@ -20,7 +20,7 @@
 | 5 · 管理员确认连接对象 | `GET /api/ma/connections/{connection_id}`；`GET /api/ma/connections/{connection_id}/resources` | 用第 4 步的连接 ID；分别传 `kind=agent`、`kind=skill` 核对成员和 Skill。连接应为 `ready`。没有业务 Session 且未提供 Environment ID 时，可先在方舟做一次任务，或提供已知的初始环境 ID。 |
 | 6 · 租户管理员确认进化策略 | `GET /api/skill-evolution/settings`；按需 `PUT /api/skill-evolution/settings` | GET 读取当前租户的策略和 `revision`，修改时传回该 revision。初次演示通常保留人工发布。可选值见下表。 |
 
-## 二、运行：从方舟会话拿到 teamEvolver 候选
+## 二、运行：从方舟会话拿到 TeamEvolver 候选
 
 | 步骤 / 谁操作 | 核心 API | 输入来源 → 完成标志 |
 |---|---|---|

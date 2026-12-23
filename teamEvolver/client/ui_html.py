@@ -99,9 +99,14 @@ button:disabled{opacity:.55;cursor:wait}
         <p class="field-error" id="userError" role="alert" hidden></p>
         <p class="hint" id="userHint">这是 TE 用来识别你的账号。</p>
         <label class="field" id="accountPasswordWrap" hidden>
-          <span>已有 TE 账号密码<span class="required">必填</span></span>
+          <span><span id="accountPasswordLabel">账号密码</span><span class="required">必填</span></span>
           <input type="password" id="fieldAccountPassword" autocomplete="current-password"
                  maxlength="1024" placeholder="填写已有账号的密码" aria-describedby="accountError">
+        </label>
+        <label class="field" id="confirmPasswordWrap" hidden>
+          <span>确认密码<span class="required">必填</span></span>
+          <input type="password" id="fieldConfirmPassword" autocomplete="new-password"
+                 maxlength="256" placeholder="再输入一次密码" aria-describedby="accountError">
         </label>
         <p class="field-error" id="accountError" role="alert" hidden></p>
       </section>
@@ -240,6 +245,7 @@ function hydrate() {
   $("fieldKey").value = "";
   $("fieldRegisterPassword").value = "";
   $("fieldAccountPassword").value = "";
+  $("fieldConfirmPassword").value = "";
   const bundled = Boolean(S.bundled_tenant);
   $("accountMode").hidden = !bundled || S.configured;
   ACCOUNT_MODE = "signup";
@@ -297,13 +303,8 @@ function renderRuntimes() {
   renderRuntimeHint();
 }
 function renderRuntimeHint() {
-  const selected = [...FORM.runtimes];
-  let hint = selected.length ? `已选 ${selected.length} 个工具。` : "请选择至少一个工具。";
-  if (FORM.capture.mode === "auto") {
-    const skillRuntimes = selected.filter(k => runtimeOption(k).reporting === "skill");
-    if (skillRuntimes.length) hint += " " + skillRuntimes.map(k => runtimeOption(k).label).join("、") + "：从已加载 te-connect 的会话上报。";
-  }
-  $("runtimeHint").textContent = hint;
+  const count = FORM.runtimes.size;
+  $("runtimeHint").textContent = count ? `已选 ${count} 个工具。` : "请选择至少一个工具。";
 }
 function renderDests() {
   const box = $("destList");
@@ -384,8 +385,10 @@ function collect() {
     project:$("fieldProject").value.trim() || null,
     pull_skills:$("pullSkills").checked
   };
-  if (ACCOUNT_MODE === "existing" && !$("accountMode").hidden)
+  if (!$("accountMode").hidden) {
     payload.account_password = $("fieldAccountPassword").value;
+    if (ACCOUNT_MODE === "signup") payload.confirm_password = $("fieldConfirmPassword").value;
+  }
   return payload;
 }
 function showMsg(text, kind) {
@@ -397,21 +400,29 @@ function userError(text) {
   $("fieldUser").setAttribute("aria-invalid", String(Boolean(text)));
   if (text) $("fieldUser").focus();
 }
-function accountError(text) {
+function accountError(text, field = "fieldAccountPassword") {
   $("accountError").textContent = text;
   $("accountError").hidden = !text;
-  $("fieldAccountPassword").setAttribute("aria-invalid", String(Boolean(text)));
-  if (text) $("fieldAccountPassword").focus();
+  for (const id of ["fieldAccountPassword", "fieldConfirmPassword"])
+    $(id).setAttribute("aria-invalid", String(Boolean(text) && id === field));
+  if (text) $(field).focus();
 }
 function renderAccountMode() {
-  const existing = ACCOUNT_MODE === "existing" && !$("accountMode").hidden;
-  $("accountPasswordWrap").hidden = !existing;
-  $("fieldAccountPassword").required = existing;
-  $("fieldUser").autocomplete = existing ? "username" : "off";
+  const firstSetup = !$("accountMode").hidden;
+  const existing = firstSetup && ACCOUNT_MODE === "existing";
+  const signup = firstSetup && !existing;
+  $("accountPasswordWrap").hidden = !firstSetup;
+  $("confirmPasswordWrap").hidden = !signup;
+  $("fieldAccountPassword").required = firstSetup;
+  $("fieldConfirmPassword").required = signup;
+  $("accountPasswordLabel").textContent = existing ? "已有 TE 账号密码" : "设置账号密码";
+  $("fieldAccountPassword").autocomplete = existing ? "current-password" : "new-password";
+  $("fieldAccountPassword").placeholder = existing ? "填写已有账号的密码" : "8 到 128 个字符";
+  $("fieldUser").autocomplete = firstSetup ? "username" : "off";
   $("fieldUser").placeholder = existing ? "填写已有的 Agent 用户 ID" : "例如 zhangsan-design";
   if (!$("accountMode").hidden) $("userHint").textContent = existing
     ? "用已有账号验证身份，不会重复注册。"
-    : "请填写一个未被使用的 ID，保存时会检查是否重名。";
+    : "取一个未使用的 ID 并设置密码。换电脑时用这组账号和密码接入。";
   $("accountMode").querySelectorAll("button").forEach(button => {
     const active = ACCOUNT_MODE === button.dataset.value;
     button.classList.toggle("active", active);
@@ -425,8 +436,17 @@ async function apply() {
   $("msg").className = "msg";
   if (!payload.user_id) return userError("请填写 Agent 用户 ID。");
   userError("");
-  if (payload.account_mode === "existing" && !payload.account_password)
-    return accountError("请填写已有 TE 账号的密码。");
+  if (!$("accountMode").hidden) {
+    if (payload.account_mode === "existing") {
+      if (!payload.account_password) return accountError("请填写已有 TE 账号的密码。");
+    } else {
+      const length = Array.from(payload.account_password).length;
+      if (!payload.account_password.trim() || length < 8 || length > 128)
+        return accountError("请设置 8 到 128 个字符的密码，不能全是空格。");
+      if (payload.account_password !== payload.confirm_password)
+        return accountError("两次输入的密码不同。", "fieldConfirmPassword");
+    }
+  }
   accountError("");
   if (!payload.runtimes.length) return showMsg("请选择至少一个工具。", "error");
   if (!payload.url || !payload.tenant) return showMsg("请填写 TE 地址和团队 ID。", "error");
@@ -448,6 +468,7 @@ async function apply() {
       } else if (res.field === "account_password") {
         $("msg").className = "msg";
         $("fieldAccountPassword").value = "";
+        $("fieldConfirmPassword").value = "";
         accountError(res.error);
       } else showMsg(res.error || "连接失败", "error");
       return;
@@ -459,7 +480,8 @@ async function apply() {
     const warn = (result.warnings || []).join("；");
     const reg = result.registration || {};
     let regMsg = "";
-    if (reg.registered && reg.created && !S.bundled_tenant && reg.password_set) regMsg = "可以用该用户 ID 和密码登录 TE 控制台。";
+    if (reg.registered && reg.created && reg.password_set) regMsg = S.bundled_tenant
+      ? "换电脑时，请使用这次设置的账号和密码接入。" : "可以用该用户 ID 和密码登录 TE 控制台。";
     else if (reg.skipped && reg.warning) regMsg = reg.warning;
     const full = ["已保存并连接到团队。", regMsg, ...(result.skill_aliases || []), warn && "提示：" + warn,
       ...(result.next_steps || [])].filter(Boolean).join(" ");
@@ -509,9 +531,11 @@ $("fieldUrl").addEventListener("input", renderSummary);
 $("fieldTenant").addEventListener("input", renderSummary);
 $("fieldUser").addEventListener("input", () => { userError(""); renderSummary(); });
 $("fieldAccountPassword").addEventListener("input", () => accountError(""));
+$("fieldConfirmPassword").addEventListener("input", () => accountError(""));
 $("accountMode").querySelectorAll("button").forEach(button => button.addEventListener("click", () => {
   ACCOUNT_MODE = button.dataset.value;
   $("fieldAccountPassword").value = "";
+  $("fieldConfirmPassword").value = "";
   userError("");
   renderAccountMode();
 }));

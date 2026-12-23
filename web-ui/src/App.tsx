@@ -384,13 +384,13 @@ export default function App() {
         <div className="sidebar-brand flex h-[60px] items-center gap-2.5 border-b border-sidebar-border px-[18px]">
           <div
             className="sidebar-brand-mark grid size-[31px] shrink-0 place-items-center rounded-[10px] bg-primary text-primary-foreground"
-            aria-label="teamEvolver"
-            title="teamEvolver"
+            aria-label="TeamEvolver"
+            title="TeamEvolver"
           >
             <Layers aria-hidden="true" size={18} />
           </div>
           <div className="sidebar-brand-copy">
-            <div className="text-[14px] font-[800] leading-tight">teamEvolver</div>
+            <div className="text-[14px] font-[800] leading-tight">TeamEvolver</div>
             <div className="mt-0.5 text-[9.5px] font-[600] text-muted-soft">团队能力进化平台</div>
           </div>
           <Button variant="ghost" size="icon-sm" className="sidebar-toggle ml-auto shrink-0"

@@ -40,7 +40,7 @@ ROUTE_RE = re.compile(
     r"(?:\?[^`]*)?`"
 )
 # CLI invocations: inline code spans and code-block lines that start with the command.
-# `teamEvolver is ...` is the CLI's own "already running" message quoted in troubleshooting.
+# A quoted `TeamEvolver is ...` status message is not a CLI command.
 CLI_RE = re.compile(r"(?:^|`|\$ )\s*teamEvolver (?!is )((?:[a-z][a-z-]*)(?: [a-z][a-z-]*)?)\b", re.M)
 CODE_RE = re.compile(r"```[^\n]*\n(.*?)```|`([^`\n]+)`", re.S)
 ENV_RE = re.compile(r"(?<![A-Z0-9_])TEAMEVOLVER_[A-Z][A-Z0-9_]*[A-Z0-9]\b")

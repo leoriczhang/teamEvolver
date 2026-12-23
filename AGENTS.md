@@ -8,7 +8,7 @@
 
 首次引导 MA 用户时，主动说明进化证据建议取同一 Skill 最近 5 个实际版本（含最新版），且 Session 业务时间从七天前零点起（说明时区）。请用户确认这两个条件是否合适，允许调整；不把默认建议视为执行授权。已接入且已有归档时，按 MA 部署手册先预览实际版本、明确起点及匹配数量。确认的是证据范围，不代表授权重跑进化或发布。
 
-teamEvolver 是 Agent 团队能力进化控制面：一个模块化单体，同一镜像以 `api`（默认端口 52010）与 `worker`（健康端口 52011）两种角色运行，React 控制台由 `api` 提供，Python 3.11。PostgreSQL 管理 TE 的业务状态，MA Skills 的当前内容与版本以 MA 云端为准；OpenViking 保存知识制品与 Compile Task。核心链路：Session 接入 → 强制分析 → Skill Evolution → Candidate Validation → Candidate Review 与 Publish；MA 发布走原生云端接口，其他 Agent 使用团队库 pull。
+TeamEvolver 是 Agent 团队能力进化控制面：一个模块化单体，同一镜像以 `api`（默认端口 52010）与 `worker`（健康端口 52011）两种角色运行，React 控制台由 `api` 提供，Python 3.11。PostgreSQL 管理 TE 的业务状态，MA Skills 的当前内容与版本以 MA 云端为准；OpenViking 保存知识制品与 Compile Task。核心链路：Session 接入 → 强制分析 → Skill Evolution → Candidate Validation → Candidate Review 与 Publish；MA 发布走原生云端接口，其他 Agent 使用团队库 pull。
 
 ## 常用命令
 

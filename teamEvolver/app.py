@@ -30,7 +30,7 @@ def create_app(
     lifecycle=None,
     tenant_resolver=None,
     authorizer=None,
-    title: str = "teamEvolver",
+    title: str = "TeamEvolver",
 ):
     """Create the single FastAPI application and assemble all module routers.
 

@@ -58,7 +58,7 @@ def default_path(runtime):
     }[runtime]()
 
 
-JS_BRIDGE = """// Managed by teamEvolver capture. Do not edit.
+JS_BRIDGE = """// Managed by TeamEvolver capture. Do not edit.
 import { spawn, spawnSync } from "node:child_process";
 import { realpathSync } from "node:fs";
 const command = __COMMAND__;
@@ -118,7 +118,7 @@ export default Plugin.define({
 });
 """
 
-HERMES = '''# Managed by teamEvolver capture. Do not edit.
+HERMES = '''# Managed by TeamEvolver capture. Do not edit.
 import os
 import shutil
 import subprocess
@@ -264,8 +264,8 @@ def _kimi_toml():
     return tomllib
 
 
-def _kimi_block(profile, command):
-    tag = f"teamEvolver Stop ({profile})"
+def _kimi_block(profile, command, brand="TeamEvolver"):
+    tag = f"{brand} Stop ({profile})"
     return (f"# BEGIN {tag}\n[[hooks]]\nevent = \"Stop\"\n"
             f"command = {json.dumps(command, ensure_ascii=False)}\ntimeout = 10\n# END {tag}\n")
 
@@ -278,11 +278,12 @@ def _kimi(path, profile, command, remove):
     text = path.read_text(encoding="utf-8") if path.exists() else ""
     try:
         old = toml.loads(text)
-        if block in text:
-            if not remove:
+        current = block if block in text else _kimi_block(profile, command, "teamEvolver")
+        if current in text:
+            if not remove and current == block:
                 return
-            updated = text.replace(block, "", 1)
-        elif f"# BEGIN teamEvolver Stop ({profile})" in text:
+            updated = text.replace(current, "" if remove else block, 1)
+        elif f"# BEGIN TeamEvolver Stop ({profile})" in text or f"# BEGIN teamEvolver Stop ({profile})" in text:
             raise ClientError("Kimi TE Hook has local changes; remove or update it in config.toml")
         elif remove:
             return
@@ -340,7 +341,7 @@ def install(runtime, profile, path, hook_command, client_argv, *, remove):
     owned = read_json(state, {})
     if runtime == "hermes-agent":
         path = path / slug
-        manifest = f"name: {slug}\nversion: 1.0.0\ndescription: Queue authorized Hermes CLI Sessions for teamEvolver.\n"
+        manifest = f"name: {slug}\nversion: 1.0.0\ndescription: Queue authorized Hermes CLI Sessions for TeamEvolver.\n"
         _write_managed(path / "plugin.yaml", manifest, remove=remove, owned=owned)
         _write_managed(path / "__init__.py", source, remove=remove, owned=owned)
         if not remove:

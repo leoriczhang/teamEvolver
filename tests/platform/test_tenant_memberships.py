@@ -581,28 +581,43 @@ def test_team_package_signup_rejects_taken_identity_without_binds(app, root: Tes
     headers = {"Authorization": f"Bearer {team['agent_token']}"}
     agent = TestClient(app, base_url="http://192.0.2.10:1080")
     path = "/internal/agents/users/signup"
+    password = "fixture-password"
     assert agent.post(path, headers=headers, json={"user_id": " "}).json()["detail"] == "USER_ID_REQUIRED"
+    for no_password in ({}, {"password": " " * 8}):
+        rejected = agent.post(path, headers=headers, json={"user_id": "new-starter", **no_password})
+        assert (rejected.status_code, rejected.json()["detail"]) == (400, "PASSWORD_REQUIRED")
+    assert not store.memberships(user_id="new-starter", tenant_id=tenant)
     _register(app, "existing-member")
     store.set_member(tenant, "existing-member", "tenant_admin", "active", "root")
-    taken = agent.post(path, headers=headers, json={"user_id": "Existing-Member", "runtimes": ["codex"]})
+    taken = agent.post(path, headers=headers, json={
+        "user_id": "Existing-Member", "password": password, "runtimes": ["codex"],
+    })
     assert taken.status_code == 409 and taken.json()["detail"] == "USER_ID_TAKEN"
     member = store.memberships(user_id="existing-member", tenant_id=tenant)
     assert len(member) == 1 and member[0]["role"] == "tenant_admin"
     _register(app, "other-account")
-    assert agent.post(path, headers=headers, json={"user_id": "other-account"}).status_code == 409
+    assert agent.post(path, headers=headers, json={"user_id": "other-account", "password": password}).status_code == 409
     assert store.memberships(user_id="other-account", tenant_id=tenant) == []
 
     def signup(machine):
         return agent.post(path, headers=headers, json={
-            "user_id": "new-starter", "runtimes": ["trae"], "machine": machine,
+            "user_id": "new-starter", "password": password, "runtimes": ["trae"], "machine": machine,
         })
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         responses = list(pool.map(signup, ("first", "second")))
     assert sorted(response.status_code for response in responses) == [200, 409]
     accepted = next(response.json() for response in responses if response.status_code == 200)
-    assert accepted["created"] and accepted["membership_created"]
+    assert accepted["created"] and accepted["membership_created"] and accepted["password_set"]
     assert len(accepted["user"]["agent_connections"]) == 1
+    second_device = agent.post("/internal/agents/users/bind", headers=headers, json={
+        "user_id": "new-starter", "password": password, "runtimes": ["trae"], "machine": "other-computer",
+    })
+    assert second_device.status_code == 200
+    result = second_device.json()
+    assert not result["created"] and not result["membership_created"]
+    assert "other-computer" in {item["machine"] for item in result["user"]["agent_connections"]}
+    assert len(result["user"]["agent_connections"]) == 2
     assert len(store.memberships(user_id="new-starter", tenant_id=tenant)) == 1
 
 

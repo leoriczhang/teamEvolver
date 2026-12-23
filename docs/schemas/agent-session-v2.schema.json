@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://teamevolver.local/schemas/agent-session-v2.schema.json",
-  "title": "teamEvolver Agent Session V2",
+  "title": "TeamEvolver Agent Session V2",
   "type": "object",
   "required": ["schema_version", "protocol_version", "session_id", "runtime", "runtime_context", "turns"],
   "properties": {

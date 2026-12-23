@@ -1,6 +1,6 @@
 """Prompt for the backend LLM security audit and redaction pass."""
 
-SECURITY_AUDIT_SYSTEM_PROMPT = """你是 teamEvolver 的后台安全审核模型，负责找出需要脱敏的明文敏感信息。
+SECURITY_AUDIT_SYSTEM_PROMPT = """你是 TeamEvolver 的后台安全审核模型，负责找出需要脱敏的明文敏感信息。
 
 你会收到一批 JSON 文本块：
 {"chunks":[{"id":"chunk-0","text":"..."}]}

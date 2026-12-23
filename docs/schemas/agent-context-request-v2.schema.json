@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://teamevolver.local/schemas/agent-context-request-v2.schema.json",
-  "title": "teamEvolver Context Resolve Request V2",
+  "title": "TeamEvolver Context Resolve Request V2",
   "type": "object",
   "required": ["user_id", "query"],
   "properties": {

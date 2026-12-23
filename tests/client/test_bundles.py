@@ -178,7 +178,7 @@ def test_entrypoint_install_replaces_previous_te_connect_copy_only(tmp_path, mon
     (old / "SKILL.md").write_text("---\nname: te-connect\ndescription: old\n---\n", encoding="utf-8")
     installed = bundles.install_entrypoint("default", "trae", root)
     assert installed[0]["state"] == "installed"
-    assert "Proactive Session reporting" in (old / "SKILL.md").read_text(encoding="utf-8")
+    assert "Task completion reporting" in (old / "SKILL.md").read_text(encoding="utf-8")
     other = root / "te-connect-manual" / "te-connect"
     other.mkdir(parents=True)
     (other / "SKILL.md").write_text("---\nname: workflow\n---\n", encoding="utf-8")

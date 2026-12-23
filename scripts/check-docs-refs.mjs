@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * teamEvolver docs reference checker.
+ * TeamEvolver docs reference checker.
  *
  * Scans product docs, engineering notes and repository entry points for:
  *   1. Code entry references  -> verify the file exists in the repo
@@ -33,7 +33,7 @@ function walkMarkdown(dir, results = []) {
     if (entry === 'node_modules' || entry === '.vitepress') continue
     const abs = path.join(dir, entry)
     // ARK_DOCS is maintained in its own repository. Check links into it
-    // from our pages, but don't apply teamEvolver's rules to its contents.
+    // from our pages, but don't apply TeamEvolver's rules to its contents.
     if (abs === path.join(docsRoot, 'ARK_DOCS')) continue
     const stat = fs.statSync(abs)
     if (stat.isDirectory()) {
@@ -285,7 +285,7 @@ if (fs.existsSync(schemasDir)) {
 // ---------------------------------------------------------------------------
 
 console.log('='.repeat(60))
-console.log('teamEvolver Docs Reference Check')
+console.log('TeamEvolver Docs Reference Check')
 console.log('='.repeat(60))
 console.log(`Files checked: ${filesChecked}`)
 console.log(`References checked: ${refsChecked}`)

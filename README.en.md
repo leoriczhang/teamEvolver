@@ -1,4 +1,4 @@
-# teamEvolver
+# TeamEvolver
 
 [中文](./README.md) · [Start with an Agent](#start-with-an-agent) · [Choose a policy](#choose-an-evolution-policy) · [Connect an Agent](#connect-an-agent) · [Check for regressions](#check-for-regressions) · [Documentation](./docs/README.md) · [MIT](./LICENSE)
 

@@ -105,7 +105,7 @@ pass the Key as an argument.
 | Agent user ID | Required. With a team onboarding ZIP, choose a new ID. Saving registers it and joins the team; if the ID is taken, choose another one. With a personal Key, use its existing account ID. |
 | Connection Key | A `tevc_` personal Key from My Agents (use the console user ID), or a `tevt_` tenant Key. Leave empty to reuse the saved Key when the identity and TE address are unchanged. |
 | TE console password (manual connection only) | 8–128 characters; sets the console login password only when the user is newly self-registered |
-| Runtimes | Multi-select: Codex and Claude Code use native Hooks. DeepSeek Harness, Trae, WorkBuddy and 豆包工作 use Skill-triggered reporting. DeepSeek Harness also supports plain-JSONL watching. |
+| Runtimes | Multi-select. Codex and Claude Code use native Hooks. DeepSeek Harness, Trae, WorkBuddy, 豆包工作, and 千问办公 can report at task completion through the Skill. |
 | Session reporting | `off` (manual reporting only), `manual`, or `auto` |
 | Automatic reporting scope | When `auto`: current project only, or all projects on this machine |
 | Team Skill sync | `off`, `manual` (`te skills sync`), or `auto` (background refresh of published team Skills) |
@@ -115,11 +115,9 @@ pass the Key as an argument.
 When team Skill self-evolution is set to current-project scope, automatic
 reporting is limited to the current project even if the general reporting
 scope is all projects. Saving updates TE-managed copies of `te-connect` in
-known Skills directories. 豆包工作 imports the entrypoint in its app.
-The Skill then chooses an appropriate completion moment—such as after a
-substantive multi-turn task or explicit user acceptance—to report observed
-turns. DeepSeek Harness can still use a dedicated plain-JSONL root if
-configured. The settings page shows a final preview and validates the TE
+known Skills directories. The Agent completes [rule setup](#agent-owned-completion-setup)
+for tools without Hooks after saving the connection. The settings page shows
+a final preview and validates the TE
 address, certificate, tenant, user ID, and tenant Key before saving; a wrong
 Key is reported inline and can be retried. Saved configuration is written under
 `~/.teamevolver-client/profiles/<profile>/` with Key files mode `0600`; no Key
@@ -128,6 +126,7 @@ is printed in the result or page state.
 The command returns JSON with `configured`, `connection`, `runtime`, `runtimes`,
 `registration`, `features`, `capture_scope`, `skill_reporting`, `hook`/`hooks`,
 `skill_entrypoints`, `worker`, `team_skills`, `warnings`, and `next_steps`.
+`configure` and `status` also return `completion_setup` for the Agent.
 `registration` reports whether the Agent user was newly created, already
 existed, or joined the tenant for the first time; disabled users or disabled
 tenant memberships are rejected instead of being silently re-enabled.
@@ -150,8 +149,12 @@ identity is unchanged. The signed client update channel remains shared locally.
 For a tenant package from an administrator, install the complete `te-connect`
 folder and invoke its `scripts/te.pyz configure`. The bundled tenant details
 are already filled. Select **使用已有账号** and enter your user ID and password,
-or select **注册新账号** and enter an unused ID if you do not have an account.
-Password sign-in requires HTTPS or a local forward. Choose the tools you use,
+or select **注册新账号**, enter an unused ID, and set and confirm a password
+(8–128 characters). There is no initial password. On a second computer, open
+the same team's package and choose **使用已有账号**. If a legacy account has no
+password, ask the administrator to set one on that account. Both flows use the
+address supplied in the team's package, including HTTP for internal deployments.
+Choose the tools you use,
 then click **保存并连接**. Use **可选设置** for reporting, sync, and evolution options.
 For new browser connections, the preselected tools are Trae, Codex, and
 豆包工作. The default is to report new Sessions across local projects with
@@ -159,6 +162,41 @@ redacted tool arguments and results, automatically sync published team Skills,
 and allow eligible local Sessions to contribute to team Skill evolution
 when the team has enabled it. Review the scope before saving, and adjust it
 under **可选设置** if a project needs narrower sharing.
+
+## Agent-owned completion setup
+
+Read `completion_setup.tools` from `te --profile PROFILE status` after setup.
+Only act on the selected runtimes with automatic reporting. Keep the saved
+tenant, project and reporting scope; skip the rule if the task cannot use
+the local TE profile.
+
+- **`rule_written`**: the client found the local `te-connect` Skill and
+  its managed user rule. Trae and WorkBuddy code projects use that rule.
+  For an ordinary WorkBuddy project, check that project's instructions
+  instead; its local code rule does not configure other project types.
+- **`agent_setup`**: use the tool's supported settings UI or API. If
+  `skill_import` is `verify_in_app`, verify the Skill is available in the app
+  and import the package if missing. Append `completion_setup.instruction`
+  once to the runtime's persistent preferences or the authorized project's
+  instructions indicated by `settings`; preserve the user's other instructions
+  and read the setting back. In 豆包工作 use [工作任务偏好指令](https://www.doubao.com/work/docs/zh-cn/articles/223261648434-configure-app)
+  and a local computer task; for 千问办公 and DeepSeek Harness use a supported
+  persistent or project instruction when available.
+- **`needs_repair`**: use `configure`'s `completion_setup.rule_errors` if
+  available. Check Skill installation and the documented rule location.
+  Restore missing managed files through `configure`; preserve a user-edited
+  rule. If the app offers a supported rule editor, keep existing content and
+  add the TE instruction only if its equivalent is absent.
+- **`watch_configured`**: DeepSeek Harness already has a dedicated plain
+  JSONL root configured; verify the watcher instead of adding a second trigger.
+  Never guess a transcript root or enable a new source without authorization.
+
+Use the supported settings interface yourself when it is accessible. Do not
+guess app-private config paths, weaken security settings, or ask the user to
+copy the rule by default. If the runtime cannot persist the rule, cannot
+run the local client, or presents a human-only step, state the specific
+blocker. Report that the rule was written only after read-back, and verify
+delivery with a new authorized task before claiming reporting works.
 
 ## After setup
 
@@ -181,11 +219,7 @@ recorded issues; neither proves an event actually fired.
   plain JSONL export directory with `te capture source-root --runtime deepseek-harness DIR`.
   Both project and global authorization are supported. Without an export root
   the adapter relies on Skill reporting.
-- TRAE and WorkBuddy code projects: automatic setup installs a user-level
-  completion rule. For ordinary [WorkBuddy projects](https://www.workbuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Project),
-  put the completion instruction from the wizard in the project instructions.
-- 豆包工作: save the wizard's completion instruction in [工作任务偏好指令](https://www.doubao.com/work/docs/zh-cn/articles/223261648434-configure-app)
-  and run the task on the local computer with the configured profile.
+- Trae, WorkBuddy and 豆包工作: follow [Agent-owned completion setup](#agent-owned-completion-setup).
 - 千问办公: TE's personal integration uses the imported Skill. [Enterprise HTTP hooks](https://help.aliyun.com/zh/qwenwork/hooks)
   require administrator configuration and a receiving service; installing TE
   does not connect them. For guaranteed end events, a separate enterprise

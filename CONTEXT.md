@@ -1,6 +1,6 @@
-# teamEvolver
+# TeamEvolver
 
-teamEvolver 是 Agent 团队能力进化控制面。它把真实工作中产生的经验转化为可复用、可验证、可治理的团队 Skill 与团队 Memory。
+TeamEvolver 是 Agent 团队能力进化控制面。它把真实工作中产生的经验转化为可复用、可验证、可治理的团队 Skill 与团队 Memory。
 
 ## Language
 

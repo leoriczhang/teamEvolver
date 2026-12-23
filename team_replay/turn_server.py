@@ -3,8 +3,8 @@
 Usage:
     python scripts/replay_turn_server.py --port 8010 --api-key <secret>
 
-This is the Agent-side half of teamEvolver's server-driven, per-turn True Replay.
-teamEvolver calls this endpoint once per interaction turn and owns the
+This is the Agent-side half of TeamEvolver's server-driven, per-turn True Replay.
+TeamEvolver calls this endpoint once per interaction turn and owns the
 checklist judge, progressive disclosure, turn counting, and metric
 aggregation. This script only executes ONE turn per call and reports the
 single-turn trace and usage.
@@ -110,7 +110,7 @@ def example_handler(req: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-# key = runtime_type registered with teamEvolver; value = handler function.
+# key = runtime_type registered with TeamEvolver; value = handler function.
 AGENT_HANDLERS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "example": example_handler,
     # "agent-a": agent_a_handler,

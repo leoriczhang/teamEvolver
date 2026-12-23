@@ -1,4 +1,4 @@
-"""Fail-open Langfuse tracing for teamEvolver model and agent workflows."""
+"""Fail-open Langfuse tracing for TeamEvolver model and agent workflows."""
 
 from __future__ import annotations
 

@@ -74,7 +74,7 @@ def _failed_turn_result(
 class TurnBasedReplayAdapter:
     """Server-driven replay transport: one HTTP call per interaction turn.
 
-    teamEvolver owns the multi-turn loop, checklist judging, progressive
+    TeamEvolver owns the multi-turn loop, checklist judging, progressive
     disclosure, and metric aggregation. The Agent runtime executes exactly
     one turn per call and reports its single-turn trace and usage; it never
     sees the checklist or aggregates metrics itself."""
@@ -192,7 +192,7 @@ def _as_int(value: Any) -> int | None:
 @dataclass
 class MappedHttpAdapter:
     """Adapter for a customer's PLAIN HTTP agent endpoint (zero agent-side
-    awareness of teamEvolver).
+    awareness of TeamEvolver).
 
     The customer factory supplies a request template and response field mapping;
     this adapter renders each turn into the customer's own request shape and

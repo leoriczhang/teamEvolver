@@ -1,6 +1,6 @@
 # Quickstart
 
-Start the teamEvolver console and Worker locally. You need Python 3.11 and PostgreSQL 14+, plus Node.js 20+ and npm to build the console from source. The console opens without a model key or OpenViking. Configure a model before analyzing Sessions, and connect OpenViking for Memory, resources or knowledge mining.
+Start the TeamEvolver console and Worker locally. You need Python 3.11 and PostgreSQL 14+, plus Node.js 20+ and npm to build the console from source. The console opens without a model key or OpenViking. Configure a model before analyzing Sessions, and connect OpenViking for Memory, resources or knowledge mining.
 
 ## 1. Install and prepare the console
 

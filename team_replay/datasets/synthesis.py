@@ -1,6 +1,6 @@
 """Synthesize progressive test datasets from sessions and team SOP evidence.
 
-This module is intentionally standalone inside teamEvolver. It consumes the
+This module is intentionally standalone inside TeamEvolver. It consumes the
 same accumulated session/evidence context used to edit a Skill and emits test
 datasets that become the candidate's True Replay contract.
 """

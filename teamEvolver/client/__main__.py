@@ -483,6 +483,7 @@ def status(a):
         "runtime": cfg.get("runtime"),
         "runtimes": runtimes,
         "skill_reporting": skill_reporting,
+        "completion_setup": configure.completion_setup(a.profile, cfg, skill_reporting),
         "installed_team_skills": bundles.installed_skills(a.profile),
         "features": features,
         "authorized_projects": capture_policy(a.profile),
@@ -552,7 +553,7 @@ def wait_job(api, job_id, budget):
 
 
 def build_parser():
-    parser = argparse.ArgumentParser(prog="te", description="Remote teamEvolver client")
+    parser = argparse.ArgumentParser(prog="te", description="Remote TeamEvolver client")
     parser.add_argument("--profile", default="default", help="Local TE connection profile")
     main = parser.add_subparsers(dest="command", required=True)
     for command, help_text in (

@@ -609,7 +609,7 @@ def sync_openviking_user(config, user_id: str) -> dict[str, Any]:
     """Ensure a same-name OpenViking user exists under the default account.
 
     Fail-open: any transport / auth error is logged and swallowed so
-    teamEvolver user creation is never blocked by OpenViking availability.
+    TeamEvolver user creation is never blocked by OpenViking availability.
     Studio visibility is a downstream nice-to-have, not a hard dependency.
     """
     endpoint = _openviking_endpoint(config)

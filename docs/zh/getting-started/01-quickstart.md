@@ -1,6 +1,6 @@
 # 快速开始
 
-在本机启动 teamEvolver 控制台和 Worker。需要 Python 3.11、PostgreSQL 14+；从源码构建控制台还需要 Node.js 20+ 和 npm。打开控制台不需要模型 Key 或 OpenViking；分析会话前配置模型，使用 Memory、资源或知识挖掘时再连接 OpenViking。
+在本机启动 TeamEvolver 控制台和 Worker。需要 Python 3.11、PostgreSQL 14+；从源码构建控制台还需要 Node.js 20+ 和 npm。打开控制台不需要模型 Key 或 OpenViking；分析会话前配置模型，使用 Memory、资源或知识挖掘时再连接 OpenViking。
 
 ## 1. 安装并准备控制台
 

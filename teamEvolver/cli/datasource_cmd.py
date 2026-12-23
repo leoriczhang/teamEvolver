@@ -11,7 +11,7 @@ from .http import api_base_url, api_verify
 
 @click.group()
 @click.option("--tenant", default="default", help="Account ID")
-@click.option("--url", default="", help="teamEvolver service URL")
+@click.option("--url", default="", help="TeamEvolver service URL")
 @click.pass_context
 def datasource(ctx, tenant, url):
     """Tenant adapter status, preview and pull."""

@@ -95,7 +95,7 @@ curl -fsS "$url/api/auth/status" | python3.11 -c 'import json,sys; print("需要
 
 按 API 逐步操作时，使用 [MA 自进化：核心 API 与策略清单](./for-agents-ma-evolution-api.md) 核对每一步的输入、返回 ID 和完成标志。
 
-**先确定租户，再配置模型、创建 MA 连接。** `tenant_token` 是 teamEvolver 签发的租户数据面 Key（`tevt_` 开头）。三个名称指同一个值：租户 API 返回 `agent_token`，通用脚本读取 `MA_TENANT_KEY`，MA 连接请求体写 `tenant_token`。
+**先确定租户，再配置模型、创建 MA 连接。** `tenant_token` 是 TeamEvolver 签发的租户数据面 Key（`tevt_` 开头）。三个名称指同一个值：租户 API 返回 `agent_token`，通用脚本读取 `MA_TENANT_KEY`，MA 连接请求体写 `tenant_token`。
 
 分别问用户：「分析模型用火山方舟还是 BytePlus？MA 在火山方舟还是 BytePlus？」两项可以不同。未确认的平台先不配置；已有配置先展示地址。按每项回答分别填模型 `base_url` 和 MA `ma_base_url`，凭证也分别取对应账号有权限的 Key。
 
@@ -119,7 +119,7 @@ curl -fsS "$url/api/auth/status" | python3.11 -c 'import json,sys; print("需要
 
 模型测试通过后，以管理员身份调用 `POST /api/ma/connections`：请求体 `tenant_token` 填同一租户的 Key，`ma_api_key` 填有权访问所选平台入口 Agent 的 Key。
 
-**交付 UI 时，请直接告诉用户：**「启动控制台不用填模型 Key。先选目标租户，打开『设置 → 接入中心 → MA 自动采集』。在本页选分析模型的平台、保存并测试；看到测试成功后，新建 MA 连接，选 MA 平台并填入口 Agent ID 和 MA Key。租户 Key 由 teamEvolver 自动复用；不要把 Key 发到聊天里。」
+**交付 UI 时，请直接告诉用户：**「启动控制台不用填模型 Key。先选目标租户，打开『设置 → 接入中心 → MA 自动采集』。在本页选分析模型的平台、保存并测试；看到测试成功后，新建 MA 连接，选 MA 平台并填入口 Agent ID 和 MA Key。租户 Key 由 TeamEvolver 自动复用；不要把 Key 发到聊天里。」
 
 如果用户选择脚本接入，请让用户把所选 MA 平台的 Key 作为 `MA_API_KEY` 写入私有环境文件（例如 `~/.arkagent/config.env`，权限 `600`），调用接入脚本时用 `--env-file "$HOME/.arkagent/config.env"` 指定。脚本不会自动读取这个路径。其余接入参数见下方手册。
 

@@ -146,23 +146,32 @@ def test_prefilled_package_joins_separate_tenant_without_typing_key(monkeypatch,
     monkeypatch.setattr(configure, "_verify", Mock())
     register = Mock(return_value={"registered": True})
     monkeypatch.setattr(configure, "register_agent_user", register)
+    passwords = {"account_password": "fixture-password", "confirm_password": "fixture-password"}
     with pytest.raises(configure.AgentUserIdError, match="请填写 Agent 用户 ID"):
-        ui.apply_payload(args.profile, {"user_id": " ", "runtimes": ["doubao-work"]}, args)
+        ui.apply_payload(args.profile, {"user_id": " ", "runtimes": ["doubao-work"], **passwords}, args)
+    with pytest.raises(configure.AgentAccountError, match="请设置"):
+        ui.apply_payload(args.profile, {"user_id": "bob", "runtimes": ["codex"]}, args)
+    with pytest.raises(configure.AgentAccountError, match="两次"):
+        ui.apply_payload(args.profile, {
+            "user_id": "bob", "runtimes": ["codex"], **passwords, "confirm_password": "does-not-match",
+        }, args)
     register.assert_not_called()
     monkeypatch.setattr(configure.bundles, "fetch", Mock(return_value=[
         {"name": "workflow", "state": "installed", "local_name": "workflow-fde"},
     ]))
     result = ui.apply_payload(args.profile, {
-        "user_id": "bob", "runtimes": ["codex"],
+        "user_id": "bob", "runtimes": ["codex"], **passwords,
         "team_skills": {"mode": "manual", "dests": {"codex": str(shared)}},
     }, args)
     assert result["connection"]["user_id"] == "bob"
     assert result["features"]["team_skills"]["dests"]["codex"] == str(shared)
     assert any("workflow-fde" in message for message in result["skill_aliases"])
     assert register.call_args.kwargs["new_member"] is True
+    assert register.call_args.kwargs["password"] == passwords["account_password"]
     ui.API.assert_called_once_with("https://te.example", "fde", token="tevt_bundled", certificate="pinned-cert")
     configure.discovery.pinned_certificate.assert_called_once_with("https://te.example", "a" * 64)
     assert read_json(profile_key("fde") / "credential.json") == {"token": "tevt_bundled"}
+    assert passwords["account_password"] not in (profile_key("fde") / "config.json").read_text()
     assert read_json(local / "config.json") == existing
     assert read_json(local / "credential.json") == {"token": "tevt_existing"}
     with pytest.raises(configure.AgentUserIdError, match="此前保存"):
@@ -171,12 +180,16 @@ def test_prefilled_package_joins_separate_tenant_without_typing_key(monkeypatch,
     assert register.call_args.kwargs["new_member"] is False
 
 
-def test_account_password_binding_refuses_remote_plaintext_and_uses_bind():
+def test_internal_http_package_supports_signup_and_existing_account_binding():
     api = Mock(url="http://te.example")
-    with pytest.raises(configure.AgentAccountError, match="HTTPS"):
-        configure.register_agent_user(api, "alice", account_password="secret-for-test")
-    api.request.assert_not_called()
-    api.url = "https://te.example"
+    api.request.return_value = (200, {}, {
+        "registered": True, "created": True, "membership_created": True, "password_set": True,
+    })
+    signup = configure.register_agent_user(api, "alice", new_member=True, password="secret-for-test")
+    assert signup["password_set"] and signup["created"]
+    api.request.assert_called_once_with("POST", "/internal/agents/users/signup",
+                                       body={"user_id": "alice", "password": "secret-for-test"})
+    api.request.reset_mock()
     api.request.return_value = (200, {}, {"registered": True, "created": False, "tenant_id": "pilot"})
     result = configure.register_agent_user(api, "alice", account_password="secret-for-test")
     api.request.assert_called_once_with("POST", "/internal/agents/users/bind",
@@ -214,7 +227,10 @@ def test_desktop_channels_configure_and_report_without_hooks(monkeypatch, tmp_pa
     workbuddy_dir = tmp_path / "home" / ".codebuddy" / "skills"
     assert (workbuddy_dir / "te-connect" / "SKILL.md").is_file()
     assert set(result["skill_entrypoints"]) == {"workbuddy"}
-    assert any("上传技能" in step for step in result["next_steps"])
+    setup = result["completion_setup"]["tools"]
+    assert setup["workbuddy"]["state"] == "rule_written"
+    assert setup["doubao-work"]["state"] == "agent_setup"
+    assert setup["doubao-work"]["skill_import"] == "verify_in_app"
     state = ui.build_state("default", project)
     assert state["features"]["team_skills"]["dests"] == {"workbuddy": "~/.codebuddy/skills"}
     assert read_json(profile_key("default") / "config.json")["features"]["team_skills"]["dests"] == {
@@ -242,7 +258,8 @@ def test_local_settings_server_requires_token_and_returns_result(monkeypatch, tm
     monkeypatch.setattr(ui, "build_state", lambda profile, project=None: {
         "profile": profile, "configured": False, "connection": {}, "runtime_options": [], "features": {}})
     monkeypatch.setattr(ui, "apply_payload", lambda profile, payload, args, start_worker=None: {
-        "configured": True, "profile": profile, "runtimes": ["codex", "claude-code"]})
+        "configured": True, "profile": profile, "runtimes": ["codex", "claude-code"],
+        "completion_setup": {"instruction": "agent-only"}})
     opened = {}
 
     def fake_open(url, new=2):
@@ -276,6 +293,7 @@ def test_local_settings_server_requires_token_and_returns_result(monkeypatch, tm
         with opener.open(request, timeout=5) as response:
             state = json.loads(response.read())
             assert state["ok"] is True and state["state"]["profile"] == "second"
+            assert "completion_setup" not in state["result"]
         request = urllib.request.Request(origin + "/api/close", data=b"{}", method="POST",
                                          headers={"X-TE-Token": token, "Content-Type": "application/json"})
         with opener.open(request, timeout=5) as response:
@@ -285,6 +303,7 @@ def test_local_settings_server_requires_token_and_returns_result(monkeypatch, tm
     result = ui.configure_in_browser(SimpleNamespace(profile="default", project=None))
     assert result["runtimes"] == ["codex", "claude-code"]
     assert result["profile"] == "second"
+    assert result["completion_setup"]["instruction"] == "agent-only"
     assert "token=" in opened["url"]
 
 

@@ -1,4 +1,4 @@
-# teamEvolver｜下一批 Harness 与 Agent 接入优先级
+# TeamEvolver｜下一批 Harness 与 Agent 接入优先级
 
 核对日期：2026 年 12 月 18 日。原调研基于官方文档、TE 代码和本机已有的 Pi；其后在隔离环境安装目标版本并测试。下文的“可接”表示技术入口清楚，实际归档状态见本表。
 

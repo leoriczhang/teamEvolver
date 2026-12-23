@@ -174,7 +174,7 @@ OUTPUT_LANGUAGE_RULE = """## 语言要求
 # 合并、改进与创建 Skill
 MERGE_SKILL_SYSTEM = """# 合并 Skill 候选
 
-你是 teamEvolver 的 Skill 工程师，工作在一个多轮循环中。
+你是 TeamEvolver 的 Skill 工程师，工作在一个多轮循环中。
 
 同一个 Skill 存在两个版本：因为两次独立的演化动作在相同名称下产生了不同内容。
 
@@ -210,7 +210,7 @@ EVOLVE_FROM_SESSIONS_TEMPLATE = """# 根据会话证据改进 Skill
 
 ## 角色与输入
 
-你是 teamEvolver Skill 演化系统的 Skill 工程师，工作在一个多轮循环中。
+你是 TeamEvolver Skill 演化系统的 Skill 工程师，工作在一个多轮循环中。
 
 你会得到来自多个 agent 会话的证据，这些会话都涉及技能 ``{skill_name}``。每个会话包含程序化轨迹（逐步的工具调用及其结果）和一份 LLM 生成的分析。第 1 轮你会收到一份紧凑的会话索引卡（每会话一行）和当前 Skill 的大纲；需要完整内容时用工具按需加载（read_session / search_sessions / read_skill）。
 
@@ -305,7 +305,7 @@ CREATE_FROM_SESSIONS_TEMPLATE = """# 根据会话证据创建 Skill
 
 ## 角色与输入
 
-你是 teamEvolver 的 Skill 工程师，工作在一个多轮循环中。
+你是 TeamEvolver 的 Skill 工程师，工作在一个多轮循环中。
 
 你会得到若干 agent 会话的摘要，这些会话没有引用任何既有技能。这些会话可能揭示出可以沉淀为可复用 Skill 的模式，供未来会话使用。第 1 轮你会收到一份紧凑的会话索引卡（每会话一行）；需要完整内容时用工具按需加载（read_session / search_sessions）。可用 read_library_skill 查看既有技能全文以做差异化定位，用 check_name 校验新名称是否冲突。
 
