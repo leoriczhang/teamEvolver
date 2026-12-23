@@ -72,6 +72,40 @@ def config(name):
     return value
 
 
+def connection_profiles():
+    """Public view of saved local profiles; never read credentials."""
+    profiles = []
+    for path in sorted((home() / "profiles").glob("*/config.json")):
+        name = path.parent.name
+        try:
+            cfg = config(name)
+        except ClientError:
+            continue
+        profiles.append({"profile": name, **{key: cfg.get(key) for key in ("url", "tenant", "user_id")},
+                         "capture": (cfg.get("features") or {}).get("capture") or {}})
+    return profiles
+
+
+def validate_skill_destinations(profile, destinations):
+    """A Skill directory has only one TE owner, even when runtimes share it."""
+    for entry in connection_profiles():
+        name = entry["profile"]
+        if name == profile:
+            continue
+        team = (config(name).get("features") or {}).get("team_skills") or {}
+        owned = set((team.get("dests") or {}).values())
+        if team.get("dest"):
+            owned.add(team["dest"])
+        # Turning sync off does not release files installed by this profile.
+        for path in (read_json(profile_key(name) / "skills.json", {}) or {}):
+            target = Path(path)
+            if target.name != "te-connect":
+                owned.add(str(target.parent))
+        for dest in destinations:
+            if any(Path(dest).expanduser().resolve() == Path(path).expanduser().resolve() for path in owned if path):
+                raise ClientError(f"团队 Skill 目录已由连接 {name} 使用，请选择不同的目录：{dest}")
+
+
 def runtime_capture_policy(name):
     return read_json(profile_key(name) / "capture-by-runtime.json", {})
 
@@ -154,3 +188,42 @@ def project_rule(name, cwd, *, runtime):
     if runtime in global_rules:
         return str(path), global_rules[runtime]
     return None
+
+
+def automatic_connection(cwd, *, runtime, include=None):
+    """Resolve one outlet: longest project scope, then a unique global fallback."""
+    if not isinstance(cwd, str) or not Path(cwd).is_absolute():
+        return {"profile": None, "rule": None, "conflicts": []}
+    profiles = {entry["profile"] for entry in connection_profiles()}
+    if include:
+        profiles.add(include)
+    matches = []
+    for name in profiles:
+        try:
+            cfg = config(name)
+        except ClientError:
+            if name != include:
+                continue
+            cfg = {}
+        if (cfg.get("features") or {}).get("capture", {}).get("mode") in {"off", "manual"}:
+            continue
+        runtimes = cfg.get("runtimes") or ([cfg["runtime"]] if cfg.get("runtime") else [])
+        if runtimes and runtime not in runtimes:
+            continue
+        rule = project_rule(name, cwd, runtime=runtime)
+        if rule:
+            rank = len(Path(rule[0]).parts) if rule[0] in capture_policy(name, runtime=runtime) else 0
+            matches.append((rank, name, rule))
+    if not matches:
+        return {"profile": None, "rule": None, "conflicts": []}
+    best = max(rank for rank, _, _ in matches)
+    winners = [(name, rule) for rank, name, rule in matches if rank == best]
+    if len(winners) != 1:
+        return {"profile": None, "rule": None, "conflicts": sorted(name for name, _ in winners)}
+    name, rule = winners[0]
+    return {"profile": name, "rule": rule, "conflicts": []}
+
+
+def automatic_project_rule(name, cwd, *, runtime):
+    route = automatic_connection(cwd, runtime=runtime, include=name)
+    return route["rule"] if route["profile"] == name else None

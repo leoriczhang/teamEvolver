@@ -10,7 +10,7 @@
 
 ## 2. 安装并引导式配置 Skill
 
-**普通成员**：选择所属租户，打开「工作台 → 我的 Agent」，下载本页的 `te-connect` 并生成个人 Key。在本机配置向导中填入页面显示的 TE 地址、租户 ID、Agent 用户 ID 和个人 Key，选择 Runtime 后保存。回到「我的 Agent」刷新列表，核对机器和 Runtime。个人 Key 仅授权本人在当前租户接入，有效期 90 天，可在同页撤销。下文「接入中心」的租户 Key 路径供管理员使用。
+**普通成员**：选择所属租户，打开「工作台 → 我的 Agent」，下载本页的 `te-connect` 并生成个人 Key。在本机配置向导中填入页面显示的 TE 地址、租户 ID、Agent 用户 ID 和个人 Key，选择 Runtime 后保存。回到「我的 Agent」刷新列表，核对机器和 Runtime。个人 Key 仅授权本人在当前租户接入，默认 90 天，也可在生成时选择「长期有效」。两种 Key 都能在同页单独撤销。下文「接入中心」的租户 Key 路径供管理员使用。
 
 优先使用 `te-connect.zip`，其中包含 Skill 和同版本的客户端，不需要另装 CLI、配置 PATH 或安装 TE 服务端依赖。接入机需有 Python 3.10+。离线发布包 `app.tar` 包含该 ZIP，也可以在 TE 仓库构建：
 
@@ -18,23 +18,28 @@
 python3 scripts/te_client_zipapp.py te.pyz --skill-zip te-connect.zip
 ```
 
+同一台机器可接入多个 TE 实例或租户。在本机配置窗口选择「新增连接」，或运行
+`te --profile NAME configure`。每个连接独立保存地址、租户和 Key。自动上报优先使用最具体的项目范围；
+同等范围命中多个连接时暂停上报。用 `te connections --project /绝对项目路径 --runtime trae`
+查看实际目标。团队 Skill 同步目录也按连接分开。
+
 在运行 Codex 的机器上解压 ZIP，得到 `~/.agents/skills/te-connect/SKILL.md`；Claude Code 可使用 `~/.claude/skills/`，Trae 使用 `~/.trae-cn/skills/te-connect/SKILL.md`（`TRAE_SKILLS_DIR` 可覆盖目录）。如果已安装过 `te-connect`，更新原来的安装位置。
 
 - **WorkBuddy**：在桌面端「[专家·技能·连接器 → 技能 → 添加技能 → 上传技能](https://www.workbuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Skills-Market)」导入 ZIP，或将解压后的 `te-connect` 放入代码项目的 `.codebuddy/skills/`。TE 的用户级安装和同步目录默认为 `~/.codebuddy/skills`。
 - **豆包工作**：在「[插件·技能·伙伴 → 技能 → 添加 → 上传技能](https://www.doubao.com/work/docs/zh-cn/articles/081010973544-skills)」导入解压后的整个 `te-connect` 文件夹，选择「本地电脑」，在新任务里用 `/` 或 `@` 调用。团队 Skill 同步目录可留空；同步到普通本地目录后，需要在客户端手动导入团队 Skill。
 
-在 Agent 实际运行的机器上打开 TE 控制台，选好租户，在「设置 → 接入中心 → Runtime 主动上报」页面顶部查看「已接入的智能体」可视化卡片（Runtime 图标与名称、用户名、TE 用户、项目、最近接入时间）；在「链接智能体」点「查看 Agent 接入信息」。页面以**明文**逐项展示 TE 地址、租户 ID 和租户 Key，并支持逐项复制或复制全部；Agent 用户 ID 默认使用本机用户名，可在配置窗口中修改。这些字段只用于粘贴到本机配置窗口，**不要发进 Agent 对话**。随后新开 Agent 会话说：
+**管理员分发**：在当前租户的「设置 → 接入中心 → Runtime 主动上报 → 链接智能体」点「下载租户接入包」，发给成员。包里已带入 TE 地址、租户名称和 ID、现有租户 Key、以及部署已配置的证书指纹。「查看 Agent 接入信息」仍提供手工复制方式。成员安装收到的包后，新开 Agent 会话说：
 
 > 安装并配置 TE Skill。
 
-Skill 会运行自带客户端的 `configure` 命令，在 `127.0.0.1` 上弹出本地浏览器配置窗口（一次性本地地址，不暴露到局域网）。窗口展示并允许管理当前 profile：连接信息、已配置的 Runtime、Hook 状态、已授权项目和最近同步状态；用户逐项粘贴明文接入信息，并选择：
+Skill 会运行自带客户端的 `configure` 命令，打开本机配置窗口。使用租户接入包时，成员填写一个未被占用的 Agent 用户 ID，无需登录 TE 控制台。首次配置默认勾选 Trae、Codex、豆包工作，保存后自动上报本机所有项目的新会话和脱敏后的工具内容、自动同步已发布的团队 Skill，并允许符合条件的新会话参与自进化。系统从运行向导的电脑识别本地目录；有特殊需求可在「可选设置」调整：
 
 - Agent Runtime：支持多选，见下方各运行时的接入方式。只有所选范围内的新会话可自动上报；
 - 会话上报方式：关闭自动上报（仍可手动上报）/ 仅手动上报 / 自动上报新会话；选自动上报时再选「当前项目」或「本机所有项目」；
 - 团队 Skill 同步：关闭 / 按需手动同步 / 自动同步已发布的团队 Skill；
 - 团队 Skill 自进化：不参与 / 参与（仅当前项目会话作为进化证据）/ 参与（本机所有项目会话作为进化证据）。
 
-窗口提交时会校验地址、证书、租户、用户 ID 和租户 Key，失败会在页面内提示并可重试；使用正确的租户 ID 和租户 Key 保存时，会自动在 TE 当前租户注册或关联该 Agent 用户并加入租户，无需管理员预先在控制台创建用户；窗口还可选填 8–128 位控制台登录密码（仅首次注册该用户时设置，已有账号不会被修改）。被停用的用户或租户成员会被拒绝，不会自动恢复。Key 不回显、不写入页面状态、Skill 或业务仓库。保存时在已知的 Skills 目录安装或更新 `te-connect`，豆包工作通过客户端导入。偏好终端或无浏览器环境可运行 `configure --terminal` 使用交互式问答；重新运行 `configure` 或 `te ui` 会重新打开配置窗口管理同一 profile，包括修改地址、身份或 Runtime；不同租户或独立连接使用不同的 `--profile`（放在子命令前）。配置完成后可运行 `te status` 查看已启用的能力、Runtime、作用范围与 `skill_reporting`（不输出密钥）。
+窗口提交时会校验地址、证书、租户、用户 ID 和 Key。首次通过租户接入包保存时，TE 会注册新用户并加入当前租户；重名时会提示换一个 ID，不会绑定到已有账号。已有 TE 账号可用该账号的个人 Key 接入。Key 不回显、不写入页面状态、Skill 或业务仓库。保存时在已知的 Skills 目录安装或更新 `te-connect`，豆包工作通过客户端导入。偏好终端或无浏览器环境可运行 `configure --terminal` 使用交互式问答；重新运行 `configure` 或 `te ui` 可管理已保存的配置。不同租户或独立连接使用不同的 `--profile`（放在子命令前）。配置完成后可运行 `te status` 查看已启用的能力、Runtime、作用范围与 `skill_reporting`（不输出密钥）。
 
 开源包不预填任何部署信息。客户端只用 HTTP 查公开接入提示（`GET /api/agent-connect`），不在该连接上发密码、Key 或 Session。TE 在同一主机公布 HTTPS 时，客户端会自动探测。受信 HTTPS 不需要证书文件或指纹。对于内网 IP 上的自签证书，管理员可为受信网络启用首次人工确认；用户只在终端确认一次，不必把证书或指纹发给 Agent。更严格的环境请用管理员通过可信渠道提供的 `--fingerprint` 或公开 CA PEM（`--certificate`），在运行 `configure` 时传入。客户端不会自动信任变更后的证书。若没有可用 HTTPS，请管理员按[部署指南](../guides/02-deployment.md#为-agent-提供-https-入口)开启并公布入口；也可用已建立的本机 SSH 隧道。
 

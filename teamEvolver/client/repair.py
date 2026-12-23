@@ -5,7 +5,8 @@ from itertools import groupby
 from pathlib import Path
 
 from . import bundles, capture, receipts, transcripts
-from .local import ClientError, atomic_json, config, fingerprint, profile_key, project_rule, read_json
+from .local import ClientError, atomic_json, config, fingerprint, profile_key, read_json
+from .local import automatic_project_rule as project_rule
 
 
 def _adopt_old_sources(profile, cfg, base):

@@ -4,8 +4,31 @@ import { afterEach, expect, it, vi } from "vitest";
 import { api } from "@/api/client";
 import AgentConnectionKey from "./AgentConnectionKey";
 
-vi.mock("@/api/client", () => ({ api: vi.fn() }));
+vi.mock("@/api/client", () => ({ api: vi.fn(), tenantHeaders: (_path: string, init: HeadersInit) => new Headers(init) }));
 afterEach(() => { cleanup(); vi.clearAllMocks(); vi.unstubAllGlobals(); });
+
+it("downloads the current tenant's ready-to-share package", async () => {
+  const fetch = vi.fn().mockResolvedValue({
+    ok: true, blob: async () => new Blob(["package"], { type: "application/zip" }),
+  });
+  vi.stubGlobal("fetch", fetch);
+  vi.stubGlobal("URL", Object.assign(class extends URL {}, {
+    createObjectURL: () => "blob:te-test", revokeObjectURL: () => {},
+  }));
+  const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+    expect(this.download).toBe("te-connect-alpha.zip");
+  });
+  try {
+    render(<AgentConnectionKey tenantId="alpha" />);
+    fireEvent.click(screen.getByRole("button", { name: "下载租户接入包" }));
+    await screen.findByRole("button", { name: "下载租户接入包" });
+    expect(fetch.mock.calls[0][0]).toBe("/api/tenants/alpha/agent-skill-package");
+    expect(fetch.mock.calls[0][1].headers.get("X-Tenant-Id")).toBe("alpha");
+    expect(click).toHaveBeenCalledOnce();
+  } finally {
+    click.mockRestore();
+  }
+});
 
 it("shows plaintext connection fields and copies each field for the setup wizard", async () => {
   vi.stubGlobal("location", new URL("https://te.example/settings"));

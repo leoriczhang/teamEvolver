@@ -13,12 +13,13 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, build_opener
+from zipfile import BadZipFile, ZipFile
 
 from . import bundles
 from . import update_state as local
 from .capture import exclusive
 from .http import NoRedirect
-from .local import ClientError, atomic_json, home, normalized_url, profile_key, read_json
+from .local import ClientError, atomic_json, config, home, normalized_url, profile_key, read_json
 
 CHECK_INTERVAL = 60 * 60
 MAX_TARGET = 16 * 1024 * 1024
@@ -263,7 +264,7 @@ def _verified_target(state, temp):
 
 
 def _refresh_skills(state):
-    """Use the selected release's documents; never replace imported or locally edited Skills."""
+    """Use the selected release's documents; never replace unrecognized or locally edited copies."""
     result = subprocess.run([state.get("runtime_python", sys.executable), "-I", str(local.active(state)),
                              "__te_update_skills__"],
                             capture_output=True, text=True, timeout=20)
@@ -281,38 +282,98 @@ def _try_refresh_skills(state):
 
 def sync_managed_skills():
     summary = {"updated": 0, "skipped": 0, "deferred": 0}
-    paths = sorted((home() / "profiles").glob("*/skills.json"))
+    paths = sorted(path for path in (home() / "profiles").glob("*")
+                   if (path / "config.json").is_file() or (path / "skills.json").is_file())
     with ExitStack() as locks:
         # Profiles may point at the same Skills directory, so protect all
         # their active retry payloads before changing any document.
         for path in paths:
             try:
-                base = profile_key(path.parent.name)
+                base = profile_key(path.name)
                 locks.enter_context(exclusive(base / "capture.lock"))
                 summary["deferred"] += int(_pending_uploads(base))
             except (ClientError, OSError):
                 summary["deferred"] += 1
         if not summary["deferred"]:
-            for path in paths:
-                _refresh_profile_skills(path, summary)
+            _refresh_skill_copies(paths, summary)
     print(json.dumps(summary))
     return 0
 
 
-def _refresh_profile_skills(path, summary):
-    try:
-        entries = read_json(path, {})
-        for target, item in entries.items():
-            dest = Path(target)
-            if dest.name != "te-connect" or item.get("name") != "te-connect" or not dest.exists():
+def _release_copy_check():
+    """Recognize exact on-disk copies of previously verified packages or the enrolled seed."""
+    scripts, document_sets, file_digests, licenses = set(), set(), {}, set()
+    cached = sorted(local.directory().glob("releases/*.pyz"),
+                    key=lambda p: int(p.name.split("-", 1)[0]) if p.name.split("-", 1)[0].isdigit() else 0)
+    for path in [local.seed(), *cached[-20:]]:
+        try:
+            if not path.is_file() or path.stat().st_size > MAX_TARGET:
                 continue
-            try:
-                result = bundles.install_entrypoint(path.parent.name, None, dest.parent, managed_only=True)
-                summary["updated"] += sum(row["state"] == "installed" for row in result)
-            except (ClientError, OSError):
-                summary["skipped"] += 1
-    except (ClientError, AttributeError, OSError):
-        summary["skipped"] += 1
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            if path != local.seed() and not path.name.endswith(f"-{digest}.pyz"):
+                continue
+            with ZipFile(path) as archive:
+                prefix = "teamEvolver/client/skill/"
+                docs = {name[len(prefix):]: archive.read(name) for name in archive.namelist()
+                        if name.startswith(prefix) and name.endswith(".md")}
+                if "SKILL.md" not in docs:
+                    continue
+                license_text = archive.read("LICENSE.txt")
+            scripts.add(digest)
+            document_sets.add(frozenset(docs))
+            for name, data in docs.items():
+                file_digests.setdefault(name, set()).add(hashlib.sha256(data).hexdigest())
+            licenses.add(hashlib.sha256(license_text).hexdigest())
+        except (BadZipFile, KeyError, OSError):
+            continue
+
+    def matches(files):
+        script = files.get("scripts/te.pyz")
+        if script is None or hashlib.sha256(script).hexdigest() not in scripts:
+            return False
+        docs = {name: data for name, data in files.items() if name not in {"scripts/te.pyz", "LICENSE.txt"}}
+        # Some installations replaced only SKILL.md or its references. Allow
+        # that combination only when every byte still matches a trusted release.
+        return (frozenset(docs) in document_sets
+                and all(hashlib.sha256(data).hexdigest() in file_digests[name] for name, data in docs.items())
+                and ("LICENSE.txt" not in files or hashlib.sha256(files["LICENSE.txt"]).hexdigest() in licenses))
+
+    return matches
+
+
+def _refresh_skill_copies(paths, summary):
+    targets = {}
+    for base in paths:
+        profile = base.name
+        try:
+            for name, item in read_json(base / "skills.json", {}).items():
+                target = Path(name)
+                if target.is_absolute() and target.name == "te-connect" and item.get("name") == "te-connect":
+                    _, hashes = targets.setdefault(target, (profile, set()))
+                    hashes.add(item.get("tree_sha256"))
+            if not (base / "config.json").exists():
+                continue
+            cfg = config(profile)
+            roots = set(bundles.configured_dests(cfg).values())
+            for runtime in cfg.get("runtimes") or [cfg.get("runtime")]:
+                try:
+                    roots.add(str(bundles.default_skill_dir(runtime)))
+                except ClientError:
+                    continue  # App-imported Skills are not filesystem destinations.
+            for root in roots:
+                target = Path(root).expanduser().resolve() / "te-connect"
+                targets.setdefault(target, (profile, set()))
+        except (ClientError, AttributeError, OSError):
+            summary["skipped"] += 1
+    matches = _release_copy_check()
+    for target, (profile, hashes) in targets.items():
+        if not target.exists() and not target.is_symlink():
+            continue
+        try:
+            summary["updated"] += int(bundles.refresh_entrypoint(profile, target, matches, known_hashes=hashes))
+        except (ClientError, OSError) as exc:
+            summary["skipped"] += 1
+            summary.setdefault("skipped_paths", {})[str(target)] = str(exc)
 
 
 def _pending_uploads(base):
@@ -363,7 +424,7 @@ def internal_check(*, scheduled=False):
             state["result"] = result
             _save(state)
             managed = state.get("managed_skills")
-            if result == "UPDATED" or (isinstance(managed, dict) and managed.get("deferred")):
+            if result in {"UPDATED", "CURRENT"} or (isinstance(managed, dict) and managed.get("deferred")):
                 _try_refresh_skills(state)
             return 0 if result in {"NO_RELEASE", "CURRENT", "OLDER_RELEASE", "UPDATED",
                                    "SKIPPED_ROLLED_BACK_RELEASE"} else 1

@@ -53,7 +53,10 @@ def create_router(services):
 
     @router.post(
         "/api/client-credentials", status_code=201, summary="登记自己的 TE 客户端凭证",
-        description="控制台登录后提交 label、token_hash 和可选 days (1-90)。客户端保有原始凭证。",
+        description=(
+            "控制台登录后提交 label、token_hash 和可选 days（1–90，默认 90；null 为长期有效）。"
+            "客户端保有原始凭证。"
+        ),
     )
     async def issue_credential(request: Request):
         tenant_id, user_id = identity(request)
@@ -66,7 +69,7 @@ def create_router(services):
         label, digest, days = body.get("label"), body.get("token_hash"), body.get("days", 90)
         if (not isinstance(label, str) or not 1 <= len(label.strip()) <= 120
                 or not isinstance(digest, str) or not TOKEN_HASH.fullmatch(digest)
-                or type(days) is not int or not 1 <= days <= 90):
+                or (days is not None and (type(days) is not int or not 1 <= days <= 90))):
             raise HTTPException(400, "INVALID_CLIENT_CREDENTIAL")
         return {**await repo.issue(tenant_id, user_id, label.strip(), digest, days),
                 "user_id": user_id, "tenant_id": tenant_id}

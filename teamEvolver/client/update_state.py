@@ -84,6 +84,14 @@ def entrypoint():
             from .updater import background_check
 
             return background_check()
+    # The package's adjacent connection settings belong to this invocation,
+    # rather than to the active signed archive in the shared client directory.
+    command = (args[2:] if args[:1] == ["--profile"] else
+               args[1:] if args and args[0].startswith("--profile=") else args)
+    if entry.with_name("connection.json").is_file() and command[:1] in (["configure"], ["ui"]):
+        from .__main__ import main
+
+        return main()
     try:
         selected = active()
     except (ClientError, OSError):

@@ -3,6 +3,7 @@
 import hashlib
 import json
 import secrets
+from datetime import datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -11,7 +12,10 @@ from session_ingestion.handlers import SessionIngestionDeps, register_handlers
 from session_ingestion.payloads import SessionPayloads
 from teamEvolver.app import create_app
 from teamEvolver.config import TeamEvolverConfig
-from teamEvolver.config_runtime import ConfigRepository
+from teamEvolver.config_runtime import TENANT_CONFIG_MODULES, ConfigRepository
+from teamEvolver.database import SchemaRunner
+from teamEvolver.database.pool import DatabasePool
+from teamEvolver.database.transaction import TransactionManager
 from teamEvolver.runtime.services import build_services
 from teamEvolver.runtime.worker import process_once
 from tests.support.app import _Registry
@@ -21,6 +25,116 @@ from tests.support.ingestion import _StageRunner
 class Identity:
     def resolve(self, token):
         return {"id": "alice", "platform_role": "user"} if token == "test-console-session" else None
+
+
+@pytest.mark.postgres
+def test_one_machine_routes_to_two_isolated_te_instances(pg_env, tmp_path, monkeypatch):
+    from teamEvolver.client import reporting, ui
+    from teamEvolver.client.local import ClientError, config, set_runtime_capture_scope
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("TEAMEVOLVER_CLIENT_HOME", str(tmp_path / "client"))
+    monkeypatch.setenv("TRAE_CHAT_SESSION_ID", "two-te-instances")
+    monkeypatch.setattr(ui, "require_ready", lambda *args: None)
+    project = tmp_path / "project"
+    project.mkdir()
+    other_project = tmp_path / "other"
+    other_project.mkdir()
+
+    schema = pg_env.schema + "_other"
+    pool = DatabasePool(dsn=pg_env.tx.pool._dsn, schema=schema, ssl="disable")
+    other = TransactionManager(pool)
+    origin_a, origin_b = "http://te-one.example:52010", "http://te-two.example:52010"
+
+    async def prepare():
+        async with pool.admin_conn() as conn:
+            await conn.execute(f"CREATE SCHEMA {schema}")
+            await SchemaRunner(schema=schema).apply(conn)
+            await conn.execute(f"INSERT INTO {schema}.tenants(tenant_id,display_name) VALUES ('alpha','Alpha')")
+        async with other.tenant_tx("alpha") as conn:
+            await ConfigRepository(other).create_tenant_defaults(
+                conn, tenant_id="alpha", defaults={name: {} for name in TENANT_CONFIG_MODULES})
+
+    def instance(tx):
+        async def seed(conn):
+            await conn.execute(f"INSERT INTO {tx.pool.schema}.console_users VALUES "
+                               """('alice','{"id":"alice","status":"active","platform_role":"user"}')""")
+            await conn.execute(f"INSERT INTO {tx.pool.schema}.tenant_memberships VALUES ($1,$2,$3)",
+                               "alpha", "alice", json.dumps(
+                                   {"tenant_id": "alpha", "user_id": "alice", "status": "active", "role": "member"}))
+        tx.run_admin_tx(seed)
+        cfg = TeamEvolverConfig(storage_pg_enabled=True, storage_pg_dsn=tx.pool._dsn,
+                                storage_pg_schema=tx.pool.schema)
+        registry = _Registry()
+        extras = {"config": cfg, "config_repo": ConfigRepository(tx), "console_sessions": Identity(),
+                  "tenant_registry": registry, "session_payloads": SessionPayloads(tx)}
+        browser = TestClient(create_app(services=build_services(role="api", tx=tx, extras=extras)))
+        browser.cookies.set("teamEvolver_console_session", "test-console-session")
+        key = "tevc_" + secrets.token_urlsafe(32)
+        generated = browser.post("/api/client-credentials", headers={"X-Tenant-Id": "alpha"},
+                                 json={"label": "test", "token_hash": hashlib.sha256(key.encode()).hexdigest()})
+        assert generated.status_code == 201, generated.text
+        return browser, key
+
+    try:
+        pool.run(prepare())
+        instances = {origin_a: instance(pg_env.tx), origin_b: instance(other)}
+
+        class LocalAPI:
+            def __init__(self, url, tenant, *, token, certificate=None):
+                self.browser = TestClient(instances[url.rstrip("/")][0].app)
+                self.headers = {"X-Tenant-Id": tenant, "Authorization": f"Bearer {token}"}
+
+            def request(self, method, path, *, query=None, body=None):
+                r = self.browser.request(method, path, headers=self.headers, params=query, json=body)
+                assert r.is_success, (r.status_code, r.text)
+                return r.status_code, r.headers, r.json()
+
+        monkeypatch.setattr(ui, "API", LocalAPI)
+        apis = {}
+        for name, origin, scope in [("default", origin_a, "global"), ("other", origin_b, "project")]:
+            browser, key = instances[origin]
+            outcome = ui.apply_payload(name, {
+                "url": origin, "tenant": "alpha", "user_id": "alice", "key": key, "runtimes": ["trae"],
+                "project": str(project), "capture": {"mode": "auto", "scope": scope},
+            }, start_worker=lambda *args, **kwargs: None)
+            assert outcome["connection"]["url"] == origin
+            listed = browser.get("/api/agent-connections?mine=true", headers={"X-Tenant-Id": "alpha"})
+            assert listed.json()["count"] == 1
+            apis[name] = LocalAPI(origin, "alpha", token=key)
+
+        denied = LocalAPI(origin_b, "alpha", token=instances[origin_a][1])
+        cross_instance = denied.browser.get("/sync/skills", headers=denied.headers, params={"user_id": "alice"})
+        assert cross_instance.status_code == 401
+
+        source = tmp_path / "report.json"
+        source.write_text(json.dumps({"turns": [{"prompt_text": "Project task", "response_text": "Complete"}]}))
+        with pytest.raises(ClientError, match="自动上报连接是 other"):
+            reporting.report_session(apis["default"], "default", config("default"), runtime="trae",
+                                     project=project, source=source)
+        delivered = reporting.report_session(apis["other"], "other", config("other"), runtime="trae",
+                                             project=project, source=source)
+        params = {"external_id": delivered["session_id"], "user_id": "alice"}
+        status = "/api/session-intake/push-status"
+        missing = apis["default"].browser.get(status, headers=apis["default"].headers, params=params)
+        assert missing.status_code == 404 and missing.json()["detail"] == "Session push not found"
+        assert apis["other"].request("GET", status, query=params)[2]["items"][0]["ingestion_id"] == (
+            delivered["receipt"]["ingestion_id"])
+        source.write_text(json.dumps({"turns": [{"prompt_text": "Fallback task", "response_text": "Complete"}]}))
+        assert reporting.report_session(apis["default"], "default", config("default"), runtime="trae",
+                                        project=other_project, source=source)["reported"]
+
+        set_runtime_capture_scope("default", "trae", scope="project", project=project)
+        with pytest.raises(ClientError, match="范围重叠"):
+            reporting.report_session(apis["other"], "other", config("other"), runtime="trae",
+                                     project=project, source=source)
+    finally:
+        async def drop():
+            async with pool.admin_conn() as conn:
+                await conn.execute(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
+
+        pool.run(drop())
+        pool.close()
 
 
 @pytest.mark.postgres
@@ -45,11 +159,13 @@ def test_developer_key_isolated_by_identity_method_and_tenant(pg_env, tmp_path, 
     browser.cookies.set("teamEvolver_console_session", "test-console-session")
     scope = {"X-Tenant-Id": "alpha"}
     token = "tevc_" + secrets.token_urlsafe(32)
-    body = {"label": "development computer", "token_hash": hashlib.sha256(token.encode()).hexdigest(), "days": 1}
+    body = {"label": "development computer", "token_hash": hashlib.sha256(token.encode()).hexdigest()}
     response = browser.post("/api/client-credentials", headers=scope, json=body)
     assert response.status_code == 201, response.text
     credential_id = response.json()["credential_id"]
     assert response.json()["user_id"] == "alice" and "token_hash" not in response.json()
+    assert datetime.fromisoformat(response.json()["expires_at"]) - (
+        datetime.fromisoformat(response.json()["created_at"])) == timedelta(days=90)
     assert browser.get("/api/client-credentials", headers=scope).json()["items"][0]["credential_id"] == credential_id
 
     headers = {**scope, "Authorization": f"Bearer {token}"}
@@ -136,6 +252,34 @@ def test_developer_key_isolated_by_identity_method_and_tenant(pg_env, tmp_path, 
     assert client.get(receipt_path, headers={**machine, "X-Tenant-Id": "default"}, params=params).status_code == 403
     assert client.post(receipt_path, headers=machine, params=params).status_code == 403
     assert client.get("/api/skills", headers=machine).status_code == 403
+    long_token = "tevc_" + secrets.token_urlsafe(32)
+    long_hash = hashlib.sha256(long_token.encode()).hexdigest()
+    long_body = {"label": "fixed machine", "token_hash": long_hash}
+    for invalid in (0, 91, True, "permanent"):
+        rejected = browser.post("/api/client-credentials", headers=scope, json={**long_body, "days": invalid})
+        assert rejected.status_code == 400
+    permanent = browser.post("/api/client-credentials", headers=scope, json={**long_body, "days": None})
+    assert permanent.status_code == 201 and permanent.json()["expires_at"] is None
+    permanent_id = permanent.json()["credential_id"]
+    listed_keys = browser.get("/api/client-credentials", headers=scope).json()["items"]
+    by_id = {row["credential_id"]: row["expires_at"] for row in listed_keys}
+    assert by_id == {permanent_id: None, credential_id: response.json()["expires_at"]}
+    long_headers = {**scope, "Authorization": f"Bearer {long_token}"}
+    assert client.get("/sync/skills", headers=long_headers, params={"user_id": "alice"}).status_code == 200
+    assert client.get("/sync/skills", headers={**long_headers, "X-Tenant-Id": "default"},
+                      params={"user_id": "alice"}).status_code == 401
+
+    async def change_access(conn, status):
+        await conn.execute(f"UPDATE {pg_env.schema}.tenant_memberships SET record="
+                           "jsonb_set(record::jsonb, ARRAY['status'], to_jsonb($1::text))::text "
+                           "WHERE tenant_id='alpha' AND user_id='alice'", status)
+
+    pg_env.tx.run_admin_tx(lambda conn: change_access(conn, "disabled"))
+    assert client.get("/sync/skills", headers=long_headers, params={"user_id": "alice"}).status_code == 401
+    pg_env.tx.run_admin_tx(lambda conn: change_access(conn, "active"))
+    assert browser.delete(f"/api/client-credentials/{permanent_id}", headers=scope).json() == {"revoked": True}
+    assert client.get("/sync/skills", headers=long_headers, params={"user_id": "alice"}).status_code == 401
+    assert client.get("/sync/skills", headers=headers, params={"user_id": "alice"}).status_code == 200
     assert browser.delete(f"/api/client-credentials/{credential_id}", headers=scope).json() == {"revoked": True}
     assert client.get("/api/session-intake/push-status", headers=headers, params=params).status_code == 401
 

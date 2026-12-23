@@ -243,12 +243,19 @@ select,
   scrollbar-gutter: stable;
 }
 
+.console-topbar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  padding: 10px 16px 3px;
+  background: var(--surface);
+}
+
 .console-breadcrumb {
   display: flex;
   align-items: center;
   gap: 7px;
-  min-height: 39px;
-  margin: 12px 16px 0;
+  min-height: 43px;
   padding-inline: 11px;
   color: var(--muted-foreground);
   border: 1px solid var(--border);
@@ -480,7 +487,7 @@ select,
     padding-inline: 16px;
   }
 
-  .console-breadcrumb { margin: 8px 9px 0; }
+  .console-topbar { padding: 8px 9px 3px; }
   .app-shell .page-header h1 { font-size: 22px; }
 }
 

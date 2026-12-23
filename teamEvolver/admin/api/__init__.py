@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import time
 import uuid
 from typing import Any
 
@@ -524,6 +525,11 @@ def _register_agent_user_routes(router: APIRouter, config, effective_config) -> 
     """Self-registration for coding Agent users authenticated with a tenant Key."""
 
     @router.post(
+        "/internal/agents/users/signup",
+        summary="使用团队接入包注册新的 Agent 用户",
+        description="仅创建新用户和当前租户的成员关系。已存在的用户 ID 返回 409，不关联已有账号。",
+    )
+    @router.post(
         "/internal/agents/users/register",
         summary="登记本人 Agent，或用租户 Key 自助注册用户",
         description=(
@@ -537,6 +543,9 @@ def _register_agent_user_routes(router: APIRouter, config, effective_config) -> 
         source = getattr(request.state, "tenant_source", "")
         personal = source == "client"
         if source not in {"token", "client"}:
+            raise HTTPException(status_code=401, detail="TENANT_TOKEN_REQUIRED")
+        signup = request.url.path.endswith("/signup")
+        if signup and personal:
             raise HTTPException(status_code=401, detail="TENANT_TOKEN_REQUIRED")
         raw_user = body.get("user_id") if isinstance(body, dict) else None
         try:
@@ -606,6 +615,9 @@ def _register_agent_user_routes(router: APIRouter, config, effective_config) -> 
             return list(current.values()) + legacy + other
 
         def ensure_account(data):
+            if signup and any(str(row.get("id") or "").casefold() == user_id.casefold()
+                              for row in data.get("users") or []):
+                raise HTTPException(409, "USER_ID_TAKEN")
             for existing in data.get("users") or []:
                 if str(existing.get("id") or "") == user_id:
                     if str(existing.get("status") or "active") != "active":
@@ -626,19 +638,29 @@ def _register_agent_user_routes(router: APIRouter, config, effective_config) -> 
             user = _upsert_user(data, payload, config=cfg)
             return user, True
 
-        memberships = await asyncio.to_thread(store.memberships, user_id=user_id, tenant_id=tenant_id)
-        has_membership = any(str(item.get("status") or "") == "active" for item in memberships)
-        if not has_membership and (personal or memberships):
-            raise HTTPException(403, "MEMBERSHIP_DISABLED")
-        user, created = await asyncio.to_thread(
-            store.edit_users, ensure_account, actor="agent-self-register",
-            action="user.agent_register",
-        )
-        if has_membership:
-            membership_created = False
-        else:
-            await asyncio.to_thread(store.set_member, tenant_id, user_id, "member", "active", "agent-self-register")
+        actor = "agent-self-register"
+        if signup:
+            registered_at = time.time()
+            user, created = await asyncio.to_thread(
+                store.edit_users, ensure_account, actor=actor, action="user.agent_register",
+                membership_updates=[{
+                    "tenant_id": tenant_id, "user_id": user_id, "role": "member", "status": "active",
+                    "created_at": registered_at, "updated_at": registered_at, "created_by": actor,
+                }],
+                membership_action="membership.update",
+            )
             membership_created = True
+        else:
+            memberships = await asyncio.to_thread(store.memberships, user_id=user_id, tenant_id=tenant_id)
+            has_membership = any(str(item.get("status") or "") == "active" for item in memberships)
+            if not has_membership and (personal or memberships):
+                raise HTTPException(403, "MEMBERSHIP_DISABLED")
+            user, created = await asyncio.to_thread(
+                store.edit_users, ensure_account, actor=actor, action="user.agent_register",
+            )
+            membership_created = not has_membership
+            if membership_created:
+                await asyncio.to_thread(store.set_member, tenant_id, user_id, "member", "active", actor)
         public = _public_user(user, cfg)
         public["agent_connections"] = [c for c in public["agent_connections"] if c.get("tenant_id") == tenant_id]
         return JSONResponse(content={

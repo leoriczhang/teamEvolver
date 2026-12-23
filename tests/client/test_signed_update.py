@@ -63,6 +63,8 @@ def make_client(tmp_path, version):
                 content = original.read(name)
                 if name == "teamEvolver/client/skill/SKILL.md":
                     content += f"\nRelease {version} documentation.\n".encode()
+                if name == "teamEvolver/client/skill/references/setup.md":
+                    content += f"\nRelease {version} reference.\n".encode()
                 target.writestr(name, content)
         stage.replace(output)
     return output
@@ -148,7 +150,9 @@ def test_scheduled_update_restarts_worker_and_resumes_pending_upload(signed_chan
         recent = json_cli(seed, "capture", "recent")
         assert recent["receipts"][0]["ingestion_id"] == "signed-update-receipt"
         assert ingest["attempts"][0] == ingest["attempts"][-1]
-        assert json_cli(seed, "update", "check")["managed_skills"] == {"updated": 1, "skipped": 1, "deferred": 0}
+        sync = json_cli(seed, "update", "check")["managed_skills"]
+        assert (sync["updated"], sync["skipped"], sync["deferred"]) == (1, 1, 0)
+        assert list(sync["skipped_paths"]) == [str(edited / "te-connect")]
         assert "Release 2 documentation." in (managed / "te-connect/SKILL.md").read_text()
         assert note.read_text().endswith("Local edit.\n")
         assert [(profile / path).read_bytes() for path in ("config.json", "credential.json")] == [
@@ -164,6 +168,42 @@ def test_scheduled_update_restarts_worker_and_resumes_pending_upload(signed_chan
     finally:
         worker.terminate()
         worker.wait(timeout=10)
+
+
+def test_current_release_recovers_stale_codex_copy_without_overwriting_edits(signed_channel, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("TEAMEVOLVER_CLIENT_HOME", str(tmp_path / "local"))
+    seed, new = (make_client(tmp_path, version) for version in (1, 2))
+    codex = tmp_path / ".agents/skills"
+    claude = tmp_path / ".claude/skills"
+    profile = profile_key("default")
+    atomic_json(profile / "config.json", {"user_id": "agent", "runtimes": ["codex", "claude-code"]})
+    for root in (codex, claude):
+        cli(seed, "skills", "install-entrypoint", "--runtime", "codex", "--dest", root)
+    # Codex copied the distributed ZIP, including its LICENSE.txt, while the local
+    # index was lost. Claude has a real local edit; neither should be guessed from a filename.
+    codex_note = codex / "te-connect/SKILL.md"
+    old_doc = codex_note.read_bytes()
+    (codex / "te-connect/LICENSE.txt").write_bytes((REPO_ROOT / "LICENSE").read_bytes())
+    claude_note = claude / "te-connect/SKILL.md"
+    claude_note.write_bytes(old_doc + b"\nPersonal note.\n")
+    (profile / "skills.json").unlink()
+    enroll(seed, signed_channel)
+    publish(signed_channel, new, 2)
+    first = json_cli(seed, "update", "check")
+    assert first["active_release"] == 2 and first["managed_skills"]["updated"] == 1
+    assert "Release 2 documentation." in codex_note.read_text()
+    assert "Release 2 reference." in (codex / "te-connect/references/setup.md").read_text()
+    assert (codex / "te-connect/LICENSE.txt").is_file()
+    assert claude_note.read_bytes().endswith(b"Personal note.\n")
+    assert list(first["managed_skills"]["skipped_paths"]) == [str(claude / "te-connect")]
+
+    # A stale copy is restored after the binary was already updated, leaving an out-of-date index.
+    codex_note.write_bytes(old_doc)
+    current = json_cli(seed, "update", "check")
+    assert current["result"] == "CURRENT" and current["managed_skills"]["updated"] == 1
+    assert "Release 2 documentation." in codex_note.read_text()
+    assert claude_note.read_bytes().endswith(b"Personal note.\n")
 
 
 def test_rejects_untrusted_metadata_tampered_payload_and_failed_startup(signed_channel, tmp_path, monkeypatch):

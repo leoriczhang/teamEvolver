@@ -34,17 +34,17 @@ class ClientCredentialRepository:
             return await conn.fetchval(
                 f"SELECT c.user_id FROM {self.table} c JOIN {self.schema}.console_users u ON u.id=c.user_id "
                 f"LEFT JOIN {self.schema}.tenant_memberships m ON m.user_id=c.user_id AND m.tenant_id=c.tenant_id "
-                "WHERE c.tenant_id=$1 AND c.token_hash=$2 AND c.expires_at>now() "
+                "WHERE c.tenant_id=$1 AND c.token_hash=$2 AND (c.expires_at IS NULL OR c.expires_at>now()) "
                 "AND coalesce(u.record::jsonb->>'status','active')='active' "
                 "AND (m.record::jsonb->>'status'='active' OR u.record::jsonb->>'platform_role'='platform_admin')",
                 tenant_id, hashlib.sha256(token.encode("ascii")).hexdigest(),
             )
 
-    async def issue(self, tenant_id, user_id, label, token_hash, days):
+    async def issue(self, tenant_id, user_id, label, token_hash, days: int | None):
         async with self.tx.tenant_tx(tenant_id) as conn:
             return dict(await conn.fetchrow(
                 f"INSERT INTO {self.table}(tenant_id,credential_id,user_id,label,token_hash,expires_at) "
-                "VALUES($1,$2,$3,$4,$5,now()+make_interval(days => $6::int)) "
+                "VALUES($1,$2,$3,$4,$5,CASE WHEN $6::int IS NOT NULL THEN now()+make_interval(days => $6) END) "
                 "RETURNING credential_id,label,created_at,expires_at",
                 tenant_id, uuid.uuid4().hex, user_id, label, token_hash, days,
             ))

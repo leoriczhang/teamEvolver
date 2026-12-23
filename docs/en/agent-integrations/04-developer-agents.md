@@ -10,7 +10,7 @@ Install `te` and the `te-connect` Skill on the Agent's execution host. The centr
 
 ## 2. Install and configure the Skill with the guided wizard
 
-**Members:** Select your tenant and open **Workspace → My Agents** (我的 Agent). Download the bundled Skill and generate a personal Key. In the local configuration wizard enter the TE address, tenant ID, Agent user ID and personal Key shown on the page. Select runtimes, save, then refresh the connected list to verify your machine and runtimes. The Key is valid for 90 days, is bound to your tenant and user, and can be revoked on the same page. The Integration Center tenant Key flow below is for administrators.
+**Members:** Select your tenant and open **Workspace → My Agents** (我的 Agent). Download the bundled Skill and generate a personal Key. In the local configuration wizard enter the TE address, tenant ID, Agent user ID and personal Key shown on the page. Select runtimes, save, then refresh the connected list to verify your machine and runtimes. The Key is bound to your tenant and user. It expires after 90 days by default, or you can choose **No expiration** when creating it. Each Key can be revoked on the same page. The Integration Center tenant Key flow below is for administrators.
 
 Use `te-connect.zip` to get both the Skill and its client without installing a separate CLI, changing `PATH`, or installing TE server dependencies. The execution host needs Python 3.10+. The offline `app.tar` release includes the ZIP, or you can build it from the TE repository:
 
@@ -18,23 +18,30 @@ Use `te-connect.zip` to get both the Skill and its client without installing a s
 python3 scripts/te_client_zipapp.py te.pyz --skill-zip te-connect.zip
 ```
 
+To connect this machine to more than one TE instance or tenant, select **新增连接**
+in the local settings window or run `te --profile NAME configure`. Each
+connection stores its own address, tenant and Key. Automatic reporting picks
+the most specific project scope and pauses on ties. To check the destination,
+run `te connections --project /absolute/project --runtime trae`. Use separate
+team Skill directories for separate connections.
+
 On the Codex execution host, extract the ZIP so `~/.agents/skills/te-connect/SKILL.md` exists. For Claude Code, use `~/.claude/skills/`; for Trae, `~/.trae-cn/skills/te-connect/SKILL.md` (override the directory with `TRAE_SKILLS_DIR`). If already installed, update the existing installation.
 
 - **WorkBuddy:** In the desktop app, use [Experts · Skills · Connectors → Skills → Add Skill → Upload Skill](https://www.workbuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Skills-Market) to import the ZIP, or put the unpacked `te-connect` under `.codebuddy/skills/` in a code project. TE defaults to `~/.codebuddy/skills` for user-level installation and sync.
 - **Doubao Work:** Under [插件·技能·伙伴 → 技能 → 添加 → 上传技能](https://www.doubao.com/work/docs/zh-cn/articles/081010973544-skills), import the entire unpacked `te-connect` folder. Select **本地电脑** (local computer) and invoke the Skill with `/` or `@` in a new task. The team Skill sync directory is optional; files downloaded to an ordinary local folder must be imported in the app.
 
-On the host where the Agent runs, select the tenant in the console. Under **Settings → Integration Center → Runtime push**, the **Connected Agents** cards show runtime icon and name, username, TE user, project, and recent connection time. In **链接智能体 (Connect Agents)**, select **View Agent connection info** to get plaintext TE address, tenant ID, and tenant Key fields with per-field and copy-all controls; the Agent user ID defaults to the local username and can be changed in the wizard. Paste these values only into the local settings window (or terminal wizard), **not into the Agent conversation**. Open a new Agent Session and say:
+**Administrator distribution:** Under **Settings → Integration Center → Runtime push → Connect Agents**, choose **Download tenant package** and share it with members. It includes the TE address, tenant name and ID, the current tenant Key, and the configured certificate fingerprint, if any. The manual copy option remains available. After installing the received package, members open a new Agent Session and say:
 
 > Install and configure the TE Skill.
 
-The Skill runs the bundled client's `configure` command, which opens a loopback-only local browser settings window (or terminal prompts with `--terminal`) where the user pastes the plaintext fields and chooses:
+The Skill runs the bundled client's `configure` command. With a tenant package, members must enter an unused Agent user ID; no console sign-in is required. New browser configurations preselect Trae, Codex, and Doubao Work. Saving enables automatic reporting of new Sessions across local projects with redacted tool details, automatic sync of published team Skills, and participation of eligible new Sessions in team Skill evolution. The wizard gets the local directories from the computer running it. Change the defaults under **可选设置** if a project needs a narrower scope:
 
 - Agent runtime (multi-select): choose the runtimes you use and follow their setup steps below. Only new Sessions in the authorized scope are eligible for automatic reporting;
 - Session reporting: off (manual reporting still available), manual only, or automatic reporting of new Sessions; automatic reporting then asks for current project only or all projects on this machine;
 - team Skill sync: off, manual on demand, or automatic sync of published team Skills;
 - team Skill self-evolution: do not participate, participate with current-project Sessions as evidence, or participate with all projects on this machine as evidence.
 
-The window verifies the address, certificate, tenant, user ID, and tenant Key before saving. With a valid tenant ID and Key it also self-registers or links the Agent user in that tenant, with no administrator pre-registration; an optional 8–128 character console login password is used only when creating a new account. Disabled users and memberships are rejected. Keys are never echoed or stored in the Skill or repository. Re-running `configure` or `te ui` manages the same profile; use a different `--profile` before the subcommand for another connection. After configuration, run `te status` to inspect enabled capabilities, `skill_reporting` runtimes, and scopes without printing secrets.
+The window verifies the address, certificate, tenant, user ID, and Key before saving. The first save with a tenant package creates a new user and joins the tenant; an ID already in use is rejected. Use a personal Key when connecting an existing account. Keys are never echoed or stored in the Skill or repository. Re-running `configure` or `te ui` manages the same profile; use a different `--profile` before the subcommand for another connection. After configuration, run `te status` to inspect enabled capabilities, `skill_reporting` runtimes, and scopes without printing secrets.
 
 The open-source bundle contains no deployment settings. HTTP is used only for the public hint (`GET /api/agent-connect`), never for a password, key, or Session. The client probes HTTPS advertised on the same host. Normally trusted HTTPS needs no certificate file or fingerprint. For a self-signed certificate on a private IP, an operator can enable first-use confirmation on a trusted network. The user confirms in their terminal without sharing a certificate or fingerprint with the Agent. For stricter environments, pass `--fingerprint` or a public CA PEM (`--certificate`) obtained from the operator over a trusted channel to `configure`. Changed certificates are not accepted automatically. If there is no usable HTTPS, [ask the operator to enable and advertise it](../guides/02-deployment.md#expose-https-for-agents), or use an existing localhost SSH forward.
 

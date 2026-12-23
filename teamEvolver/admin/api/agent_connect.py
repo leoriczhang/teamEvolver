@@ -39,7 +39,10 @@ def create_router():
         description="无需身份验证。返回 HTTPS 地址和首次人工确认策略。HTTPS 控制台可读取配置的公开证书指纹。",
     )
     async def agent_connect(request: Request):
-        result = {"protocol": "teamevolver.agent-connect.v1", "https_url": url}
+        result = {
+            "protocol": "teamevolver.agent-connect.v1", "https_url": url,
+            "client_connections": {"version": 1, "routing": "project-first", "credential_scope": "instance-tenant"},
+        }
         if url and first_use:
             result["trust_on_first_use"] = True
         if url and pin and request.url.scheme == "https" and request.url.netloc == urlsplit(url).netloc:

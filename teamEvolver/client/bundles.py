@@ -11,7 +11,7 @@ import tempfile
 import time
 from pathlib import Path, PurePosixPath
 
-from .local import ClientError, atomic_json, fingerprint, profile_key, read_json
+from .local import ClientError, atomic_json, fingerprint, home, profile_key, read_json, validate_skill_destinations
 from .transcripts import obj, text_blocks
 
 NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,127}")
@@ -111,7 +111,9 @@ def installed_skills(profile):
 def install(profile, skill_root, bundles, *, names=None, preview=False, entrypoint=False, retired=()):
     from .capture import exclusive
 
-    with exclusive(profile_key(profile) / "skills.lock"):
+    with exclusive(home() / "skill-destinations.lock", wait=True), exclusive(profile_key(profile) / "skills.lock"):
+        if not entrypoint:
+            validate_skill_destinations(profile, [skill_root])
         results = _install(profile, skill_root, bundles, names=names, preview=preview, entrypoint=entrypoint)
         if retired and not names and not entrypoint:
             results.extend(_retire(profile, skill_root.expanduser().resolve(), bundles, retired, preview))
@@ -228,6 +230,10 @@ def _install(profile, skill_root, bundles, *, names, preview, entrypoint=False):
 
 
 def local_hash(target):
+    return hash_tree(local_files(target))
+
+
+def local_files(target):
     if not target.is_dir() or target.is_symlink():
         raise ClientError("Managed Skill directory is missing or is a symlink")
 
@@ -247,7 +253,7 @@ def local_hash(target):
             if size > 64 * 1024 * 1024 or len(files) >= 1024:
                 raise ClientError("Managed Skill exceeds local limits")
             files[path.relative_to(target).as_posix()] = path.read_bytes()
-    return hash_tree(files)
+    return files
 
 
 def _replace(target, files, expected, *, allow_unmanaged=False):
@@ -413,7 +419,7 @@ def sync_configured(profile, api, *, now=None, interval=300):
     return state
 
 
-def install_entrypoint(profile, runtime, target, *, managed_only=False):
+def entrypoint_files():
     import sys
     from importlib.resources import files as resources
 
@@ -428,7 +434,39 @@ def install_entrypoint(profile, runtime, target, *, managed_only=False):
     archive = seed() if seed().is_file() else Path(sys.argv[0]).resolve()
     if archive.suffix == ".pyz" and archive.is_file():
         contents["scripts/te.pyz"] = archive.read_bytes()
-    bundle = {"name": "te-connect", "skill_id": fingerprint("te-connect"), "version": 1,
-              "tree_sha256": hash_tree(contents), "files": [
+    return contents
+
+
+def entrypoint_record(contents):
+    return {"name": "te-connect", "skill_id": fingerprint("te-connect"), "version": 1,
+            "tree_sha256": hash_tree(contents)}
+
+
+def install_entrypoint(profile, runtime, target):
+    contents = entrypoint_files()
+    bundle = {**entrypoint_record(contents), "files": [
                   {"path": k, "content_b64": base64.b64encode(v).decode()} for k, v in contents.items()]}
-    return install(profile, target or default_skill_dir(runtime), [bundle], entrypoint=not managed_only)
+    return install(profile, target or default_skill_dir(runtime), [bundle], entrypoint=True)
+
+
+def refresh_entrypoint(profile, target, is_release_copy, *, known_hashes):
+    """Refresh a filesystem copy only when its full tree is recognized."""
+    from .capture import exclusive
+
+    with (exclusive(home() / "skill-destinations.lock", wait=True),
+          exclusive(profile_key(profile) / "skills.lock")):
+        current = local_files(target)
+        before = hash_tree(current)
+        contents = entrypoint_files()
+        if "LICENSE.txt" in current:
+            contents["LICENSE.txt"] = current["LICENSE.txt"]
+        record = entrypoint_record(contents)
+        if before not in known_hashes and not is_release_copy(current):
+            raise ClientError("Skill has local changes or has no verified release match")
+        if before != record["tree_sha256"]:
+            _replace(target, contents, expected={"tree_sha256": before})
+        index = read_json(index_path(profile), {})
+        if index.get(str(target), {}).get("tree_sha256") != record["tree_sha256"]:
+            index[str(target)] = {**record, "installed_at": time.time()}
+            atomic_json(index_path(profile), index)
+        return before != record["tree_sha256"]

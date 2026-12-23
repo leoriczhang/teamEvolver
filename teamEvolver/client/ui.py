@@ -14,17 +14,33 @@ from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
-from . import capture, clipboard, configure, onboarding
+from . import capture, clipboard, configure, onboarding, package_config, runtime_logos
 from .http import API, ApiError, require_ready
 from .local import (
     ClientError,
+    automatic_connection,
     capture_global_policy,
     capture_policy,
+    connection_profiles,
     profile_key,
     read_json,
     runtime_capture_policy,
+    validate_skill_destinations,
 )
 from .ui_html import HTML
+
+DEFAULT_RUNTIMES = ("trae", "codex", "doubao-work")
+
+
+def _local_path_label(value):
+    if not value:
+        return ""
+    path = Path(value)
+    home = Path.home()
+    for root in (home, home.resolve()):
+        if path.is_relative_to(root):
+            return str(Path("~") / path.relative_to(root))
+    return str(value)
 
 
 def _saved_runtimes(cfg):
@@ -73,9 +89,12 @@ def build_state(profile, project_hint=None):
     credential = read_json(base / "credential.json", {}) or {}
     features = cfg.get("features") or {}
     saved = _saved_runtimes(cfg)
+    fresh = not cfg
     detected = configure._detect_runtimes(cfg) if cfg else configure._detect_runtimes({})
     project = configure.current_project(project_hint)
     team = features.get("team_skills") or {}
+    dests = (team["dests"] if isinstance(team.get("dests"), dict)
+             else {saved[0]: team["dest"]} if team.get("dest") and saved else {})
     runtime_options = []
     for key, label in configure.RUNTIMES:
         dest = configure.default_team_dest(key, features, saved)
@@ -89,7 +108,7 @@ def build_state(profile, project_hint=None):
         runtime_options.append({
             "key": key,
             "label": label,
-            "dest": dest,
+            "dest": _local_path_label(dest),
             "hook_installed": _hook_installed(key, profile),
             "skill_installed": None if manual_import else bool(root and (root / "te-connect" / "SKILL.md").is_file()),
             "manual_import": manual_import,
@@ -97,6 +116,9 @@ def build_state(profile, project_hint=None):
         })
     return {
         "profile": profile,
+        "profiles": connection_profiles(),
+        "routes": {runtime: automatic_connection(str(project), runtime=runtime)
+                   for runtime in (saved or detected)} if project else {},
         "configured": bool(cfg.get("user_id")),
         "connection": {
             "url": cfg.get("url") or "",
@@ -104,17 +126,18 @@ def build_state(profile, project_hint=None):
             "user_id": cfg.get("user_id") or "",
             "has_key": credential.get("token", "").startswith(("tevt_", "tevc_")),
         },
-        "runtimes": saved,
+        "runtimes": list(DEFAULT_RUNTIMES) if fresh else saved,
         "detected": detected,
         "runtime_options": runtime_options,
-        "project": str(project) if project else None,
+        "project": _local_path_label(project) if project else None,
         "tool_content": cfg.get("tool_content") if cfg.get("tool_content") in {"text", "omit"} else "text",
         "features": {
-            "capture": features.get("capture") or {"mode": "off", "scope": None},
-            "team_skills": {"mode": team.get("mode") or "off",
-                            "dests": team.get("dests") if isinstance(team.get("dests"), dict) else
-                            ({saved[0]: team["dest"]} if team.get("dest") and saved else {})},
-            "evolution": features.get("evolution") or {"contribute": False, "scope": None},
+            "capture": ({"mode": "auto", "scope": "global"} if fresh else
+                        features.get("capture") or {"mode": "off", "scope": None}),
+            "team_skills": {"mode": "auto" if fresh else team.get("mode") or "off",
+                            "dests": {runtime: _local_path_label(path) for runtime, path in dests.items()}},
+            "evolution": ({"contribute": True, "scope": "global"} if fresh else
+                          features.get("evolution") or {"contribute": False, "scope": None}),
         },
         "authorized_projects": capture_policy(profile),
         "runtime_projects": runtime_capture_policy(profile),
@@ -123,6 +146,15 @@ def build_state(profile, project_hint=None):
         "capture_status": read_json(base / "capture-status.json", {}) or {},
         "skills_sync": read_json(base / "skills-sync.json", {}) or {},
     }
+
+
+def _settings_state(profile, args):
+    state = build_state(profile, getattr(args, "project", None))
+    bundle = package_config.member_package(args, state["connection"])
+    if bundle:
+        state["connection"].update(url=bundle["url"], tenant=bundle["tenant"])
+        state["bundled_tenant"] = bundle.get("tenant_name") or bundle["tenant"]
+    return state
 
 
 def _project_from_payload(payload, args):
@@ -141,20 +173,23 @@ def apply_payload(profile, payload, args=None, *, start_worker=None):
     start_worker = start_worker or cli.start_capture_worker
     base = profile_key(profile)
     previous = read_json(base / "config.json", {}) or {}
+    bundle = package_config.prefill(args, previous)
+    member_package = package_config.member_package(args, previous)
     credential = read_json(base / "credential.json", {}) or {}
     project = _project_from_payload(payload, args)
 
-    url_text = str(payload.get("url") or "").strip()
-    tenant = str(payload.get("tenant") or "").strip()
+    url_text = member_package["url"] if member_package else str(payload.get("url") or "").strip()
+    tenant = member_package["tenant"] if member_package else str(payload.get("tenant") or "").strip()
     user_text = str(payload.get("user_id") or "").strip()
     if not url_text or not tenant:
         raise ClientError("TE 地址和租户 ID 必填")
-    user_id = onboarding.local_user_id(
-        SimpleNamespace(user_id=user_text or None), previous, allow_profile_change=True)
+    user_id = configure.explicit_user_id(user_text, previous)
+    if member_package and previous.get("user_id", user_id) != user_id:
+        raise configure.AgentUserIdError("本机已连接这个团队，请使用此前保存的 Agent 用户 ID。")
     target = SimpleNamespace(
         url=url_text, tenant=tenant,
         certificate=getattr(args, "certificate", None) if args is not None else None,
-        fingerprint=getattr(args, "fingerprint", None) if args is not None else None,
+        fingerprint=(bundle or {}).get("fingerprint") or getattr(args, "fingerprint", None),
         user_id=user_id,
     )
     url, tenant, certificate, _ = onboarding.target_for(
@@ -177,7 +212,9 @@ def apply_payload(profile, payload, args=None, *, start_worker=None):
         (url, tenant, user_id) != (previous.get("url"), previous.get("tenant"), previous.get("user_id")))
     raw_key = str(payload.get("key") or "").strip()
     saved_token = credential.get("token", "")
-    if raw_key:
+    if bundle:
+        key = bundle["key"]
+    elif raw_key:
         key = clipboard.tenant_key(raw_key)
     elif saved_token.startswith(("tevt_", "tevc_")) and not identity_changed:
         key = saved_token
@@ -190,7 +227,7 @@ def apply_payload(profile, payload, args=None, *, start_worker=None):
         if exc.status in {401, 403}:
             raise ClientError("接入校验失败，请核对租户、控制台用户 ID 和 Key") from exc
         raise
-    password = str(payload.get("register_password") or "")
+    password = "" if member_package else str(payload.get("register_password") or "")
     if password and not 8 <= len(password) <= 128:
         raise ClientError("控制台登录密码长度需在 8 到 128 个字符之间")
 
@@ -247,10 +284,11 @@ def apply_payload(profile, payload, args=None, *, start_worker=None):
                       "scope": evolution_scope if evolution_scope != "none" else None},
     }
     pull = bool(payload.get("pull_skills", True))
+    validate_skill_destinations(profile, skill_dests.values())
     registration = configure.register_agent_user(
         api, user_id, password=password, runtimes=runtimes,
         project=project.name if project else "", username=configure.local_username(),
-        machine=configure.local_machine())
+        machine=configure.local_machine(), new_member=bool(bundle))
     return configure.apply_profile(
         profile, previous, url=url, tenant=tenant, user_id=user_id, certificate=certificate,
         key=key, runtimes=runtimes, features=features, project=project, api=api,
@@ -259,6 +297,10 @@ def apply_payload(profile, payload, args=None, *, start_worker=None):
 
 
 def _handler_factory(profile, args, token, done, holder, start_worker):
+    def args_for(selected):
+        # Connection defaults belong to the profile that opened the wizard.
+        return args if selected == profile else SimpleNamespace(project=getattr(args, "project", None))
+
     class Handler(BaseHTTPRequestHandler):
         server_version = "TELocalSetup/1.0"
 
@@ -297,7 +339,8 @@ def _handler_factory(profile, args, token, done, holder, start_worker):
                 if not hmac.compare_digest(supplied, token):
                     self._send(403, {"error": "Invalid setup token"})
                     return
-                page = HTML.replace("__TE_TOKEN__", token).encode("utf-8")
+                page = (HTML.replace("__TE_TOKEN__", token)
+                        .replace("__TE_RUNTIME_LOGOS__", runtime_logos.browser_logos()).encode("utf-8"))
                 self._send(200, page, "text/html; charset=utf-8")
                 return
             if parsed.path == "/api/state":
@@ -305,7 +348,8 @@ def _handler_factory(profile, args, token, done, holder, start_worker):
                     self._send(403, {"error": "Invalid setup token"})
                     return
                 try:
-                    self._send(200, build_state(profile, getattr(args, "project", None)))
+                    selected = (parse_qs(parsed.query).get("profile") or [profile])[0]
+                    self._send(200, _settings_state(selected, args_for(selected)))
                 except (ClientError, OSError) as exc:
                     self._send(400, {"error": str(exc)})
                 return
@@ -341,10 +385,20 @@ def _handler_factory(profile, args, token, done, holder, start_worker):
                 return
             try:
                 payload = json.loads(self.rfile.read(length).decode("utf-8"))
-                result = apply_payload(profile, payload, args, start_worker=start_worker)
+                if not isinstance(payload, dict):
+                    raise ClientError("Invalid configuration request")
+                selected = payload.get("profile", profile)
+                if not isinstance(selected, str):
+                    raise ClientError("Invalid profile name")
+                selected_args = args_for(selected)
+                result = apply_payload(selected, payload, selected_args, start_worker=start_worker)
                 holder["result"] = result
+                state_args = SimpleNamespace(project=_project_from_payload(payload, selected_args),
+                                             onboarding_bundle=getattr(selected_args, "onboarding_bundle", None))
                 self._send(200, {"ok": True, "result": result,
-                                 "state": build_state(profile, getattr(args, "project", None))})
+                                 "state": _settings_state(selected, state_args)})
+            except configure.AgentUserIdError as exc:
+                self._send(200, {"ok": False, "field": "user_id", "error": str(exc)})
             except (ClientError, OSError, ValueError, UnicodeError) as exc:
                 self._send(200, {"ok": False, "error": str(exc)})
 

@@ -1,7 +1,8 @@
 import { api,getActiveTenantId,setActiveTenantId,setTenantHeaderAllowed } from "@/api/client";
 import { PageHeader } from "@/components/common";
+import ConsoleSearch from "@/components/ConsoleSearch";
 import ConsoleSidebarNavigation from "@/components/ConsoleSidebarNavigation";
-import { navSections, useConsoleLocation, type ViewKey } from "@/consoleNavigation";
+import { canViewSettingsTab, navSections, useConsoleLocation, type ViewKey } from "@/consoleNavigation";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Toaster } from "@/components/ui/sonner";
@@ -198,7 +199,7 @@ export default function App() {
 
   useEffect(() => {
     if (mainRef.current) mainRef.current.scrollTop = 0;
-  }, [view, candidateId, replayRun]);
+  }, [view, candidateId, replayRun, settingsTab]);
 
   function openCalendarEvent(event: CalendarEvent) {
     if (event.kind === "replay") navigate("replay-history", { replayRun: event.id });
@@ -429,10 +430,22 @@ export default function App() {
 
       {/* ---- Content ---- */}
       <main ref={mainRef} className="app-main min-w-0 flex-1 overflow-auto">
-        {view !== "home" && navItem && navSection && <div className="console-breadcrumb" aria-label="当前位置">
-          <span>{navSection.label}</span><ChevronRight aria-hidden="true" size={12} />
-          {CurrentIcon && <CurrentIcon aria-hidden="true" size={14} />}<strong>{navItem.label}</strong>
-        </div>}
+        <header className="console-topbar">
+          <div className="console-breadcrumb">
+            <div className="flex min-w-0 flex-1 items-center gap-1.5" aria-label="当前位置">
+              {view !== "home" && navSection && <>
+                <span className="hidden truncate sm:inline">{navSection.label}</span>
+                <ChevronRight aria-hidden="true" size={12} className="hidden shrink-0 sm:block" />
+              </>}
+              {CurrentIcon && <CurrentIcon aria-hidden="true" size={14} className="shrink-0" />}
+              <strong className="truncate">{navItem?.label}</strong>
+            </div>
+            <ConsoleSearch navigate={(next, focus) => { navigate(next, focus); setUserMenuOpen(false); }}
+              canView={canView}
+              canViewTab={tab => canViewSettingsTab(tab, { isAdmin, isPlatform, hasTenant })}
+              openVikingMissing={openVikingConfigChecked && !openVikingConfigured} />
+          </div>
+        </header>
         {!canView(view) && <div className="m-6 rounded-xl border p-6">
           <p className="font-semibold">{hasTenant ? "当前身份无权管理此页面" : "尚未进入可访问的租户"}</p>
           <p className="mt-2 text-sm text-muted-foreground">{hasTenant ? "请从左侧选择可用页面。" : "请从左侧选择所属租户；若没有可选租户，请联系租户管理员添加成员关系。你的账号 ID：" + auth.user?.id}</p>
@@ -503,7 +516,7 @@ export default function App() {
           <SettingsWorkspace key={`${view}:${activeTenantId}:${auth.user?.id}`} workspace={
             view === "session-settings" ? "session" : view === "evolution-settings" ? "evolution" : "tenant"
           } tab={settingsTab} onTab={tab => navigate(view, { settingsTab: tab })}
-            user={auth.user} tenantId={activeTenantId} openVikingConfigured={openVikingConfigured} />
+            user={auth.user} tenantId={hasTenant ? activeTenantId : ""} openVikingConfigured={openVikingConfigured} />
         </>}
         {STANDALONE_PAGES.filter(({ key }) => canView(key) && view === key).map(({ key, title, description, badge, scope, render }) => {
           const active = view === key;

@@ -40,11 +40,19 @@ running setup.
    current repository. The command opens a local browser settings window on
    `127.0.0.1` and a one-time local URL; also print the URL so the user can
    open it if the browser does not open automatically.
-2. In the window the user pastes the TE address, tenant ID, Agent user ID, and
-   personal Key from **My Agents** (using the exact user ID shown there) or a tenant Key from the admin console. The user selects one or more runtimes and chooses Session reporting, team Skill sync
-   directories, and team Skill self-evolution scope. With a valid tenant ID and
-   Key, saving automatically self-registers or links the Agent user in that
-   tenant, so no administrator has to pre-create the user in the TE console.
+2. With a tenant package from the administrator, the window shows the team name
+   and already has its connection details. The user must choose an unused Agent
+   user ID and select their tools. Saving creates the user and joins the team;
+   if the ID is already in use, the user must choose another ID or contact the
+   administrator to connect an existing account. No TE console login is needed.
+   New browser connections preselect Trae, Codex and 豆包工作, with automatic
+   reporting of new Sessions, redacted tool details, automatic team Skill sync,
+   and all local projects eligible for team Skill evolution. Ask the user to
+   review these settings before saving; they can adjust them under **可选设置**.
+   Existing connections retain their saved choices.
+   With the general package, they paste the TE address, tenant ID, Agent user ID,
+   and personal Key from **My Agents** (use the user ID shown there). The user selects one or more runtimes and chooses Session reporting, team Skill sync
+   directories, and team Skill self-evolution scope under **可选设置**.
    The same window shows and manages the saved profile without secrets. An
    optional console login password field can also be set when self-registering
    a new user; it never changes an existing account. Do not answer for the user,
@@ -67,8 +75,9 @@ running setup.
 
 Never pass a Key on the command line or write one into a conversation, Skill,
 repository, or log. Re-running `configure` or `te ui` opens the same window to
-view and update the existing profile, including changing runtimes or identity;
-use a different `--profile` for a separate TE connection profile. See
+view and switch saved connections. Use **新增连接** or
+`te --profile NAME configure` for a different TE instance or tenant.
+Keep each connection's team Skill directory separate. See
 [setup.md](references/setup.md) for every field, terminal fallback, and
 transport error.
 
@@ -88,6 +97,11 @@ explicitly confirmed/accepted/thanked the result. Report each completed task
 segment once, containing only turns that actually happened since the last
 report. Skip casual chat, incomplete work, and turns older than the configured
 authorization.
+
+When more than one connection is configured, check the project's automatic
+target with `te connections --project /absolute/project --runtime RUNTIME`.
+Use only the returned profile. If two equally specific scopes match, automatic
+reporting pauses; do not try a different destination.
 
 To report, create a private temporary JSON file containing the real observed
 messages (never summaries, system/developer prompts, hidden reasoning, or

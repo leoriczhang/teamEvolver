@@ -40,4 +40,6 @@ If the existing client has no `update` command, replace or reimport `te-connect.
 
 The updater verifies signed metadata and target integrity and checks that the new client starts before activating it. TE-managed, unedited Skill files receive updated documentation. Updates to those files wait for pending upload retries so the retry payload stays intact. Desktop app copies managed through in-app import still need reimporting for documentation changes; an open Agent Session may also need to be restarted. A new portable Skill entry that can run locally and uses the same client data directory launches the selected client release.
 
+Update checks also reconcile stale `te-connect` files in configured directories when the client release is already current. The install record must match, or the directory layout and every file must match trusted releases cached locally. Modified or unrecognized copies are preserved; `update status` reports their paths and reasons in `managed_skills.skipped_paths`.
+
 `update status` shows the selected release and latest check result. `update rollback` restores the previous release and blocks that newer release from being reinstalled; a higher release can still be applied. `update disable` pauses checks and keeps the active release. Re-enrolling in the same channel preserves the version and trusted cache.

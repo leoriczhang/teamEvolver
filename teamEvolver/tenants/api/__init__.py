@@ -17,6 +17,7 @@ from fastapi import APIRouter, Request
 from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse, Response
 
+from ...admin.api.agent_connect import configured_certificate_pin, configured_https_url
 from ...admin.authorization import (
     authorize_target,
     available_tenants_for,
@@ -32,6 +33,7 @@ from ..registry import (
     TenantRegistry,
     apply_tenant_config_overrides,
 )
+from .agent_package import tenant_skill_package
 
 logger = logging.getLogger(__name__)
 
@@ -283,6 +285,37 @@ def _register_tenant_routes(router: APIRouter, config, registry_provider, servic
             {"tenant_id": tenant_id, "agent_token": token, "available": bool(token)},
             headers={"Cache-Control": "no-store"},
         )
+
+    @router.get(
+        "/api/tenants/{tenant_id}/agent-skill-package",
+        summary="下载租户预填 te-connect Skill",
+        description="使用当前租户的现有 Key、部署地址与证书指纹生成接入包。",
+        responses={200: {"content": {"application/zip": {}}}},
+        response_class=Response,
+    )
+    async def download_agent_skill(tenant_id: str, request: Request):
+        authorize_target(request, tenant_id)
+        registry = registry_provider()
+        tenant = await asyncio.to_thread(registry.get, tenant_id)
+        if tenant is None:
+            raise HTTPException(404, "unknown tenant")
+        try:
+            key = await asyncio.to_thread(registry.get_token, tenant_id)
+        except (RuntimeError, ValueError) as exc:
+            raise HTTPException(503, "无法读取当前租户 Key。") from exc
+        if not key or not key.startswith("tevt_"):
+            raise HTTPException(409, "当前租户没有可用的 Key，请先在接入凭证中保存原 Key。")
+        advertised = configured_https_url()
+        connection = {
+            "url": advertised or str(request.base_url).rstrip("/"),
+            "tenant": tenant_id, "tenant_name": tenant.display_name or tenant_id,
+            "key": key, "fingerprint": configured_certificate_pin() if advertised else "",
+        }
+        data = await asyncio.to_thread(tenant_skill_package, connection)
+        return Response(data, media_type="application/zip", headers={
+            "Cache-Control": "private, no-store",
+            "Content-Disposition": 'attachment; filename="te-connect-tenant.zip"',
+        })
 
     @router.put(
         "/api/tenants/{tenant_id}/token",

@@ -6,95 +6,109 @@ HTML = r"""<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>TE Coding Agent 配置</title>
+<title>TE · 连接你的 Agent</title>
 <style>
-*{box-sizing:border-box}html,body{margin:0;min-height:100%;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","PingFang SC","Segoe UI",sans-serif;color:#e8f1ff;background:#06101d}
-body{position:relative;overflow-x:hidden;padding:28px 20px 60px}
-.aurora{position:fixed;inset:-20%;z-index:-2;background:
- radial-gradient(42% 40% at 18% 18%,rgba(48,211,197,.28),transparent 65%),
- radial-gradient(38% 42% at 82% 12%,rgba(129,105,255,.3),transparent 65%),
- radial-gradient(45% 45% at 52% 94%,rgba(46,139,255,.24),transparent 70%);
- filter:blur(18px)}
-body::after{content:"";position:fixed;inset:0;z-index:-1;background:linear-gradient(180deg,rgba(5,12,23,.15),rgba(5,12,23,.72))}
-.shell{max-width:1180px;margin:0 auto}
-.glass{background:linear-gradient(145deg,rgba(22,38,62,.72),rgba(12,23,40,.58));border:1px solid rgba(154,198,255,.16);box-shadow:0 24px 70px rgba(0,0,0,.34),inset 0 1px 0 rgba(255,255,255,.07);backdrop-filter:blur(22px) saturate(140%);-webkit-backdrop-filter:blur(22px) saturate(140%);border-radius:22px}
-.topbar{display:flex;align-items:center;gap:12px;padding:16px 20px;margin-bottom:18px}
-.logo{width:34px;height:34px;border-radius:11px;display:grid;place-items:center;background:linear-gradient(135deg,#40e0d0,#6c8cff);color:#06111f;font-weight:800;letter-spacing:-.5px}
-.brand{font-size:17px;font-weight:700;letter-spacing:.2px}.brand small{font-weight:500;color:#8ea6c6;margin-left:8px;font-size:12px}
-.spacer{flex:1}.chip{font-size:12px;padding:6px 10px;border-radius:999px;border:1px solid rgba(154,198,255,.2);background:rgba(11,25,44,.55);color:#bad2f2;white-space:nowrap}
-.chip.ok{color:#7af0d4;border-color:rgba(62,220,186,.35);background:rgba(18,80,73,.3)}.chip.warn{color:#ffd089;border-color:rgba(255,190,90,.35);background:rgba(95,62,15,.3)}
-.layout{display:grid;grid-template-columns:minmax(0,1fr) 350px;gap:18px;align-items:start}
-.main-col{display:grid;gap:16px}.side-col{display:grid;gap:16px;position:sticky;top:18px}
-.card{padding:20px}.card h2{margin:0 0 4px;font-size:15px;font-weight:650;letter-spacing:.2px}.card .sub,.hint{margin:4px 0 14px;font-size:12px;line-height:1.6;color:#91a8c8}
-.grid2{display:grid;grid-template-columns:1fr 1fr;gap:13px}
-label.field{display:grid;gap:6px;font-size:12px;color:#a9bedb}
-input[type=text],input[type=password]{width:100%;border:1px solid rgba(151,196,255,.18);background:rgba(5,15,30,.62);color:#f0f7ff;border-radius:12px;padding:11px 12px;font-size:13px;outline:none;transition:.2s}
-input:focus{border-color:rgba(75,219,208,.65);box-shadow:0 0 0 3px rgba(61,211,198,.12)}
-.runtime-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:11px;margin-top:10px}
-.runtime-card{position:relative;display:flex;gap:10px;align-items:flex-start;padding:13px;border-radius:15px;border:1px solid rgba(151,196,255,.15);background:rgba(7,18,34,.45);cursor:pointer;transition:.2s}
-.runtime-card:hover{border-color:rgba(126,180,255,.4);transform:translateY(-1px)}
-.runtime-card.selected{border-color:rgba(64,222,202,.65);background:linear-gradient(145deg,rgba(25,77,82,.55),rgba(15,35,59,.62));box-shadow:0 0 0 3px rgba(54,213,193,.09)}
-.runtime-card input{margin-top:2px;accent-color:#39d8c8}
-.runtime-logo{width:34px;height:34px;border-radius:10px;display:grid;place-items:center;flex:none;box-shadow:inset 0 1px 0 rgba(255,255,255,.2),0 6px 16px rgba(0,0,0,.18)}
-.runtime-logo svg{width:20px;height:20px;display:block}
-.runtime-name{font-size:13px;font-weight:650}.runtime-meta{font-size:11px;color:#8ea8c8;margin-top:4px;line-height:1.5;word-break:break-all}
-.seg{display:flex;gap:7px;flex-wrap:wrap;margin-top:8px}
-.seg button{border:1px solid rgba(151,196,255,.16);background:rgba(8,19,35,.5);color:#b6cbe8;border-radius:11px;padding:9px 12px;font-size:12px;cursor:pointer;transition:.18s}
-.seg button:hover{border-color:rgba(132,180,255,.4)}
-.seg button.active{border-color:rgba(64,222,202,.7);background:linear-gradient(135deg,rgba(38,135,130,.55),rgba(53,79,151,.5));color:#f2ffff;box-shadow:inset 0 1px 0 rgba(255,255,255,.08)}
-.seg button:disabled{opacity:.4;cursor:not-allowed}
-.dest-row{display:grid;grid-template-columns:110px minmax(0,1fr);gap:10px;align-items:center;margin-top:9px;font-size:12px;color:#a9bedb}
-.check{display:flex;align-items:center;gap:8px;font-size:12px;color:#a9bedb;margin-top:12px}
-.check input{accent-color:#39d8c8}
-.summary .sum-row{display:flex;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px dashed rgba(141,178,230,.14);font-size:12px}
-.summary .sum-row span:first-child{color:#8da5c5}.summary .sum-row span:last-child{text-align:right;color:#eaf5ff;word-break:break-word}
-.primary,.ghost{width:100%;border-radius:13px;padding:12px 14px;font-size:13px;font-weight:650;cursor:pointer;margin-top:12px;transition:.2s}
-.primary{border:0;background:linear-gradient(135deg,#42e0cd,#5b9cff);color:#041120;box-shadow:0 10px 28px rgba(50,195,215,.22)}
-.primary:hover{filter:brightness(1.07);transform:translateY(-1px)}.primary:disabled{opacity:.55;cursor:wait;transform:none}
-.ghost{border:1px solid rgba(145,190,250,.22);background:rgba(8,19,35,.45);color:#c5d8f2}
-.msg{margin-top:10px;padding:10px 12px;border-radius:11px;font-size:12px;line-height:1.55;display:none}
-.msg.show{display:block}.msg.error{color:#ffc8c8;border:1px solid rgba(255,108,108,.35);background:rgba(93,24,30,.45)}.msg.success{color:#9df4df;border:1px solid rgba(62,220,186,.35);background:rgba(16,69,62,.45)}
-.manage .item{padding:9px 0;border-bottom:1px dashed rgba(141,178,230,.14);font-size:12px;line-height:1.55;color:#c6d9f3}.manage .item:last-child{border-bottom:0}.manage .k{color:#8da5c5}
-.result-line{font-size:11px;color:#9db6d5;margin-top:8px;line-height:1.55}
-code{font-family:ui-monospace,"SF Mono",Menlo,monospace;font-size:11px;background:rgba(3,12,24,.55);padding:1px 5px;border-radius:5px;color:#bde9ff}
-@media(max-width:900px){.layout{grid-template-columns:1fr}.side-col{position:static}.grid2{grid-template-columns:1fr}.runtime-grid{grid-template-columns:1fr}}
+:root{color-scheme:light;--ink:#252428;--sub:#6d6775;--edge:#e8e5eb;--accent:#5a4877;--accent-bg:#f0ebf7;--error:#aa2429;--good:#146447}
+*{box-sizing:border-box}[hidden]{display:none!important}
+html,body{margin:0;min-height:100%;font:14px/1.5 "PingFang SC","Noto Sans SC","Microsoft YaHei",system-ui,sans-serif;color:var(--ink)}
+body{padding:22px 22px 48px;background:radial-gradient(ellipse at 15% 0%,#eeebf2,transparent 52%),linear-gradient(145deg,#f8f7f9,#efedf1) fixed}
+button,input,select{font:inherit}button,summary{cursor:pointer}
+:focus-visible{outline:2px solid #78649b;outline-offset:3px}
+.shell{max-width:1080px;margin:auto}
+.topbar{display:flex;align-items:center;gap:10px;padding:4px 0 18px;border-bottom:1px solid #dfdbe4}
+.logo{width:32px;height:32px;border-radius:10px;display:grid;place-items:center;background:#262529;color:#fff;font-weight:750;letter-spacing:-.5px}
+.brand{font-size:15px;font-weight:700}.spacer{flex:1}
+.hero{padding:23px 0 19px}.hero h1{margin:0 0 3px;font-size:clamp(24px,4vw,34px);font-weight:730;letter-spacing:-.045em;line-height:1.25}
+.hero p{margin:6px 0 0;color:var(--sub)}
+.glass{background:rgba(255,255,255,.91);border:1px solid var(--edge);box-shadow:0 10px 30px rgba(15,23,42,.045);border-radius:17px}
+.layout{display:grid;grid-template-columns:minmax(0,1fr) 290px;gap:16px;align-items:start}
+.main-col,.side-col{display:grid;gap:12px;min-width:0}.side-col{position:sticky;top:16px}
+.card{padding:18px}.card h2{display:flex;align-items:center;gap:8px;margin:0 0 4px;font-size:16px;font-weight:700}
+.step{display:inline-grid;place-items:center;width:25px;height:25px;border-radius:8px;background:var(--accent-bg);color:var(--accent);font-size:12px;font-weight:750}
+.sub,.hint{margin:5px 0 12px;font-size:13px;line-height:1.6;color:var(--sub)}.hint{font-size:12px}
+.chip{font-size:12px;padding:4px 9px;border-radius:999px;border:1px solid var(--edge);background:#f7f6f8;color:#554e60;overflow-wrap:anywhere}
+.chip.ok{color:var(--good);border-color:#cae5da;background:#eef8f3}.chip.warn{color:#685347;border-color:#eddccf;background:#fbf5f0}
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.field{display:grid;gap:5px;font-size:13px;font-weight:600;min-width:0}
+.required{color:var(--error);margin-left:4px;font-size:11px;font-weight:600}
+input[type=text],input[type=password],select{width:100%;border:1px solid #dcd7e1;background:#fff;color:var(--ink);border-radius:9px;padding:9px 11px;font-size:14px;transition:border-color .16s}
+input::placeholder{color:#79727f} input[readonly]{background:#f7f6f8}
+input[aria-invalid=true]{border-color:var(--error)}.field-error{font-size:12px;color:var(--error);margin:4px 0}
+#userField{max-width:440px}#userHint{margin:0}
+.connection-tools{display:flex;align-items:end;flex-wrap:wrap;gap:8px;margin-top:8px}
+.connection-tools select{width:auto;max-width:100%;min-width:150px}
+details>summary{font-weight:650;color:#4b4553}
+details[open]>summary{margin-bottom:10px}.detail-note{font-size:12px;font-weight:400;color:var(--sub);margin-left:5px}
+.option-body{display:grid;gap:10px}.option-body section+section{border-top:1px solid var(--edge);padding-top:12px}
+.runtime-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
+.runtime-card{display:flex;align-items:center;gap:8px;min-height:49px;min-width:0;padding:6px 8px;border-radius:10px;border:1px solid var(--edge);background:#fcfbfd;cursor:pointer;transition:background .15s,border-color .15s}
+.runtime-card:hover{border-color:#bcb1cb}.runtime-card.selected{border-color:#a995c1;background:var(--accent-bg)}
+.runtime-card input{margin:0 0 0 auto;order:3;accent-color:var(--accent);flex:none}
+.runtime-logo{width:30px;height:30px;border-radius:8px;display:grid;place-items:center;flex:none;box-shadow:inset 0 0 0 1px rgba(92,80,114,.12)}
+.runtime-logo img{display:block;width:20px;height:20px;object-fit:contain}
+.runtime-name{font-size:12px;font-weight:680;line-height:1.2;overflow-wrap:anywhere}.runtime-meta{font-size:10px;color:var(--good);margin-top:3px}
+.seg{display:flex;gap:6px;flex-wrap:wrap;margin-top:7px}.connection-tools .seg{margin:0}
+.seg button,.ghost{border:1px solid var(--edge);background:#faf9fb;color:#514958;border-radius:9px;padding:8px 10px;font-size:13px}
+.seg button:hover,.ghost:hover{border-color:#bcb1cb}.seg button.active{border-color:#ad9bc0;background:var(--accent-bg);color:#463462}
+button:disabled{opacity:.55;cursor:wait}
+.dest-row{display:grid;grid-template-columns:115px minmax(0,1fr);gap:9px;align-items:center;margin-top:8px;font-size:13px;color:var(--sub)}
+.check{display:flex;align-items:center;gap:7px;font-size:13px;color:var(--sub);margin-top:10px}.check input{accent-color:var(--accent)}
+.sum-row,.manage .item{padding:7px 0;border-bottom:1px solid #efedf1;font-size:12px;color:var(--ink);overflow-wrap:anywhere}
+.sum-row{display:flex;justify-content:space-between;gap:8px}.sum-row span:last-child{text-align:right}.sum-row span:first-child,.manage .k{color:var(--sub)}
+.primary,.ghost{width:100%;margin-top:9px;padding:10px 12px;font-size:13px;font-weight:650}
+.primary{border:0;border-radius:9px;background:#262529;color:#fff;box-shadow:0 6px 14px #26252924}.primary:hover{background:#3d3842}
+.msg{display:none;margin-top:9px;padding:9px;border-radius:8px;background:#f1eff3;font-size:12px;line-height:1.55}
+.msg.show{display:block}.msg.error{color:var(--error);background:#fceff0}.msg.success{color:var(--good);background:#edf7f2}
+@media(max-width:860px){.layout{grid-template-columns:minmax(0,1fr) 245px}.runtime-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:640px){body{padding:14px 12px 28px}.layout,.grid2{grid-template-columns:1fr}.side-col{position:static}.card{padding:14px}.topbar{padding-bottom:12px}.hero{padding:16px 0 13px}}
+@media(max-width:350px){.runtime-grid{grid-template-columns:1fr}.detail-note{display:block}}
 </style>
 </head>
 <body>
-<div class="aurora"></div>
 <main class="shell">
-  <header class="topbar glass">
+  <header class="topbar">
     <div class="logo">TE</div>
-    <div class="brand">Coding Agent 配置<small id="profileText">profile</small></div>
+    <div class="brand">TeamEvolver</div>
     <div class="spacer"></div>
     <span class="chip" id="connectionChip">等待加载</span>
   </header>
+  <div class="hero">
+    <h1>连接你的 Agent</h1>
+    <p id="intro">填写你的账号，选好你使用的工具，然后保存。</p>
+  </div>
   <div class="layout">
     <div class="main-col">
       <section class="card glass">
-        <h2>连接信息</h2>
-        <p class="sub">普通成员从控制台「我的 Agent」复制连接信息，用户 ID 填该页显示的账号。管理员也可使用「接入中心」的租户 Key。</p>
-        <div class="grid2">
+        <h2><span class="step" aria-hidden="true">1</span> 填写你的账号</h2>
+        <p class="sub" id="connectionHint">已有账号时，请填写管理员提供的连接信息。</p>
+        <div class="grid2" id="manualConnection">
           <label class="field">TE 地址<input type="text" id="fieldUrl" placeholder="https://te.example.com:52010"></label>
-          <label class="field">租户 ID<input type="text" id="fieldTenant" placeholder="例如 my-team"></label>
-          <label class="field">Agent 用户 ID<input type="text" id="fieldUser" placeholder="默认使用本机用户名"></label>
-          <label class="field">接入 Key<input type="password" id="fieldKey" autocomplete="off" placeholder="粘贴个人或租户 Key"></label>
+          <label class="field">团队 ID<input type="text" id="fieldTenant" placeholder="例如 my-team"></label>
+          <label class="field" id="keyField">接入 Key<input type="password" id="fieldKey" autocomplete="off" placeholder="粘贴个人或租户 Key"></label>
           <label class="field">TE 控制台登录密码（可选）<input type="password" id="fieldRegisterPassword" autocomplete="new-password" placeholder="8 位以上；仅首次注册该用户时设置"></label>
+          <p class="hint" id="keyHint" style="grid-column:1/-1"></p>
         </div>
-        <p class="hint" id="keyHint"></p>
-        <p class="hint" id="registerHint">个人 Key 只连接当前成员的 Agent，请留空登录密码。租户 Key 可用于注册或关联用户。</p>
+        <label class="field" id="userField">
+          <span>Agent 用户 ID<span class="required">必填</span></span>
+          <input type="text" id="fieldUser" placeholder="例如 zhangsan-design" autocomplete="off" spellcheck="false" maxlength="160" required aria-describedby="userHint userError">
+        </label>
+        <p class="field-error" id="userError" role="alert" hidden></p>
+        <p class="hint" id="userHint">这是 TE 用来识别你的账号。</p>
       </section>
 
       <section class="card glass">
-        <h2>选择 Coding Agent Runtime <span class="chip" style="margin-left:6px">支持多选</span></h2>
-        <p class="sub">Codex、Claude Code 使用本地 Hook；Trae、DeepSeek Harness、WorkBuddy、豆包工作通过 te-connect Skill 上报。</p>
+        <h2><span class="step" aria-hidden="true">2</span> 选择你使用的工具</h2>
+        <p class="sub">选中你想连接到这个团队的 Agent，可以多选。</p>
         <div class="runtime-grid" id="runtimeCards"></div>
         <p class="hint" id="runtimeHint"></p>
       </section>
 
-      <section class="card glass">
+      <details class="card glass" id="featureDetails">
+        <summary>可选设置 <span class="detail-note">会话上报、团队 Skill 同步和自进化</span></summary>
+        <div class="option-body">
+      <section>
         <h2>会话上报</h2>
-        <p class="sub">自动上报只覆盖本次授权范围之后的新会话，不补传历史消息；Trae 等由 te-connect Skill 在任务完成或用户确认后自主上报。工具内容默认完整上报（参数与结果经本地规则脱敏）。</p>
+        <p class="sub">自动上报只覆盖授权后产生的新会话。项目专用连接优先于全局连接；同等范围命中多个连接时暂停上报，直到范围明确。</p>
         <div class="seg" id="captureMode">
           <button data-value="off">关闭自动上报</button>
           <button data-value="manual">仅手动上报</button>
@@ -105,10 +119,9 @@ code{font-family:ui-monospace,"SF Mono",Menlo,monospace;font-size:11px;backgroun
             <button data-value="project">仅当前项目</button>
             <button data-value="global">本机所有项目</button>
           </div>
-          <div class="grid2" style="margin-top:11px">
-            <label class="field">当前项目目录<input type="text" id="fieldProject" placeholder="/absolute/path/to/repo"></label>
-            <div class="field" style="font-size:12px;color:#91a8c8;align-self:end;line-height:1.6" id="projectHint"></div>
-          </div>
+        </div>
+        <div id="projectPathWrap" style="margin-top:11px" hidden>
+          <label class="field">当前项目目录<input type="text" id="fieldProject" placeholder="填写这台电脑上的项目文件夹"></label>
         </div>
         <div style="margin-top:14px">
           <p class="sub" style="margin:0 0 8px">工具内容</p>
@@ -120,9 +133,9 @@ code{font-family:ui-monospace,"SF Mono",Menlo,monospace;font-size:11px;backgroun
         </div>
       </section>
 
-      <section class="card glass">
+      <section>
         <h2>团队 Skill 同步</h2>
-        <p class="sub">把 TE 上已发布的团队 Skill 安装到各个 Runtime 的 Skills 目录；不会覆盖你手写或本地修改的 Skill。</p>
+        <p class="sub">自动下载团队已发布的 Skill。目录以运行本向导的电脑为准，<code>~</code> 代表当前用户的个人目录。</p>
         <div class="seg" id="teamMode">
           <button data-value="off">不同步</button>
           <button data-value="manual">按需手动同步</button>
@@ -132,7 +145,7 @@ code{font-family:ui-monospace,"SF Mono",Menlo,monospace;font-size:11px;backgroun
         <label class="check"><input type="checkbox" id="pullSkills" checked> 保存后立即拉取一次已发布的团队 Skill</label>
       </section>
 
-      <section class="card glass">
+      <section>
         <h2>团队 Skill 自进化</h2>
         <p class="sub">选择参与后，符合条件的会话会作为团队 Skill 进化证据；是否真正开启自动进化仍由 TE 租户配置决定。</p>
         <div class="seg" id="evolutionScope">
@@ -141,20 +154,35 @@ code{font-family:ui-monospace,"SF Mono",Menlo,monospace;font-size:11px;backgroun
           <button data-value="global">本机所有项目会话</button>
         </div>
       </section>
+        </div>
+      </details>
+      <details class="card glass" id="profileTools">
+        <summary>管理本机连接</summary>
+        <p class="hint">一台电脑接入多个团队时，可以在这里切换或新增连接。</p>
+        <div class="connection-tools">
+          <select id="profileSelect" aria-label="选择已保存的团队连接"></select>
+          <div class="seg"><button type="button" id="addProfile">新增连接</button></div>
+        </div>
+        <div class="connection-tools" id="newProfile" hidden>
+          <label class="field">给这条连接起个名字<input type="text" id="newProfileName" maxlength="40" placeholder="例如 design-team"></label>
+          <div class="seg"><button type="button" id="openProfile">继续配置</button></div>
+        </div>
+      </details>
     </div>
 
     <aside class="side-col">
       <div class="card glass summary">
-        <h2>配置预览</h2>
+        <h2><span class="step" aria-hidden="true">3</span> 确认并连接</h2>
         <div id="summary"></div>
-        <button class="primary" id="applyBtn">保存并应用</button>
-        <button class="ghost" id="closeBtn">完成并返回 Agent</button>
-        <div class="msg" id="msg"></div>
+        <p class="hint" id="defaultsNote">默认配置让新任务有机会参与团队 Skill 自进化，也能自动收到团队发布的更新。有特殊需求可在「可选设置」中调整后再保存。</p>
+        <button class="primary" id="applyBtn">保存并连接</button>
+        <button class="ghost" id="closeBtn">暂不连接</button>
+        <div class="msg" id="msg" role="status"></div>
       </div>
-      <div class="card glass manage">
-        <h2>当前已保存信息</h2>
+      <details class="card glass manage" id="savedPanel" hidden>
+        <summary>已保存的连接详情</summary>
         <div id="savedInfo"></div>
-      </div>
+      </details>
     </aside>
   </div>
 </main>
@@ -191,12 +219,28 @@ function normalizeFeatures(features) {
 }
 function hydrate() {
   const c = S.connection || {};
+  const profiles = [...(S.profiles || [])];
+  if (!profiles.some(p => p.profile === S.profile)) profiles.push({profile:S.profile});
+  $("profileSelect").replaceChildren(...profiles.map(p =>
+    new Option(p.tenant ? `${p.profile} · ${p.tenant}` : p.profile, p.profile, false, p.profile === S.profile)));
   $("fieldUrl").value = c.url || "";
   $("fieldTenant").value = c.tenant || "";
   $("fieldUser").value = c.user_id || "";
   $("fieldKey").value = "";
   $("fieldRegisterPassword").value = "";
-  $("keyHint").textContent = c.has_key ? "已保存接入 Key，留空表示复用。更换身份或地址时请重新粘贴。" : "首次配置请从 TE 控制台粘贴接入 Key。";
+  const bundled = Boolean(S.bundled_tenant);
+  $("manualConnection").hidden = bundled;
+  $("fieldUser").readOnly = bundled && S.configured;
+  $("intro").textContent = bundled ? `把你使用的 Agent 连接到「${S.bundled_tenant}」。` : "填写你的账号，选好你使用的工具，然后保存。";
+  $("connectionHint").textContent = bundled
+    ? (S.configured ? "这里显示这台电脑已连接的账号。" : "管理员已填好团队信息。请给自己起一个团队内未使用的 ID。")
+    : "有团队接入包时，直接打开包内的向导。手动连接请填写管理员提供的信息。";
+  $("userHint").textContent = bundled ? (S.configured ? "可继续调整已连接的工具和选项。" : "可用汉字、字母和数字，词之间可用短横线、下划线或点。保存时会检查是否重名。") : "使用个人 Key 时，填写该 Key 对应的用户 ID。";
+  $("keyHint").textContent = c.has_key ? "接入 Key 已保存，留空会继续使用。更换账号或地址时，需要填写新的 Key。"
+    : "使用个人 Key 时，请把控制台登录密码留空。";
+  $("savedPanel").hidden = !S.configured;
+  $("defaultsNote").hidden = S.configured;
+  userError("");
   $("fieldProject").value = S.project || "";
   const features = normalizeFeatures(S.features);
   FORM.capture = {...features.capture};
@@ -214,37 +258,32 @@ function hydrate() {
   render();
 }
 function runtimeOption(key) { return (S.runtime_options || []).find(o => o.key === key) || {key, label:key, dest:"", hook_installed:false}; }
-const RUNTIME_BRAND = {
-  codex: {bg:"linear-gradient(135deg,#1c2534,#44536b)", svg:'<svg viewBox="0 0 24 24" fill="none"><path d="M4 7.5A2.5 2.5 0 0 1 6.5 5h11A2.5 2.5 0 0 1 20 7.5v9a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 16.5v-9Z" stroke="#dbeafe" stroke-width="1.6"/><path d="M8 9.5 10.5 12 8 14.5M12.5 14.5H16" stroke="#7dd3fc" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>', short:"Codex"},
-  "claude-code": {bg:"linear-gradient(135deg,#c86445,#e9a58c)", svg:'<svg viewBox="0 0 24 24" fill="none"><path d="M12 3v18M4.2 7.5l15.6 9M19.8 7.5l-15.6 9" stroke="#fff7ed" stroke-width="1.9" stroke-linecap="round"/><circle cx="12" cy="12" r="3" fill="#fff7ed"/></svg>', short:"Claude Code"},
-  "deepseek-harness": {bg:"linear-gradient(135deg,#4058e8,#7d96ff)", svg:'<svg viewBox="0 0 24 24" fill="none"><path d="M4 12.5c2.3-4.5 5.4-6.5 8.7-6.5 3.2 0 5.8 1.6 7.3 4.1-2 .3-3.6 1.2-4.8 2.8-.7-1.4-2-2.2-3.8-2.2-2.5 0-4.4 1.2-5.8 3.6L4 12.5Z" fill="#fff"/><circle cx="13.2" cy="10.8" r="1" fill="#4058e8"/></svg>', short:"DeepSeek"},
-  trae: {bg:"linear-gradient(135deg,#10d9c1,#6e5bff)", svg:'<svg viewBox="0 0 24 24" fill="none"><path d="M5 6.2h14M12 6.2v12.6" stroke="#fff" stroke-width="2.1" stroke-linecap="round"/><path d="M6.5 17.2c2.5-3.2 5.4-6 8.6-8.3" stroke="#d9fff8" stroke-width="1.5" stroke-linecap="round"/></svg>', short:"Trae"},
-};
+const RUNTIME_BRAND = __TE_RUNTIME_LOGOS__;
 function runtimeLogo(key) {
-  const brand = RUNTIME_BRAND[key] || {bg:"linear-gradient(135deg,#3b4a63,#677b99)", svg:'<svg viewBox="0 0 24 24" fill="none"><rect x="5" y="7" width="14" height="11" rx="3" stroke="#e2e8f0" stroke-width="1.6"/><circle cx="9.5" cy="12.5" r="1" fill="#e2e8f0"/><circle cx="14.5" cy="12.5" r="1" fill="#e2e8f0"/></svg>', short:key};
-  return `<span class="runtime-logo" style="background:${brand.bg}" aria-hidden="true">${brand.svg}</span>`;
+  const brand = RUNTIME_BRAND[key];
+  return brand ? `<span class="runtime-logo" style="background:${brand.tile}" aria-hidden="true"><img src="${brand.url}" alt=""></span>` : "";
 }
 function renderRuntimes() {
   const box = $("runtimeCards");
   box.innerHTML = (S.runtime_options || []).map(o => {
     const on = FORM.runtimes.has(o.key);
-    const skillBadge = o.manual_import ? '<span class="chip">在客户端导入</span>'
-      : (o.skill_installed ? '<span class="chip ok">Skill 已安装</span>' : '<span class="chip warn">Skill 未安装</span>');
-    const badge = o.reporting === "skill"
-      ? '<span class="chip ok">Skill 自主上报</span>'
-      : (o.hook_installed ? '<span class="chip ok">采集配置已写入</span>' : '<span class="chip">采集未配置</span>');
+    const status = o.manual_import ? "需在工具里导入" : (S.detected || []).includes(o.key) ? "本机已检测到" : "";
     return `<label class="runtime-card ${on ? "selected" : ""}">
       <input type="checkbox" data-runtime="${esc(o.key)}" ${on ? "checked" : ""}>
       ${runtimeLogo(o.key)}
-      <div><div class="runtime-name">${esc(o.label)}</div><div class="runtime-meta">${badge} ${skillBadge}<br>${esc(o.manual_import ? "在可访问本机的任务中调用" : (o.dest || "需要指定团队 Skill 目录"))}</div></div>
+      <div><div class="runtime-name">${esc(o.label)}</div>${status ? `<div class="runtime-meta">${status}</div>` : ""}</div>
     </label>`;
   }).join("");
   box.querySelectorAll("input[data-runtime]").forEach(input => input.addEventListener("change", () => {
     if (input.checked) FORM.runtimes.add(input.dataset.runtime); else FORM.runtimes.delete(input.dataset.runtime);
-    renderRuntimes(); renderDests(); renderSummary();
+    input.closest(".runtime-card").classList.toggle("selected", input.checked);
+    renderRuntimeHint(); renderDests(); renderSummary();
   }));
+  renderRuntimeHint();
+}
+function renderRuntimeHint() {
   const selected = [...FORM.runtimes];
-  let hint = selected.length ? "已选择：" + selected.map(k => runtimeOption(k).label).join("、") : "请至少选择一个 Runtime。";
+  let hint = selected.length ? `已选 ${selected.length} 个工具。` : "请选择至少一个工具。";
   if (FORM.capture.mode === "auto") {
     const skillRuntimes = selected.filter(k => runtimeOption(k).reporting === "skill");
     if (skillRuntimes.length) hint += " " + skillRuntimes.map(k => runtimeOption(k).label).join("、") + "：从已加载 te-connect 的会话上报。";
@@ -258,7 +297,7 @@ function renderDests() {
   box.innerHTML = [...FORM.runtimes].map(rt => {
     const o = runtimeOption(rt);
     const val = FORM.team.dests[rt] ?? o.dest ?? "";
-    const placeholder = o.manual_import ? "本地同步目录（可留空）" : "/path/to/skills";
+    const placeholder = o.manual_import ? "可留空；在工具内手动导入 Skill" : "填写这台电脑上的 Skills 目录";
     return `<label class="dest-row"><span>${esc(o.label)} 目录</span><input type="text" data-dest="${esc(rt)}" value="${esc(val)}" placeholder="${placeholder}"></label>`;
   }).join("");
   box.querySelectorAll("input[data-dest]").forEach(input => input.addEventListener("input", () => {
@@ -272,28 +311,26 @@ function renderControls() {
   document.querySelectorAll("#teamMode button").forEach(b => b.classList.toggle("active", b.dataset.value === FORM.team.mode));
   document.querySelectorAll("#evolutionScope button").forEach(b => b.classList.toggle("active", b.dataset.value === FORM.evolution));
   $("captureScopeWrap").style.display = FORM.capture.mode === "auto" ? "block" : "none";
-  $("closeBtn").textContent = FORM.applied ? "完成并关闭窗口" : "完成并返回 Agent";
+  $("projectPathWrap").hidden = FORM.evolution !== "project" &&
+    !(FORM.capture.mode === "auto" && FORM.capture.scope === "project");
+  $("closeBtn").textContent = FORM.applied ? "完成并关闭窗口" : "暂不连接";
   renderRuntimes(); renderDests();
 }
 function renderSummary() {
   const selected = [...FORM.runtimes].map(k => runtimeOption(k).label);
-  const dests = FORM.team.mode === "off" ? "未启用" : [...FORM.runtimes].map(k => {
-    const o = runtimeOption(k);
-    return esc(o.label + " → " + ((FORM.team.dests[k] ?? o.dest) || (o.manual_import ? "不同步" : "未填写")));
-  }).join("<br>");
-  const capScope = FORM.capture.mode === "auto" ? (FORM.capture.scope === "project" ? "仅当前项目" : "本机所有项目") : "—";
+  const capScope = FORM.capture.scope === "project" || FORM.evolution === "project" ? "当前项目" : "本机所有项目";
+  const capture = {off:"关闭", manual:"手动上报", auto:"自动上报新会话 · " + capScope}[FORM.capture.mode];
+  const team = {off:"关闭", manual:"手动", auto:"自动"}[FORM.team.mode];
   const evo = {none:"不参与", project:"仅当前项目会话", global:"本机所有项目会话"}[FORM.evolution] || FORM.evolution;
-  const toolLabel = FORM.toolContent === "omit" ? "仅工具名" : "完整（脱敏后）";
   $("summary").innerHTML = [
-    ["PROFILE", esc(S.profile)], ["TE 地址", esc($("fieldUrl").value || "未填写")],
-    ["租户 / 用户", esc(($("fieldTenant").value || "—") + " / " + ($("fieldUser").value || "—"))],
-    ["Runtime", esc(selected.join("、") || "未选择")], ["会话上报", esc(FORM.capture.mode) + (FORM.capture.mode === "auto" ? " · " + esc(capScope) : "") + " · " + esc(toolLabel)],
-    ["团队 Skill", esc(FORM.team.mode) + "<br>" + dests], ["参与自进化", esc(evo)]
+    ["加入团队", esc(S.bundled_tenant || $("fieldTenant").value || "未填写")],
+    ["你的账号", esc($("fieldUser").value.trim() || "未填写")],
+    ["使用的工具", esc(selected.join("、") || "未选择")],
+    ["会话上报", esc(capture)], ["工具内容", FORM.toolContent === "omit" ? "仅工具名" : "完整上报（脱敏后）"],
+    ["团队 Skill 同步", esc(team)], ["参与自进化", esc(evo)]
   ].map(([k, v]) => `<div class="sum-row"><span>${k}</span><span>${v}</span></div>`).join("");
-  const keyEmpty = !$("fieldKey").value.trim();
-  $("connectionChip").className = "chip " + (S.connection.url ? "ok" : "warn");
-  $("connectionChip").textContent = S.configured ? "已配置 · " + S.connection.tenant + " / " + S.connection.user_id : "尚未配置";
-  $("profileText").textContent = "profile · " + S.profile;
+  $("connectionChip").className = "chip" + (S.configured ? " ok" : "");
+  $("connectionChip").textContent = S.configured ? "已连接" : "尚未连接";
   const info = [];
   info.push(`<div class="item"><div class="k">连接</div>${esc(S.connection.url || "未保存")}${S.connection.user_id ? " · " + esc(S.connection.tenant) + " / " + esc(S.connection.user_id) : ""}</div>`);
   const reg = S.registration || {};
@@ -305,17 +342,20 @@ function renderSummary() {
   info.push(`<div class="item"><div class="k">已授权项目（自动上报）</div>${projects.length ? projects.map(esc).join("<br>") : "无"}</div>`);
   const globalRuntimes = Object.keys(S.global_capture || {});
   info.push(`<div class="item"><div class="k">全局自动上报 Runtime</div>${globalRuntimes.length ? globalRuntimes.map(esc).join("、") : "无"}</div>`);
+  const routes = Object.entries(S.routes || {});
+  if (routes.length) info.push(`<div class="item"><div class="k">当前项目的自动上报目标</div>${routes.map(([rt, r]) =>
+    esc(runtimeOption(rt).label + "： " + (r.conflicts.length ? "范围冲突（" + r.conflicts.join("、") + "）" : r.profile || "未启用"))).join("<br>")}</div>`);
   const poll = S.capture_status || {};
   info.push(`<div class="item"><div class="k">最近后台轮询</div>${poll.last_poll ? new Date(poll.last_poll * 1000).toLocaleString() : "尚未运行"}</div>`);
   const sync = S.skills_sync || {};
   info.push(`<div class="item"><div class="k">团队 Skill 最近同步</div>${sync.last_success ? new Date(sync.last_success * 1000).toLocaleString() : "尚未同步"}${sync.error ? " · " + esc(sync.error) : ""}</div>`);
   $("savedInfo").innerHTML = info.join("");
-  return keyEmpty;
 }
 function render() { renderControls(); renderSummary(); }
 function collect() {
   const runtimes = [...FORM.runtimes];
   const payload = {
+    profile:S.profile,
     url:$("fieldUrl").value.trim(), tenant:$("fieldTenant").value.trim(), user_id:$("fieldUser").value.trim(),
     key:$("fieldKey").value.trim(), register_password:$("fieldRegisterPassword").value, runtimes,
     capture:{mode:FORM.capture.mode, scope:FORM.capture.mode === "auto" ? FORM.capture.scope : "project"},
@@ -330,10 +370,20 @@ function collect() {
 function showMsg(text, kind) {
   const el = $("msg"); el.className = "msg show " + (kind || ""); el.textContent = text;
 }
+function userError(text) {
+  $("userError").textContent = text;
+  $("userError").hidden = !text;
+  $("fieldUser").setAttribute("aria-invalid", String(Boolean(text)));
+  if (text) $("fieldUser").focus();
+}
 async function apply() {
+  if (!S) return;
   const payload = collect();
-  if (!payload.runtimes.length) return showMsg("请至少选择一个 Coding Agent Runtime。", "error");
-  if (!payload.url || !payload.tenant) return showMsg("请填写 TE 地址和租户 ID。", "error");
+  $("msg").className = "msg";
+  if (!payload.user_id) return userError("请填写 Agent 用户 ID。");
+  userError("");
+  if (!payload.runtimes.length) return showMsg("请选择至少一个工具。", "error");
+  if (!payload.url || !payload.tenant) return showMsg("请填写 TE 地址和团队 ID。", "error");
   if (payload.team_skills.mode !== "off") {
     for (const rt of payload.runtimes) {
       const val = (payload.team_skills.dests[rt] ?? runtimeOption(rt).dest ?? "").trim();
@@ -342,10 +392,16 @@ async function apply() {
       payload.team_skills.dests[rt] = val;
     }
   }
-  $("applyBtn").disabled = true; showMsg("正在校验并应用配置…", "");
+  profileBusy(true); showMsg("正在检查账号并连接工具…", "");
   try {
     const res = await api("apply", payload);
-    if (!res.ok) { showMsg(res.error || "配置失败", "error"); return; }
+    if (!res.ok) {
+      if (res.field === "user_id") {
+        $("msg").className = "msg";
+        userError(res.error);
+      } else showMsg(res.error || "连接失败", "error");
+      return;
+    }
     S = res.state; FORM.applied = true;
     $("fieldKey").value = "";
     $("fieldRegisterPassword").value = "";
@@ -353,13 +409,30 @@ async function apply() {
     const warn = (result.warnings || []).join("；");
     const reg = result.registration || {};
     let regMsg = "";
-    if (reg.registered) regMsg = reg.created ? ("已自动注册 TE 用户并加入当前租户" + (reg.password_set ? "，可用该用户 ID 和密码登录 TE 控制台。" : "（未设置控制台登录密码）。")) : (reg.membership_created ? "TE 用户已存在，已加入当前租户。" : "TE 用户已存在，已关联当前租户。");
+    if (reg.registered && reg.created && !S.bundled_tenant && reg.password_set) regMsg = "可以用该用户 ID 和密码登录 TE 控制台。";
     else if (reg.skipped && reg.warning) regMsg = reg.warning;
-    const full = "配置已保存并应用。" + (regMsg ? " " + regMsg : "") + (warn ? " 提示：" + warn : "") + ((result.next_steps || []).length ? " " + result.next_steps.join(" ") : "");
+    const full = "已保存并连接到团队。" + (regMsg ? " " + regMsg : "") + (warn ? " 提示：" + warn : "") + ((result.next_steps || []).length ? " " + result.next_steps.join(" ") : "");
     showMsg(full, "success");
     hydrate(); FORM.applied = true; $("closeBtn").textContent = "完成并关闭窗口";
   } catch (e) { showMsg(e.message || "配置失败", "error"); }
-  finally { $("applyBtn").disabled = false; renderSummary(); }
+  finally { profileBusy(false); renderSummary(); }
+}
+function profileBusy(value) {
+  for (const id of ["profileSelect", "addProfile", "openProfile", "applyBtn"]) $(id).disabled = value;
+}
+async function switchProfile(name) {
+  if (!/^[a-zA-Z0-9_-]{1,40}$/.test(name)) return showMsg("连接名称仅支持 1–40 位字母、数字、短横线或下划线。", "error");
+  profileBusy(true);
+  try {
+    S = await api("state?profile=" + encodeURIComponent(name));
+    $("newProfile").hidden = true;
+    $("newProfileName").value = "";
+    $("msg").className = "msg";
+    hydrate();
+  } catch (e) {
+    $("profileSelect").value = S.profile;
+    showMsg(e.message || "无法切换连接", "error");
+  } finally { profileBusy(false); }
 }
 async function closeWindow() {
   try { await api("close", {applied:FORM.applied}); } catch (e) {}
@@ -383,9 +456,20 @@ document.querySelectorAll("#evolutionScope button").forEach(b => b.addEventListe
 }));
 $("fieldUrl").addEventListener("input", renderSummary);
 $("fieldTenant").addEventListener("input", renderSummary);
-$("fieldUser").addEventListener("input", renderSummary);
+$("fieldUser").addEventListener("input", () => { userError(""); renderSummary(); });
 $("fieldKey").addEventListener("input", renderSummary);
 $("applyBtn").addEventListener("click", apply);
+$("profileSelect").addEventListener("change", e => switchProfile(e.target.value));
+$("addProfile").addEventListener("click", () => {
+  $("newProfile").hidden = !$("newProfile").hidden;
+  if (!$("newProfile").hidden) $("newProfileName").focus();
+});
+$("openProfile").addEventListener("click", () => {
+  const name = $("newProfileName").value.trim();
+  if (name === S.profile || (S.profiles || []).some(p => p.profile === name)) {
+    showMsg("连接名称已存在，请直接从列表切换。", "error");
+  } else void switchProfile(name);
+});
 $("closeBtn").addEventListener("click", closeWindow);
 window.addEventListener("beforeunload", () => {
   if (!S) return;

@@ -2,7 +2,7 @@
 import App from "@/App";
 import { api } from "@/api/client";
 import "@testing-library/jest-dom/vitest";
-import { act,cleanup,fireEvent,render,screen,within } from "@testing-library/react";
+import { act,cleanup,fireEvent,render,screen,waitFor,within } from "@testing-library/react";
 import { afterEach,beforeEach,describe,expect,it,vi } from "vitest";
 
 const state = vi.hoisted(() => ({
@@ -163,6 +163,61 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+});
+
+it("opens a settings tab from global search without losing the current tenant", async () => {
+  window.history.replaceState(null, "", "/?view=dashboard&tenant=default");
+  render(<App />);
+  const trigger = await screen.findByRole("button", { name: "全局搜索" });
+  fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+  const dialog = screen.getByRole("dialog", { name: "全局搜索" });
+  const search = within(dialog).getByRole("combobox", { name: "搜索功能" });
+  expect(search).toHaveFocus();
+  fireEvent.change(search, { target: { value: "模型配置" } });
+  expect(within(dialog).getByRole("option", { name: /进化模型/ })).toHaveAttribute("aria-selected", "true");
+  fireEvent.keyDown(search, { key: "Enter", isComposing: true });
+  expect(dialog).toBeVisible();
+  fireEvent.keyDown(search, { key: "Enter" });
+  expect(await screen.findByText("model-body")).toBeVisible();
+  expect(screen.queryByRole("dialog", { name: "全局搜索" })).not.toBeInTheDocument();
+  await waitFor(() => expect(trigger).toHaveFocus());
+  const params = new URLSearchParams(window.location.search);
+  expect(params.get("view")).toBe("evolution-settings");
+  expect(params.get("settings_tab")).toBe("models");
+  expect(params.get("tenant")).toBe("default");
+});
+
+it("hides platform-only search results from tenant admins and keeps navigation shortcuts", async () => {
+  state.platform = false;
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: "全局搜索" }));
+  const dialog = screen.getByRole("dialog", { name: "全局搜索" });
+  const search = within(dialog).getByRole("combobox", { name: "搜索功能" });
+  fireEvent.change(search, { target: { value: "租户" } });
+  expect(within(dialog).getByRole("option", { name: /当前租户/ })).toBeVisible();
+  expect(within(dialog).queryByRole("option", { name: /平台 · 租户/ })).not.toBeInTheDocument();
+  fireEvent.change(search, { target: { value: "回放" } });
+  expect(within(dialog).getByRole("option", { name: /回放与发布/ })).toHaveAttribute("aria-selected", "true");
+  fireEvent.keyDown(search, { key: "ArrowDown" });
+  expect(within(dialog).getByRole("option", { name: /候选回放记录/ })).toHaveAttribute("aria-selected", "true");
+  fireEvent.keyDown(search, { key: "Escape" });
+  expect(screen.queryByRole("dialog", { name: "全局搜索" })).not.toBeInTheDocument();
+});
+
+it("only lists accessible feature entries for ordinary members", async () => {
+  state.platform = false;
+  state.role = "user";
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: "全局搜索" }));
+  const dialog = screen.getByRole("dialog", { name: "全局搜索" });
+  const search = within(dialog).getByRole("combobox", { name: "搜索功能" });
+  expect(within(dialog).getByRole("option", { name: /我的 Agent/ })).toBeVisible();
+  expect(within(dialog).queryByRole("option", { name: /日志查询|接入中心|技能挖掘/ })).not.toBeInTheDocument();
+  fireEvent.change(search, { target: { value: "任务日志" } });
+  expect(within(dialog).getByText(/没找到相关功能/)).toBeVisible();
+  fireEvent.change(search, { target: { value: "个人 Key" } });
+  fireEvent.click(within(dialog).getByRole("option", { name: /我的 Agent/ }));
+  expect(await screen.findByRole("heading", { name: /^我的 Agent/ })).toBeVisible();
 });
 
 it("opens task logs from the audit with the right task and can refine by log level", async () => {

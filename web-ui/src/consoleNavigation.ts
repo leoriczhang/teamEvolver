@@ -73,6 +73,19 @@ export const settingsTabs = {
 } as const;
 export type SettingsView = keyof typeof settingsTabs;
 export type SettingsTab = (typeof settingsTabs)[SettingsView][number];
+export const settingsTabLabels: Record<SettingsTab, string> = {
+  ma: "MA 自动采集", sources: "数据源拉取", runtime: "Runtime 主动上报",
+  policy: "运行策略", pipeline: "进化链路", models: "进化模型", replay: "回放与发布",
+  current: "当前租户", tenants: "平台 · 租户", users: "平台 · 用户",
+};
+
+export function canViewSettingsTab(tab: SettingsTab, { isAdmin, isPlatform, hasTenant }: {
+  isAdmin: boolean; isPlatform: boolean; hasTenant: boolean;
+}) {
+  if (tab === "tenants" || tab === "users") return isPlatform;
+  return isAdmin && hasTenant;
+}
+
 const legacySettings: Record<string, { view: SettingsView; settingsTab: SettingsTab }> = {
   "managed-agents": { view: "session-settings", settingsTab: "ma" },
   datasource: { view: "session-settings", settingsTab: "sources" },

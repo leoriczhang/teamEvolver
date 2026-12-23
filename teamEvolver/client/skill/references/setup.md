@@ -5,10 +5,10 @@ package contains its own client; no separate CLI install is required.
 
 ## Before starting
 
-In the TE console, open **Settings → Integration Center → Runtime push →
-Connect Coding Agent**. Select the tenant and keep the plaintext fields visible:
-TE address, tenant ID, and tenant Key. The Agent user ID defaults to the local
-username and can be changed in the wizard.
+Ask the team administrator for the team onboarding ZIP. It already contains
+the connection information. You do not need a TE console login. When using
+the general Skill package with an existing account, get the connection
+information and personal Key for that account instead.
 
 Tell the Agent: "Install and configure the TE Skill." After unpacking the
 Skill, the Agent runs the guided client. Do not paste the Key into the
@@ -102,14 +102,14 @@ pass the Key as an argument.
 | --- | --- |
 | TE address | The plaintext `TE_URL` from the console, for example `https://te.example.com:52010` |
 | Tenant ID | The plaintext `TE_TENANT` from the console |
-| Agent user ID | Leave empty to use the local username, or enter a stable ID; saving with a valid tenant Key automatically registers or links this user in the tenant and makes them a member, with no administrator pre-registration required |
+| Agent user ID | Required. With a team onboarding ZIP, choose a new ID. Saving registers it and joins the team; if the ID is taken, choose another one. With a personal Key, use its existing account ID. |
 | Connection Key | A `tevc_` personal Key from My Agents (use the console user ID), or a `tevt_` tenant Key. Leave empty to reuse the saved Key when the identity and TE address are unchanged. |
-| TE console password (optional) | 8–128 characters; sets the console login password only when the user is newly self-registered, ignored for an existing account |
+| TE console password (manual connection only) | 8–128 characters; sets the console login password only when the user is newly self-registered |
 | Runtimes | Multi-select: Codex and Claude Code use native Hooks. DeepSeek Harness, Trae, WorkBuddy and 豆包工作 use Skill-triggered reporting. DeepSeek Harness also supports plain-JSONL watching. |
 | Session reporting | `off` (manual reporting only), `manual`, or `auto` |
 | Automatic reporting scope | When `auto`: current project only, or all projects on this machine |
 | Team Skill sync | `off`, `manual` (`te skills sync`), or `auto` (background refresh of published team Skills) |
-| Team Skill install directories | One directory per runtime with sync enabled. Trae defaults to `~/.trae-cn/skills` (override with `TRAE_SKILLS_DIR`), WorkBuddy to `~/.codebuddy/skills`, and DeepSeek Harness needs an explicit directory. 豆包工作 can skip local sync. |
+| Team Skill install directories | `~` is the current user's home on the machine running the wizard. Codex uses `~/.agents/skills`. Trae checks local `~/.trae-cn/skills` and `~/.trae/skills` (override with `TRAE_SKILLS_DIR`). 豆包工作 uses in-app import; leave its optional local sync directory blank unless you need an export directory. |
 | Team Skill self-evolution | Do not participate, participate with current-project Sessions as evidence, or participate with all projects on this machine as evidence |
 
 When team Skill self-evolution is set to current-project scope, automatic
@@ -136,7 +136,32 @@ Sessions are backfilled. Re-running `configure` or `te ui` shows current values
 as defaults and updates the same profile, including URL/identity/runtime
 changes; use `--profile` to keep a separate TE connection profile.
 
+To connect another TE instance or tenant, open **管理本机连接** and choose **新增连接**,
+or run `te --profile NAME configure`. Use `te connections` to list saved
+connections without Keys. Use `te connections --project /absolute/project --runtime trae`
+to check where a project's automatic reports go. The most
+specific authorized project wins over a broader project or a global connection.
+Equal scopes pause reporting. Team Skill directories cannot be shared between
+profiles. The signed client update channel remains shared by the local client
+data directory.
+
+For a tenant package from an administrator, install the complete `te-connect`
+folder and invoke its `scripts/te.pyz configure`. The bundled tenant details
+are already filled; enter a new Agent user ID, choose the tools you use, then
+click **保存并连接**. Use **可选设置** for reporting, sync, and evolution options.
+For new browser connections, the preselected tools are Trae, Codex, and
+豆包工作. The default is to report new Sessions across local projects with
+redacted tool arguments and results, automatically sync published team Skills,
+and allow eligible local Sessions to contribute to team Skill evolution
+when the team has enabled it. Review the scope before saving, and adjust it
+under **可选设置** if a project needs narrower sharing.
+
 ## After setup
+
+If the portable client updated but a `te-connect` Skill file still looks old,
+run `te update check` on that machine. For filesystem copies, the check also
+reconciles known release files when the client is already current. Run
+`te update status` to see which paths were skipped and why.
 
 Verify delivery with one new, ordinary task in an authorized project: find its
 receipt via `te capture recent`, then run `te session status EXTERNAL_ID` and

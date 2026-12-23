@@ -2,13 +2,14 @@ import json
 import threading
 import urllib.error
 import urllib.request
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from teamEvolver.client import capture, configure, reporting, ui
+from teamEvolver.client import capture, configure, package_config, reporting, ui
 from teamEvolver.client.local import ClientError, atomic_json, profile_key, read_json
 
 
@@ -30,6 +31,8 @@ def test_build_state_redacts_key_and_reports_saved_runtimes(monkeypatch, tmp_pat
     assert state["configured"] is True
     assert state["connection"]["has_key"] is True
     assert state["runtimes"] == ["codex", "claude-code"]
+    assert state["features"]["capture"] == {"mode": "auto", "scope": "project"}
+    assert state["features"]["evolution"] == {"contribute": True, "scope": "project"}
     assert state["tool_content"] == "text"
     assert state["features"]["team_skills"]["dests"] == {"codex": "/tmp/codex"}
     assert "tevt_secret_value" not in json.dumps(state)
@@ -38,6 +41,33 @@ def test_build_state_redacts_key_and_reports_saved_runtimes(monkeypatch, tmp_pat
         "opencode", "cursor", "qwenwork", "qoder", "hermes-agent", "pi-agent",
         "zcode", "kimi-code",
     }
+
+
+@pytest.mark.parametrize("home_name", ["member-one", "member-two"])
+def test_new_wizard_defaults_resolve_against_the_running_users_home(monkeypatch, tmp_path, home_name):
+    home = tmp_path / home_name
+    home.mkdir()
+    (home / ".trae" / "skills").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("TEAMEVOLVER_CLIENT_HOME", str(tmp_path / "state"))
+    monkeypatch.delenv("TRAE_SKILLS_DIR", raising=False)
+    state = ui.build_state("default")
+    assert state["runtimes"] == ["trae", "codex", "doubao-work"]
+    assert state["tool_content"] == "text"
+    assert state["features"] == {
+        "capture": {"mode": "auto", "scope": "global"},
+        "team_skills": {"mode": "auto", "dests": {}},
+        "evolution": {"contribute": True, "scope": "global"},
+    }
+    paths = {row["key"]: row["dest"] for row in state["runtime_options"]}
+    assert Path(paths["trae"]).expanduser() == home / ".trae" / "skills"
+    assert Path(paths["codex"]).expanduser() == home / ".agents" / "skills"
+    assert paths["doubao-work"] == ""
+    override = tmp_path / "chosen-trae-skills"
+    monkeypatch.setenv("TRAE_SKILLS_DIR", str(override))
+    trae = next(row for row in ui.build_state("default")["runtime_options"] if row["key"] == "trae")
+    assert trae["dest"] == str(override)
 
 
 def test_apply_payload_saves_multiple_runtimes(monkeypatch, tmp_path):
@@ -86,6 +116,49 @@ def test_apply_payload_saves_multiple_runtimes(monkeypatch, tmp_path):
     assert (dest_b.resolve() / "te-connect" / "SKILL.md").is_file()
 
 
+def test_prefilled_package_joins_separate_tenant_without_typing_key(monkeypatch, tmp_path):
+    monkeypatch.setenv("TEAMEVOLVER_CLIENT_HOME", str(tmp_path / "state"))
+    local = profile_key("default")
+    existing = {"url": "https://another.example", "tenant": "other", "user_id": "alice"}
+    atomic_json(local / "config.json", existing)
+    atomic_json(local / "credential.json", {"token": "tevt_existing"})
+    args = SimpleNamespace(profile="default", onboarding_bundle={
+        "url": "https://te.example", "tenant": "fde", "tenant_name": "FDE Team",
+        "key": "tevt_bundled", "fingerprint": "a" * 64,
+    })
+    package_config.configure_connection(args)
+    assert args.profile == "fde"
+    state = ui._settings_state(args.profile, args)
+    assert state["bundled_tenant"] == "FDE Team"
+    assert state["connection"]["url"] == "https://te.example"
+    assert state["connection"]["tenant"] == "fde"
+    assert not state["connection"]["user_id"] and "tevt_bundled" not in json.dumps(state)
+    manual_state = ui._settings_state("fresh", SimpleNamespace())
+    assert "bundled_tenant" not in manual_state and not manual_state["connection"]["url"]
+
+    monkeypatch.setattr(configure.discovery, "pinned_certificate", Mock(return_value="pinned-cert"))
+    monkeypatch.setattr(ui, "require_ready", Mock())
+    monkeypatch.setattr(ui, "API", Mock())
+    monkeypatch.setattr(configure, "_verify", Mock())
+    register = Mock(return_value={"registered": True})
+    monkeypatch.setattr(configure, "register_agent_user", register)
+    with pytest.raises(configure.AgentUserIdError, match="请填写 Agent 用户 ID"):
+        ui.apply_payload(args.profile, {"user_id": " ", "runtimes": ["doubao-work"]}, args)
+    register.assert_not_called()
+    result = ui.apply_payload(args.profile, {"user_id": "bob", "runtimes": ["doubao-work"]}, args)
+    assert result["connection"]["user_id"] == "bob"
+    assert register.call_args.kwargs["new_member"] is True
+    ui.API.assert_called_once_with("https://te.example", "fde", token="tevt_bundled", certificate="pinned-cert")
+    configure.discovery.pinned_certificate.assert_called_once_with("https://te.example", "a" * 64)
+    assert read_json(profile_key("fde") / "credential.json") == {"token": "tevt_bundled"}
+    assert read_json(local / "config.json") == existing
+    assert read_json(local / "credential.json") == {"token": "tevt_existing"}
+    with pytest.raises(configure.AgentUserIdError, match="此前保存"):
+        ui.apply_payload(args.profile, {"user_id": "other-member", "runtimes": ["trae"]}, args)
+    ui.apply_payload(args.profile, {"user_id": "bob", "runtimes": ["trae"]}, args)
+    assert register.call_args.kwargs["new_member"] is False
+
+
 def test_desktop_channels_configure_and_report_without_hooks(monkeypatch, tmp_path):
     monkeypatch.setenv("TEAMEVOLVER_CLIENT_HOME", str(tmp_path / "state"))
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
@@ -117,7 +190,10 @@ def test_desktop_channels_configure_and_report_without_hooks(monkeypatch, tmp_pa
     assert set(result["skill_entrypoints"]) == {"workbuddy"}
     assert any("上传技能" in step for step in result["next_steps"])
     state = ui.build_state("default", project)
-    assert state["features"]["team_skills"]["dests"] == {"workbuddy": str(workbuddy_dir)}
+    assert state["features"]["team_skills"]["dests"] == {"workbuddy": "~/.codebuddy/skills"}
+    assert read_json(profile_key("default") / "config.json")["features"]["team_skills"]["dests"] == {
+        "workbuddy": str(workbuddy_dir.resolve())
+    }
     channels = {row["key"]: row for row in state["runtime_options"]}
     assert channels["workbuddy"]["skill_installed"] is True
     assert channels["doubao-work"]["skill_installed"] is None
@@ -140,7 +216,7 @@ def test_local_settings_server_requires_token_and_returns_result(monkeypatch, tm
     monkeypatch.setattr(ui, "build_state", lambda profile, project=None: {
         "profile": profile, "configured": False, "connection": {}, "runtime_options": [], "features": {}})
     monkeypatch.setattr(ui, "apply_payload", lambda profile, payload, args, start_worker=None: {
-        "configured": True, "runtimes": ["codex", "claude-code"]})
+        "configured": True, "profile": profile, "runtimes": ["codex", "claude-code"]})
     opened = {}
 
     def fake_open(url, new=2):
@@ -157,7 +233,7 @@ def test_local_settings_server_requires_token_and_returns_result(monkeypatch, tm
         with opener.open(url, timeout=5) as response:
             assert response.status == 200
             page = response.read().decode("utf-8")
-            assert "Coding Agent" in page and token in page
+            assert "连接你的 Agent" in page and token in page
         request = urllib.request.Request(origin + "/api/state")
         with pytest.raises(urllib.error.HTTPError) as error:
             opener.open(request, timeout=5)
@@ -165,11 +241,15 @@ def test_local_settings_server_requires_token_and_returns_result(monkeypatch, tm
         request = urllib.request.Request(origin + "/api/state", headers={"X-TE-Token": token})
         with opener.open(request, timeout=5) as response:
             assert json.loads(response.read())["profile"] == "default"
-        body = json.dumps({"runtimes": ["codex"]}).encode()
+        request = urllib.request.Request(origin + "/api/state?profile=second", headers={"X-TE-Token": token})
+        with opener.open(request, timeout=5) as response:
+            assert json.loads(response.read())["profile"] == "second"
+        body = json.dumps({"profile": "second", "runtimes": ["codex"]}).encode()
         request = urllib.request.Request(origin + "/api/apply", data=body, method="POST",
                                          headers={"X-TE-Token": token, "Content-Type": "application/json"})
         with opener.open(request, timeout=5) as response:
-            assert json.loads(response.read())["ok"] is True
+            state = json.loads(response.read())
+            assert state["ok"] is True and state["state"]["profile"] == "second"
         request = urllib.request.Request(origin + "/api/close", data=b"{}", method="POST",
                                          headers={"X-TE-Token": token, "Content-Type": "application/json"})
         with opener.open(request, timeout=5) as response:
@@ -178,6 +258,7 @@ def test_local_settings_server_requires_token_and_returns_result(monkeypatch, tm
     monkeypatch.setattr(ui.webbrowser, "open", fake_open)
     result = ui.configure_in_browser(SimpleNamespace(profile="default", project=None))
     assert result["runtimes"] == ["codex", "claude-code"]
+    assert result["profile"] == "second"
     assert "token=" in opened["url"]
 
 

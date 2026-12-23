@@ -11,7 +11,17 @@ from pathlib import Path
 
 from . import bundles, receipts, transcripts
 from .http import ApiError
-from .local import ClientError, atomic_json, config, fingerprint, profile_key, project_path, project_rule, read_json
+from .local import (
+    ClientError,
+    atomic_json,
+    automatic_connection,
+    config,
+    fingerprint,
+    profile_key,
+    project_path,
+    read_json,
+)
+from .local import automatic_project_rule as project_rule
 
 SESSION_ID = re.compile(r"[A-Za-z0-9._:-]{1,160}")
 MAX_REPORT = 8 * 1024 * 1024
@@ -109,7 +119,12 @@ def report_session(api, profile, cfg, *, runtime, project, source, now=None):
     if mode != "auto":
         raise ClientError("Skill reporting requires automatic Session reporting; run configure and choose auto")
     project = project_path(Path(project).expanduser())
-    rule = project_rule(profile, str(project), runtime=runtime)
+    routing = automatic_connection(str(project), runtime=runtime, include=profile)
+    if routing["conflicts"]:
+        raise ClientError(f"多个 TE 连接的自动上报范围重叠：{', '.join(routing['conflicts'])}，未上报")
+    if routing["profile"] and routing["profile"] != profile:
+        raise ClientError(f"当前项目的自动上报连接是 {routing['profile']}，未向 {profile} 上报")
+    rule = routing["rule"]
     if rule is None:
         raise ClientError("This project is not authorized for automatic reporting")
     _, since = rule
@@ -123,6 +138,8 @@ def report_session(api, profile, cfg, *, runtime, project, source, now=None):
     binding = [cfg["url"], cfg["tenant"], cfg["user_id"]]
     pending = base / "report-outbox" / (fingerprint(binding, payload["session_id"]) + ".json")
     with exclusive(base / "report-outbox.lock", wait=True):
+        if project_rule(profile, str(project), runtime=runtime) != rule:
+            raise ClientError("TE 自动上报目标已变更，未上报")
         atomic_json(pending, {"binding": binding, "project": str(project), "rule": list(rule),
                               "tool_content": cfg.get("tool_content", "text"), "payload": payload})
         try:

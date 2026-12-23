@@ -37,6 +37,8 @@ def main():
         client_root.mkdir(parents=True)
         for module in sorted(source.glob("*.py")):
             shutil.copyfile(module, client_root / module.name)
+        logos = repo / "web-ui" / "src" / "assets" / "runtime-logos"
+        shutil.copytree(logos, client_root / "runtime-logos")
         (client_root / "_release.py").write_text(f"RELEASE = {args.release}\n", encoding="utf-8")
         for doc in sorted((source / "skill").rglob("*.md")):
             dest = client_root / doc.relative_to(source)

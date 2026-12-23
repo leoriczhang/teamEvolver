@@ -11,15 +11,17 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import bundles, capture, clipboard, discovery, onboarding
+from . import bundles, capture, clipboard, discovery, onboarding, package_config
 from .http import API, ApiError, ProbeError, require_ready
 from .local import (
     ClientError,
     atomic_json,
+    home,
     profile_key,
     project_path,
     read_json,
     set_runtime_capture_scope,
+    validate_skill_destinations,
 )
 
 DOUBAO_WORK = "doubao-work"
@@ -308,7 +310,25 @@ def local_machine():
         return ""
 
 
-def register_agent_user(api, user_id, *, password="", runtimes=None, project="", username="", machine=""):
+class AgentUserIdError(ClientError):
+    """An ID validation error the wizard can show next to the user field."""
+
+
+def explicit_user_id(user_text, previous):
+    if not user_text:
+        raise AgentUserIdError("请填写 Agent 用户 ID。")
+    try:
+        user_id = onboarding.local_user_id(
+            SimpleNamespace(user_id=user_text), previous, allow_profile_change=True)
+    except ClientError as exc:
+        raise AgentUserIdError("请使用汉字、字母或数字开头和结尾，中间可用短横线、下划线或点。") from exc
+    if not (user_id[0].isalnum() and user_id[-1].isalnum()) or "@" in user_id:
+        raise AgentUserIdError("请使用汉字、字母或数字开头和结尾，中间可用短横线、下划线或点。")
+    return user_id
+
+
+def register_agent_user(api, user_id, *, password="", runtimes=None, project="", username="", machine="",
+                        new_member=False):
     """Ensure the Agent user exists in TE and has an active membership via the tenant Key."""
     payload = {"user_id": user_id}
     if password:
@@ -322,11 +342,16 @@ def register_agent_user(api, user_id, *, password="", runtimes=None, project="",
     if machine:
         payload["machine"] = str(machine)
     try:
-        _, _, result = api.request("POST", "/internal/agents/users/register", body=payload)
+        action = "signup" if new_member else "register"
+        _, _, result = api.request("POST", f"/internal/agents/users/{action}", body=payload)
     except ApiError as exc:
         if exc.status == 404:
+            if new_member:
+                raise ClientError("当前 TE 服务不支持团队接入包注册，请联系团队管理员。") from exc
             return {"registered": False, "skipped": True,
                     "warning": "当前 TE 服务版本暂不支持自助注册用户，已跳过"}
+        if exc.code == "USER_ID_TAKEN":
+            raise AgentUserIdError("这个 Agent 用户 ID 已被使用，请换一个。已有账号请联系团队管理员。") from exc
         if exc.code == "USER_DISABLED":
             raise ClientError("该 TE 用户已被停用，请联系租户管理员恢复后再试") from exc
         if exc.code == "MEMBERSHIP_DISABLED":
@@ -334,7 +359,8 @@ def register_agent_user(api, user_id, *, password="", runtimes=None, project="",
         if exc.code == "PASSWORD_INVALID":
             raise ClientError("控制台登录密码长度需在 8 到 128 个字符之间") from exc
         raise ClientError(f"自助注册 TE 用户失败：{exc.code}") from exc
-    if not isinstance(result, dict) or not result.get("registered"):
+    if (not isinstance(result, dict) or not result.get("registered")
+            or (new_member and not (result.get("created") and result.get("membership_created")))):
         raise ClientError("TE 自助注册用户响应无效")
     return {
         "registered": True,
@@ -364,10 +390,12 @@ def apply_profile(profile, previous, *, url, tenant, user_id, certificate, key, 
     if registration is not None:
         cfg["registration"] = registration
     cfg.pop("expires_at", None)
-    with capture.exclusive(base / "setup.lock", wait=True):
+    with (capture.exclusive(base / "setup.lock", wait=True),
+          capture.exclusive(home() / "skill-destinations.lock", wait=True)):
         current = read_json(base / "config.json", {}) or {}
         if current != previous and current != cfg:
             raise ClientError("Connection profile changed; rerun configure")
+        validate_skill_destinations(profile, bundles.configured_dests(cfg).values())
         atomic_json(base / "credential.json", {"token": key})
         atomic_json(base / "config.json", cfg)
 
@@ -556,6 +584,7 @@ def _token_key(raw):
 
 
 def configure(args, *, prompts=None, start_worker=None):
+    package_config.configure_connection(args)
     if prompts is not None:
         return _run(args, prompts, start_worker=start_worker)
     if not getattr(args, "terminal", False):
@@ -574,25 +603,28 @@ def _run(args, prompts, *, start_worker):
     start_worker = start_worker or cli.start_capture_worker
     base = profile_key(args.profile)
     previous = read_json(base / "config.json", {}) or {}
+    bundle = package_config.prefill(args, previous)
     credential = read_json(base / "credential.json", {}) or {}
     project = current_project(getattr(args, "project", None))
     prompts.write("TE Coding Agent 配置向导（Key 输入不回显）\n")
 
-    url_text = prompts.text("TE 地址（从 TE 控制台复制）", previous.get("url", ""))
-    tenant = prompts.text("租户 ID（从 TE 控制台复制）", previous.get("tenant", ""))
+    if bundle:
+        url_text, tenant = bundle["url"], bundle["tenant"]
+        prompts.write(f"已预填租户：{bundle.get('tenant_name') or tenant}（{tenant}） · {url_text}\n")
+    else:
+        url_text = prompts.text("TE 地址（从 TE 控制台复制）", previous.get("url", ""))
+        tenant = prompts.text("租户 ID（从 TE 控制台复制）", previous.get("tenant", ""))
     if not url_text or not tenant:
         raise ClientError("TE address and tenant ID are required")
-    user_text = prompts.text("Agent 用户 ID（默认使用本机用户名）", previous.get("user_id", ""))
-    try:
-        user_id = onboarding.local_user_id(
-            SimpleNamespace(user_id=user_text or None), previous, allow_profile_change=True)
-    except ClientError as exc:
-        raise ClientError(str(exc)) from exc
+    user_text = prompts.text("Agent 用户 ID（必填，例如 zhangsan-design）", previous.get("user_id", ""))
+    user_id = explicit_user_id(user_text, previous)
+    if package_config.member_package(args, previous) and previous.get("user_id", user_id) != user_id:
+        raise AgentUserIdError("本机已连接这个团队，请使用此前保存的 Agent 用户 ID。")
 
     target = SimpleNamespace(
         url=url_text, tenant=tenant,
         certificate=getattr(args, "certificate", None),
-        fingerprint=getattr(args, "fingerprint", None), user_id=user_id,
+        fingerprint=(bundle or {}).get("fingerprint") or getattr(args, "fingerprint", None), user_id=user_id,
     )
     try:
         url, tenant, certificate, _ = onboarding.target_for(
@@ -605,7 +637,9 @@ def _run(args, prompts, *, start_worker):
         (url, tenant, user_id) != (previous.get("url"), previous.get("tenant"), previous.get("user_id")))
     saved_token = credential.get("token", "")
     reuse_hint = saved_token.startswith(("tevt_", "tevc_")) and not identity_changed
-    if reuse_hint:
+    if bundle:
+        key = bundle["key"]
+    elif reuse_hint:
         raw = prompts.secret("接入 Key（直接回车复用，或粘贴新的个人或租户 Key）")
         key = _token_key(raw) if raw else saved_token
     else:
@@ -638,9 +672,6 @@ def _run(args, prompts, *, start_worker):
     detected = _detect_runtimes(previous)
     runtimes = prompts.multi_choice("使用哪些 coding Agent runtime？", list(RUNTIMES), defaults=detected)
     runtime = runtimes[0]
-    registration = register_agent_user(
-        api, user_id, runtimes=runtimes, project=project.name if project else "",
-        username=local_username(), machine=local_machine())
 
     saved_features = previous.get("features") or {}
     saved_capture = saved_features.get("capture") or {}
@@ -719,6 +750,10 @@ def _run(args, prompts, *, start_worker):
     )
     if not prompts.confirm("确认写入以上配置并应用？", True):
         raise ClientError("Nothing applied")
+    validate_skill_destinations(args.profile, skill_dests.values())
+    registration = register_agent_user(
+        api, user_id, runtimes=runtimes, project=project.name if project else "",
+        username=local_username(), machine=local_machine(), new_member=bool(bundle))
 
     result = apply_profile(
         args.profile, previous, url=url, tenant=tenant, user_id=user_id, certificate=certificate,

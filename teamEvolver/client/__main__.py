@@ -30,9 +30,11 @@ from .local import (
     ClientError,
     atomic_json,
     authorize_project,
+    automatic_connection,
     capture_global_policy,
     capture_policy,
     config,
+    connection_profiles,
     normalized_url,
     profile_key,
     project_path,
@@ -578,6 +580,9 @@ def build_parser():
     p.add_argument("--tool-content", choices=("omit", "text"),
                    help="Tool content policy; default text (best-effort redacted)")
     main.add_parser("ui", help="Open the local TE Coding Agent settings window")
+    connections = main.add_parser("connections", help="List local connections or resolve a project's automatic target")
+    connections.add_argument("--project", type=Path)
+    connections.add_argument("--runtime", choices=configure.RUNTIME_KEYS)
     main.add_parser("status", help="Show configured coding Agent capabilities without secrets")
     updates = main.add_parser("update", help="Manage signed portable client updates").add_subparsers(
         dest="action", required=True,
@@ -707,6 +712,11 @@ def main(argv=None):
             result = setup(a)
         elif a.command in {"configure", "ui"}:
             result = configure.configure(a)
+        elif a.command == "connections":
+            if (a.project is None) != (a.runtime is None):
+                raise ClientError("Supply both --project and --runtime to check automatic routing")
+            result = {"profiles": connection_profiles()} if a.project is None else automatic_connection(
+                str(project_path(a.project)), runtime=a.runtime)
         elif a.command == "status":
             result = status(a)
             updater.scheduled_check()

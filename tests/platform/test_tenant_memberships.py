@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import io
+import json
 from types import SimpleNamespace
+from zipfile import ZipFile
 
 import pytest
 from fastapi import Request
@@ -240,6 +243,33 @@ def test_only_target_tenant_admin_can_view_or_import_key(app, root, store):
     assert alice.put(
         "/api/tenants/beta/token", headers={"X-Tenant-Id": "beta"}, json={"agent_token": "tevt_wrong"},
     ).status_code == 403
+
+
+def test_tenant_admin_downloads_prefilled_zip_without_changing_portable_client(app, root, store, tmp_path, monkeypatch):
+    from teamEvolver.tenants.api import agent_package
+
+    monkeypatch.setattr(agent_package, "__file__", str(tmp_path / "teamEvolver/tenants/api/agent_package.py"))
+    monkeypatch.setenv("TEAMEVOLVER_AGENT_HTTPS_URL", "https://te.example:8443")
+    monkeypatch.setenv("TEAMEVOLVER_AGENT_CERTIFICATE_SHA256", "a" * 64)
+    with ZipFile(tmp_path / "te-connect.zip", "w") as archive:
+        archive.writestr("te-connect/SKILL.md", "Skill instructions")
+        archive.writestr("te-connect/scripts/te.pyz", b"unchanged client bytes")
+    created = root.post("/api/tenants", json={"display_name": "FDE Team", "account_id": "fde"}).json()
+    member = _register(app, "fde-member")
+    store.set_member("fde", "fde-member", "member", "active", "root")
+    url, headers = "/api/tenants/fde/agent-skill-package", {"X-Tenant-Id": "fde"}
+    assert member.get(url, headers=headers).status_code == 403
+    assert root.get(url, headers={"X-Tenant-Id": "alpha"}).status_code == 403
+    response = root.get(url, headers=headers)
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "application/zip"
+    assert response.headers["cache-control"] == "private, no-store"
+    with ZipFile(io.BytesIO(response.content)) as archive:
+        assert archive.read("te-connect/scripts/te.pyz") == b"unchanged client bytes"
+        assert json.loads(archive.read("te-connect/scripts/connection.json")) == {
+            "url": "https://te.example:8443", "tenant": "fde", "tenant_name": "FDE Team",
+            "key": created["agent_token"], "fingerprint": "a" * 64,
+        }
 
 
 def test_create_tenant_requires_platform_admin(app, root: TestClient):
@@ -522,6 +552,39 @@ def test_tenant_key_self_registers_agent_user_without_admin(app, root: TestClien
     assert agent.post("/internal/agents/users/register", json={"user_id": "alice@example.com"},
                       headers=headers).status_code == 400
 
+
+
+def test_team_package_signup_rejects_taken_identity_without_binds(app, root: TestClient, store: IdentityStore):
+    from concurrent.futures import ThreadPoolExecutor
+
+    team = root.post("/api/tenants", json={"display_name": "Starter", "account_id": "starter"}).json()
+    tenant = team["tenant"]["tenant_id"]
+    headers = {"Authorization": f"Bearer {team['agent_token']}"}
+    agent = TestClient(app, base_url="http://192.0.2.10:1080")
+    path = "/internal/agents/users/signup"
+    assert agent.post(path, headers=headers, json={"user_id": " "}).json()["detail"] == "USER_ID_REQUIRED"
+    _register(app, "existing-member")
+    store.set_member(tenant, "existing-member", "tenant_admin", "active", "root")
+    taken = agent.post(path, headers=headers, json={"user_id": "Existing-Member", "runtimes": ["codex"]})
+    assert taken.status_code == 409 and taken.json()["detail"] == "USER_ID_TAKEN"
+    member = store.memberships(user_id="existing-member", tenant_id=tenant)
+    assert len(member) == 1 and member[0]["role"] == "tenant_admin"
+    _register(app, "other-account")
+    assert agent.post(path, headers=headers, json={"user_id": "other-account"}).status_code == 409
+    assert store.memberships(user_id="other-account", tenant_id=tenant) == []
+
+    def signup(machine):
+        return agent.post(path, headers=headers, json={
+            "user_id": "new-starter", "runtimes": ["trae"], "machine": machine,
+        })
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = list(pool.map(signup, ("first", "second")))
+    assert sorted(response.status_code for response in responses) == [200, 409]
+    accepted = next(response.json() for response in responses if response.status_code == 200)
+    assert accepted["created"] and accepted["membership_created"]
+    assert len(accepted["user"]["agent_connections"]) == 1
+    assert len(store.memberships(user_id="new-starter", tenant_id=tenant)) == 1
 
 
 def test_agent_token_mismatch_and_invalid_are_rejected(app, root: TestClient):

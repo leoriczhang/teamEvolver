@@ -25,8 +25,10 @@ from .local import (
     fingerprint,
     home,
     profile_key,
-    project_rule,
     read_json,
+)
+from .local import (
+    automatic_project_rule as project_rule,
 )
 
 QUIET_SECONDS = 5 * 60
@@ -299,7 +301,14 @@ def _process(profile, item, api, *, quiet, now):
     if runtime == "kimi-code" and turn_key is not None:
         parsed = [turn for turn in parsed if turn.key == turn_key
                   and fingerprint(turn.response.strip()) == item.get("answer_digest")]
-    turns = transcripts.project_turns(parsed, root, since)
+    paths = {}
+
+    def owns(path):
+        if path not in paths:
+            paths[path] = project_rule(profile, path, runtime=runtime) == (root, since)
+        return paths[path]
+
+    turns = [t for t in transcripts.project_turns(parsed, root, since) if all(owns(p) for p in {t.cwd, *t.paths})]
     cursor_path = profile_key(profile) / "capture-cursors" / f"{item['key']}.json"
     cursor = read_json(cursor_path, {})
     if cursor:
@@ -338,7 +347,9 @@ def _process(profile, item, api, *, quiet, now):
         if not matching or first is None or first > matching[0] or (first and not pending.get("range_version")):
             return "source_changed"
         turns, last = turns[first:matching[0] + 1], pending["last"]
-    if project_rule(profile, root, runtime=runtime) != (root, since):
+    paths.clear()
+    if project_rule(profile, root, runtime=runtime) != (root, since) or not all(
+            owns(p) for turn in turns for p in {turn.cwd, *turn.paths}):
         return "disabled"
     payload = transcripts.envelope(item["runtime"], item["id"], cfg["user_id"], turns,
                                    known=bundles.skill_observer(profile), tool_content=cfg.get("tool_content", "text"),
@@ -529,11 +540,16 @@ def client_argv(profile, *args):
 
 def install_hooks(runtime, profile, *, scope=None, remove=False):
     path, command = hook_config(runtime, profile=profile, scope=scope)
+    # Different profiles can update the same runtime settings file.
+    with exclusive(home() / "hook-install.lock", wait=True):
+        return _install_hooks(runtime, profile, path, command, remove=remove)
+
+
+def _install_hooks(runtime, profile, path, command, *, remove):
     if runtime in SNAPSHOT_RUNTIMES | {"cursor", "kimi-code", "zcode"}:
         from . import native_hooks
 
-        with exclusive(profile_key(profile) / "adapter-install.lock", wait=True):
-            return native_hooks.install(runtime, profile, path, command, client_argv, remove=remove)
+        return native_hooks.install(runtime, profile, path, command, client_argv, remove=remove)
     doc = read_json(path, {})
     if not isinstance(doc, dict) or not isinstance(doc.get("hooks", {}), dict):
         raise ClientError("Existing Agent hook configuration is not a JSON object")

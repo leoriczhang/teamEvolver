@@ -82,6 +82,22 @@ def test_worker_retries_exact_skill_report_only_while_authorized(report_env, tmp
     assert reporting.retry_reports("default", api) == {}
 
 
+def test_queued_report_does_not_follow_a_changed_project_owner(report_env, tmp_path):
+    from teamEvolver.client.http import ApiError
+
+    cfg, project = report_env
+    set_runtime_capture_scope("default", "trae", scope="global")
+    source = write_report(tmp_path / "r.json", [{"prompt_text": "Test", "response_text": "Done"}])
+    api = Mock()
+    api.request.side_effect = ApiError(0, None)
+    assert reporting.report_session(api, "default", cfg, runtime="trae", project=project, source=source)["queued"]
+    atomic_json(profile_key("other") / "config.json", {**cfg, "url": "https://other.example", "tenant": "team-b"})
+    set_runtime_capture_scope("other", "trae", scope="project", project=project)
+    api.reset_mock()
+    assert reporting.retry_reports("default", api) == {"report_revoked": 1}
+    api.request.assert_not_called()
+
+
 def test_skill_report_submits_only_authorized_new_turns(report_env, tmp_path):
     cfg, project = report_env
     now = time.time() + 10

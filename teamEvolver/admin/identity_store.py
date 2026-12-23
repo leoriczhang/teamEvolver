@@ -237,7 +237,8 @@ class IdentityStore:
                 )}
         return self._run(run())
 
-    def edit_users(self, edit: Callable, *, actor="", action="user.update", membership_updates=None):
+    def edit_users(self, edit: Callable, *, actor="", action="user.update",
+                   membership_updates=None, membership_action="membership.import"):
         """Run validation and read/modify/write in one transaction."""
         async def run():
             async with self._connection() as conn:
@@ -278,7 +279,7 @@ class IdentityStore:
                     await self._put(conn, "console_users", user["id"], user)
                 for member in membership_updates or []:
                     await self._put_member(conn, member)
-                    await self._audit(conn, actor, "membership.import", member["tenant_id"], {
+                    await self._audit(conn, actor, membership_action, member["tenant_id"], {
                         "user_id": member["user_id"], "role": member["role"],
                     })
                 old = {u["id"]: u for u in before}

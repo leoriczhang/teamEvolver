@@ -1,8 +1,9 @@
 import { useState } from "react";
-import { api } from "@/api/client";
+import { api, tenantHeaders } from "@/api/client";
 import { Panel } from "@/components/common";
 import { Button } from "@/components/ui/button";
 import { getTenantToken } from "@/features/tenants/api/client";
+import AgentProfileHelp from "./AgentProfileHelp";
 
 type Discovery = { https_url: string | null; certificate_sha256?: string };
 type ConnectionInfo = { url: string; tenant: string; key: string; fingerprint?: string };
@@ -10,6 +11,7 @@ type ConnectionInfo = { url: string; tenant: string; key: string; fingerprint?: 
 export default function AgentConnectionKey({ tenantId }: { tenantId: string }) {
   const [connection, setConnection] = useState<ConnectionInfo | null>(null);
   const [busy, setBusy] = useState(false);
+  const [downloading, setDownloading] = useState(false);
   const [message, setMessage] = useState("");
   const [secureUrl, setSecureUrl] = useState("");
 
@@ -91,22 +93,43 @@ export default function AgentConnectionKey({ tenantId }: { tenantId: string }) {
     await copy(text, "全部接入信息");
   }
 
+  async function downloadPackage() {
+    if (!tenantId || downloading) return;
+    setDownloading(true); setMessage(""); setSecureUrl("");
+    try {
+      const path = `/api/tenants/${encodeURIComponent(tenantId)}/agent-skill-package`;
+      const response = await fetch(path, {
+        headers: tenantHeaders(path, { "X-Tenant-Id": tenantId }), cache: "no-store",
+        signal: AbortSignal.timeout(20_000),
+      });
+      if (!response.ok) {
+        const error = await response.json().catch(() => null);
+        throw new Error(typeof error?.detail === "string" ? error.detail : "下载接入包失败。");
+      }
+      const url = URL.createObjectURL(await response.blob());
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `te-connect-${tenantId}.zip`;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "下载接入包失败。");
+    } finally { setDownloading(false); }
+  }
+
   return <Panel title="链接智能体">
     <div className="space-y-3 p-4 text-sm">
-      <p>使用当前租户 Key 接入已安装 <code>te-connect</code> 的 Agent。接入没有额外有效期；轮换租户 Key 后需要重新配置。</p>
-      <p className="text-muted-foreground">下载并安装 Skill 后，对 Agent 说「安装并配置 TE Skill」。向导会弹出交互式输入框，把下面的字段逐项复制粘贴即可；不要把 Key 发进对话。</p>
+      <p>下载租户接入包并发给成员。成员安装后，对 Agent 说「安装并配置 TE Skill」，填写自己的账号并选择配置即可。</p>
+      <p className="text-muted-foreground">包内已预填 TE 地址、当前租户、租户 Key 和已配置的证书指纹。</p>
       <div className="flex flex-wrap items-center gap-3">
-        <Button type="button" onClick={() => void prepare()} disabled={busy || !tenantId}>
+        <Button type="button" onClick={() => void downloadPackage()} disabled={downloading || !tenantId}>
+          {downloading ? "下载中…" : "下载租户接入包"}
+        </Button>
+        <Button type="button" variant="outline" onClick={() => void prepare()} disabled={busy || !tenantId}>
           {busy ? "读取中…" : "查看 Agent 接入信息"}
         </Button>
-        <a
-          className="text-accent underline"
-          href={`/api/client-credentials/skill-package?download=${Date.now()}`}
-          onClick={event => {
-            event.currentTarget.href = `/api/client-credentials/skill-package?download=${Date.now()}`;
-          }}
-        >下载 te-connect Skill</a>
       </div>
+      <AgentProfileHelp />
       {connection && <div className="space-y-3">
         <dl className="divide-y rounded-md border">
           {fields.map(field => <div key={field.key} className="flex flex-wrap items-center gap-3 px-3 py-2">

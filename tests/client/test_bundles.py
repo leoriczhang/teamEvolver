@@ -6,7 +6,7 @@ import pytest
 
 from team_skills.library.bundle import bundle_tree_sha256
 from teamEvolver.client import bundles
-from teamEvolver.client.local import ClientError
+from teamEvolver.client.local import ClientError, atomic_json, profile_key
 from teamEvolver.client.transcripts import Turn
 
 
@@ -55,6 +55,20 @@ def test_invalid_bundle_path_is_rejected_before_writing():
     malformed = {"files": [{"path": "../outside", "content_b64": "YQ=="}]}
     with pytest.raises(ClientError, match="Invalid file path"):
         bundles.unpack(malformed)
+
+
+def test_two_connections_can_sync_same_skill_but_not_share_a_directory(tmp_path, monkeypatch):
+    monkeypatch.setenv("TEAMEVOLVER_CLIENT_HOME", str(tmp_path / "client"))
+    first, second = tmp_path / "one", tmp_path / "two"
+    for profile in ("default", "other"):
+        atomic_json(profile_key(profile) / "config.json", {"user_id": "alice"})
+    bundles.install("default", first, [bundle({"SKILL.md": b"First"})])
+    v2 = bundle({"SKILL.md": b"Second"}, version=2)
+    with pytest.raises(ClientError, match="目录已由连接 default 使用"):
+        bundles.install("other", first, [v2])
+    bundles.install("other", second, [v2])
+    assert (first / "workflow" / "SKILL.md").read_text() == "First"
+    assert (second / "workflow" / "SKILL.md").read_text() == "Second"
 
 
 @pytest.mark.parametrize("cause", [{"reason": "deleted"}, {"reason": "merged", "target": "delivery"}])
