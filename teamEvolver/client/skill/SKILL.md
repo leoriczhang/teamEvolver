@@ -77,7 +77,9 @@ Never pass a Key on the command line or write one into a conversation, Skill,
 repository, or log. Re-running `configure` or `te ui` opens the same window to
 view and switch saved connections. Use **新增连接** or
 `te --profile NAME configure` for a different TE instance or tenant.
-Keep each connection's team Skill directory separate. See
+Connections can use the same local Skill directory. Same-named Skills install
+side by side using a distinct local name such as `workflow-my-team`. Tell the
+user which local name to select; the published name and version are unchanged. See
 [setup.md](references/setup.md) for every field, terminal fallback, and
 transport error.
 

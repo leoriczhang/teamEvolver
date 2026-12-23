@@ -349,6 +349,9 @@ function renderSummary() {
   info.push(`<div class="item"><div class="k">最近后台轮询</div>${poll.last_poll ? new Date(poll.last_poll * 1000).toLocaleString() : "尚未运行"}</div>`);
   const sync = S.skills_sync || {};
   info.push(`<div class="item"><div class="k">团队 Skill 最近同步</div>${sync.last_success ? new Date(sync.last_success * 1000).toLocaleString() : "尚未同步"}${sync.error ? " · " + esc(sync.error) : ""}</div>`);
+  const aliases = (sync.result || []).filter(item => item.local_name && ["installed", "unchanged"].includes(item.state));
+  if (aliases.length) info.push(`<div class="item"><div class="k">同名 Skill 的本地名称</div>${aliases.map(item =>
+    esc(`${item.name} → ${item.local_name}（${runtimeOption(item.runtime).label}）`)).join("<br>")}</div>`);
   $("savedInfo").innerHTML = info.join("");
 }
 function render() { renderControls(); renderSummary(); }
@@ -411,7 +414,8 @@ async function apply() {
     let regMsg = "";
     if (reg.registered && reg.created && !S.bundled_tenant && reg.password_set) regMsg = "可以用该用户 ID 和密码登录 TE 控制台。";
     else if (reg.skipped && reg.warning) regMsg = reg.warning;
-    const full = "已保存并连接到团队。" + (regMsg ? " " + regMsg : "") + (warn ? " 提示：" + warn : "") + ((result.next_steps || []).length ? " " + result.next_steps.join(" ") : "");
+    const full = ["已保存并连接到团队。", regMsg, ...(result.skill_aliases || []), warn && "提示：" + warn,
+      ...(result.next_steps || [])].filter(Boolean).join(" ");
     showMsg(full, "success");
     hydrate(); FORM.applied = true; $("closeBtn").textContent = "完成并关闭窗口";
   } catch (e) { showMsg(e.message || "配置失败", "error"); }

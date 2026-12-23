@@ -16,12 +16,10 @@ from .http import API, ApiError, ProbeError, require_ready
 from .local import (
     ClientError,
     atomic_json,
-    home,
     profile_key,
     project_path,
     read_json,
     set_runtime_capture_scope,
-    validate_skill_destinations,
 )
 
 DOUBAO_WORK = "doubao-work"
@@ -390,12 +388,10 @@ def apply_profile(profile, previous, *, url, tenant, user_id, certificate, key, 
     if registration is not None:
         cfg["registration"] = registration
     cfg.pop("expires_at", None)
-    with (capture.exclusive(base / "setup.lock", wait=True),
-          capture.exclusive(home() / "skill-destinations.lock", wait=True)):
+    with capture.exclusive(base / "setup.lock", wait=True):
         current = read_json(base / "config.json", {}) or {}
         if current != previous and current != cfg:
             raise ClientError("Connection profile changed; rerun configure")
-        validate_skill_destinations(profile, bundles.configured_dests(cfg).values())
         atomic_json(base / "credential.json", {"token": key})
         atomic_json(base / "config.json", cfg)
 
@@ -493,6 +489,7 @@ def apply_profile(profile, previous, *, url, tenant, user_id, certificate, key, 
             for runtime, dest in dests.items():
                 try:
                     pulled[runtime] = bundles.fetch(api, profile, Path(dest))
+                    result.setdefault("skill_aliases", []).extend(bundles.alias_messages(pulled[runtime]))
                 except (ClientError, OSError) as exc:
                     result["warnings"].append(f"拉取团队 Skill 失败（{runtime}）：{exc}")
             result["team_skills"] = (next(iter(pulled.values()))
@@ -750,7 +747,6 @@ def _run(args, prompts, *, start_worker):
     )
     if not prompts.confirm("确认写入以上配置并应用？", True):
         raise ClientError("Nothing applied")
-    validate_skill_destinations(args.profile, skill_dests.values())
     registration = register_agent_user(
         api, user_id, runtimes=runtimes, project=project.name if project else "",
         username=local_username(), machine=local_machine(), new_member=bool(bundle))
@@ -768,6 +764,7 @@ def _run(args, prompts, *, start_worker):
             for selected, dest in skill_dests.items():
                 try:
                     fetched[selected] = bundles.fetch(api, args.profile, Path(dest))
+                    result.setdefault("skill_aliases", []).extend(bundles.alias_messages(fetched[selected]))
                 except (ClientError, OSError) as exc:
                     result["warnings"].append(f"拉取团队 Skill 失败（{selected}）：{exc}")
             pulled = (next(iter(fetched.values()))

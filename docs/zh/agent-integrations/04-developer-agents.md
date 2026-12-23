@@ -21,7 +21,7 @@ python3 scripts/te_client_zipapp.py te.pyz --skill-zip te-connect.zip
 同一台机器可接入多个 TE 实例或租户。在本机配置窗口选择「新增连接」，或运行
 `te --profile NAME configure`。每个连接独立保存地址、租户和 Key。自动上报优先使用最具体的项目范围；
 同等范围命中多个连接时暂停上报。用 `te connections --project /绝对项目路径 --runtime trae`
-查看实际目标。团队 Skill 同步目录也按连接分开。
+查看实际目标。多个连接可以共用工具的 Skills 目录。同名 Skill 会分别安装，后安装的一份会显示带连接名的本地名称，例如 `workflow-my-team`。
 
 在运行 Codex 的机器上解压 ZIP，得到 `~/.agents/skills/te-connect/SKILL.md`；Claude Code 可使用 `~/.claude/skills/`，Trae 使用 `~/.trae-cn/skills/te-connect/SKILL.md`（`TRAE_SKILLS_DIR` 可覆盖目录）。如果已安装过 `te-connect`，更新原来的安装位置。
 

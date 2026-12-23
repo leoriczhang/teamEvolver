@@ -119,7 +119,11 @@ def test_apply_payload_saves_multiple_runtimes(monkeypatch, tmp_path):
 def test_prefilled_package_joins_separate_tenant_without_typing_key(monkeypatch, tmp_path):
     monkeypatch.setenv("TEAMEVOLVER_CLIENT_HOME", str(tmp_path / "state"))
     local = profile_key("default")
-    existing = {"url": "https://another.example", "tenant": "other", "user_id": "alice"}
+    shared = tmp_path / "shared-skills"
+    existing = {
+        "url": "https://another.example", "tenant": "other", "user_id": "alice",
+        "features": {"team_skills": {"mode": "auto", "dests": {"codex": str(shared)}}},
+    }
     atomic_json(local / "config.json", existing)
     atomic_json(local / "credential.json", {"token": "tevt_existing"})
     args = SimpleNamespace(profile="default", onboarding_bundle={
@@ -145,8 +149,16 @@ def test_prefilled_package_joins_separate_tenant_without_typing_key(monkeypatch,
     with pytest.raises(configure.AgentUserIdError, match="请填写 Agent 用户 ID"):
         ui.apply_payload(args.profile, {"user_id": " ", "runtimes": ["doubao-work"]}, args)
     register.assert_not_called()
-    result = ui.apply_payload(args.profile, {"user_id": "bob", "runtimes": ["doubao-work"]}, args)
+    monkeypatch.setattr(configure.bundles, "fetch", Mock(return_value=[
+        {"name": "workflow", "state": "installed", "local_name": "workflow-fde"},
+    ]))
+    result = ui.apply_payload(args.profile, {
+        "user_id": "bob", "runtimes": ["codex"],
+        "team_skills": {"mode": "manual", "dests": {"codex": str(shared)}},
+    }, args)
     assert result["connection"]["user_id"] == "bob"
+    assert result["features"]["team_skills"]["dests"]["codex"] == str(shared)
+    assert any("workflow-fde" in message for message in result["skill_aliases"])
     assert register.call_args.kwargs["new_member"] is True
     ui.API.assert_called_once_with("https://te.example", "fde", token="tevt_bundled", certificate="pinned-cert")
     configure.discovery.pinned_certificate.assert_called_once_with("https://te.example", "a" * 64)

@@ -110,5 +110,6 @@ def require_ready(url, tenant, certificate=None):
                          "Cannot reach TE from this machine; check the host, port and network") from exc
     except ClientError as exc:
         raise ProbeError("INVALID_TE_RESPONSE", "The endpoint did not return a TE API readiness response") from exc
-    if not isinstance(status, dict) or status.get("ready") is not True or status.get("role") != "api":
+    # Both the API-only and all-in-one TE processes serve Agent endpoints.
+    if not isinstance(status, dict) or status.get("ready") is not True or status.get("role") not in ("api", "all"):
         raise ProbeError("TE_NOT_READY", "This endpoint is not a ready TE API")

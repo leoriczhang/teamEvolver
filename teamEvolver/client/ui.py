@@ -25,7 +25,6 @@ from .local import (
     profile_key,
     read_json,
     runtime_capture_policy,
-    validate_skill_destinations,
 )
 from .ui_html import HTML
 
@@ -284,7 +283,6 @@ def apply_payload(profile, payload, args=None, *, start_worker=None):
                       "scope": evolution_scope if evolution_scope != "none" else None},
     }
     pull = bool(payload.get("pull_skills", True))
-    validate_skill_destinations(profile, skill_dests.values())
     registration = configure.register_agent_user(
         api, user_id, password=password, runtimes=runtimes,
         project=project.name if project else "", username=configure.local_username(),

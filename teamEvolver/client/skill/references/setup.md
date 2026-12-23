@@ -141,9 +141,11 @@ or run `te --profile NAME configure`. Use `te connections` to list saved
 connections without Keys. Use `te connections --project /absolute/project --runtime trae`
 to check where a project's automatic reports go. The most
 specific authorized project wins over a broader project or a global connection.
-Equal scopes pause reporting. Team Skill directories cannot be shared between
-profiles. The signed client update channel remains shared by the local client
-data directory.
+Equal scopes pause reporting. Profiles may share a local Skill directory.
+If two release libraries contain the same Skill name, the first install keeps
+its name and the other gets a stable local name such as `workflow-my-team`.
+Choose that name in the Agent to use the other connection's copy. The published
+identity is unchanged. The signed client update channel remains shared locally.
 
 For a tenant package from an administrator, install the complete `te-connect`
 folder and invoke its `scripts/te.pyz configure`. The bundled tenant details

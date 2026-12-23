@@ -5,6 +5,7 @@ from unittest.mock import Mock
 import pytest
 
 from team_skills.library.bundle import bundle_tree_sha256
+from team_skills.library.frontmatter import validate_skill_md
 from teamEvolver.client import bundles
 from teamEvolver.client.local import ClientError, atomic_json, profile_key
 from teamEvolver.client.transcripts import Turn
@@ -13,6 +14,12 @@ from teamEvolver.client.transcripts import Turn
 def bundle(files, *, version=1):
     return {"name": "workflow", "skill_id": "skill-01", "version": version, "tree_sha256": bundle_tree_sha256(files),
             "files": [{"path": k, "content_b64": base64.b64encode(v).decode()} for k, v in files.items()]}
+
+
+def published_workflow(body, *, version=1, skill_id="skill-01"):
+    content = b"---\r\nname: 'workflow'\r\ndescription: A workflow\r\nmetadata:\r\n  custom: true\r\n---\r\n" + body
+    return {**bundle({"SKILL.md": content, "references/guide.md": b"Original reference"}, version=version),
+            "skill_id": skill_id}
 
 
 def test_install_never_overwrites_unmanaged_and_requires_verified_bytes(tmp_path, monkeypatch):
@@ -57,18 +64,65 @@ def test_invalid_bundle_path_is_rejected_before_writing():
         bundles.unpack(malformed)
 
 
-def test_two_connections_can_sync_same_skill_but_not_share_a_directory(tmp_path, monkeypatch):
+def test_two_connections_sync_and_retire_same_named_skills_independently(tmp_path, monkeypatch):
     monkeypatch.setenv("TEAMEVOLVER_CLIENT_HOME", str(tmp_path / "client"))
     first, second = tmp_path / "one", tmp_path / "two"
     for profile in ("default", "other"):
         atomic_json(profile_key(profile) / "config.json", {"user_id": "alice"})
-    bundles.install("default", first, [bundle({"SKILL.md": b"First"})])
-    v2 = bundle({"SKILL.md": b"Second"}, version=2)
-    with pytest.raises(ClientError, match="目录已由连接 default 使用"):
-        bundles.install("other", first, [v2])
+    original = published_workflow(b"First")
+    bundles.install("default", first, [original])
+    v2 = published_workflow(b"Second", version=2, skill_id="from-other")
+    another = {**bundle({"SKILL.md": b"Another"}), "name": "other-skill", "skill_id": "skill-02"}
+    rows = bundles.install("other", first, [v2, another])
+    assert [(r["name"], r["state"]) for r in rows] == [
+        ("other-skill", "installed"), ("workflow", "installed"),
+    ]
+    alias = first / "workflow-other"
+    assert rows[1]["local_name"] == alias.name
+    assert rows[1]["tree_sha256"] == v2["tree_sha256"]
+    parsed = validate_skill_md((alias / "SKILL.md").read_bytes(), expected_name=alias.name)
+    assert parsed["body"] == "Second"
+    assert parsed["frontmatter"]["metadata"] == {"custom": True}
+    assert (alias / "references/guide.md").read_bytes() == b"Original reference"
+    assert bundles.installed_skills("other")[1]["local_name"] == alias.name
+    assert bundles.install("other", first, [v2])[0]["state"] == "unchanged"
+    v3 = published_workflow(b"Second updated", version=3, skill_id="from-other")
+    assert bundles.install("other", first, [v3])[0]["local_name"] == alias.name
+    path = alias / "SKILL.md"
+    turn = Turn("t1", time.time() + 1, str(tmp_path))
+    assert bundles.skill_observer("other")(turn, "Read", {"path": str(path)}, path.read_text()) == {
+        "name": "workflow", "skill_id": "from-other", "version": 3,
+    }
+    assert bundles.skill_observer("default")(turn, "Read", {"path": str(path)}, path.read_text()) is None
+    rows = bundles.install("other", first, [another], retired=[{
+        "reason": "deleted", "name": "workflow", "version": 4, "skill_id": v2["skill_id"],
+    }])
+    assert rows[-1]["state"] == "retired" and rows[-1]["local_name"] == alias.name
+    assert not alias.exists()
+    assert (first / "other-skill" / "SKILL.md").read_text() == "Another"
     bundles.install("other", second, [v2])
-    assert (first / "workflow" / "SKILL.md").read_text() == "First"
-    assert (second / "workflow" / "SKILL.md").read_text() == "Second"
+    assert bundles.local_hash(first / "workflow") == original["tree_sha256"]
+    assert bundles.local_hash(second / "workflow") == v2["tree_sha256"]
+
+
+def test_background_sync_records_local_alias_without_overwriting_taken_alias(tmp_path, monkeypatch):
+    monkeypatch.setenv("TEAMEVOLVER_CLIENT_HOME", str(tmp_path / "client"))
+    root = tmp_path / "skills"
+    bundles.install("default", root, [published_workflow(b"First")])
+    taken = root / "workflow-other"
+    taken.mkdir()
+    (taken / "SKILL.md").write_text("Hand-written Skill")
+    atomic_json(profile_key("other") / "config.json", {
+        "user_id": "bob", "features": {"team_skills": {"mode": "auto", "dests": {"codex": str(root)}}},
+    })
+    api = Mock()
+    api.request.return_value = (200, {}, {"skills": [published_workflow(b"Second", skill_id="from-other")]})
+    state = bundles.sync_configured("other", api, now=400)
+    assert state["last_success"] == 400
+    installed = state["dests"]["codex"][0]
+    assert installed["state"] == "installed" and installed["local_name"].startswith("workflow-other-")
+    assert (taken / "SKILL.md").read_text() == "Hand-written Skill"
+    assert (root / installed["local_name"] / "SKILL.md").is_file()
 
 
 @pytest.mark.parametrize("cause", [{"reason": "deleted"}, {"reason": "merged", "target": "delivery"}])

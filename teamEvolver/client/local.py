@@ -86,26 +86,6 @@ def connection_profiles():
     return profiles
 
 
-def validate_skill_destinations(profile, destinations):
-    """A Skill directory has only one TE owner, even when runtimes share it."""
-    for entry in connection_profiles():
-        name = entry["profile"]
-        if name == profile:
-            continue
-        team = (config(name).get("features") or {}).get("team_skills") or {}
-        owned = set((team.get("dests") or {}).values())
-        if team.get("dest"):
-            owned.add(team["dest"])
-        # Turning sync off does not release files installed by this profile.
-        for path in (read_json(profile_key(name) / "skills.json", {}) or {}):
-            target = Path(path)
-            if target.name != "te-connect":
-                owned.add(str(target.parent))
-        for dest in destinations:
-            if any(Path(dest).expanduser().resolve() == Path(path).expanduser().resolve() for path in owned if path):
-                raise ClientError(f"团队 Skill 目录已由连接 {name} 使用，请选择不同的目录：{dest}")
-
-
 def runtime_capture_policy(name):
     return read_json(profile_key(name) / "capture-by-runtime.json", {})
 

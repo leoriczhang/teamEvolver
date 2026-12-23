@@ -22,8 +22,9 @@ To connect this machine to more than one TE instance or tenant, select **新增�
 in the local settings window or run `te --profile NAME configure`. Each
 connection stores its own address, tenant and Key. Automatic reporting picks
 the most specific project scope and pauses on ties. To check the destination,
-run `te connections --project /absolute/project --runtime trae`. Use separate
-team Skill directories for separate connections.
+run `te connections --project /absolute/project --runtime trae`. Connections can
+share a Skill directory. Same-named Skills install side by side; later copies
+get a distinct local name such as `workflow-my-team`.
 
 On the Codex execution host, extract the ZIP so `~/.agents/skills/te-connect/SKILL.md` exists. For Claude Code, use `~/.claude/skills/`; for Trae, `~/.trae-cn/skills/te-connect/SKILL.md` (override the directory with `TRAE_SKILLS_DIR`). If already installed, update the existing installation.
 
