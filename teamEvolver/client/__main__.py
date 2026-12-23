@@ -580,7 +580,8 @@ def build_parser():
     p.add_argument("--terminal", action="store_true", help="Use the terminal prompts instead of the browser window")
     p.add_argument("--tool-content", choices=("omit", "text"),
                    help="Tool content policy; default text (best-effort redacted)")
-    main.add_parser("ui", help="Open the local TE Coding Agent settings window")
+    p = main.add_parser("ui", help="Open the persistent local TE settings page")
+    p.add_argument("--serve", action="store_true", help=argparse.SUPPRESS)
     connections = main.add_parser("connections", help="List local connections or resolve a project's automatic target")
     connections.add_argument("--project", type=Path)
     connections.add_argument("--runtime", choices=configure.RUNTIME_KEYS)
@@ -711,8 +712,15 @@ def main(argv=None):
             return 0 if capture.snapshot_stdin(a.profile, a.runtime) else 1
         if a.command in {"connect", "setup"}:
             result = setup(a)
-        elif a.command in {"configure", "ui"}:
+        elif a.command == "configure":
             result = configure.configure(a)
+        elif a.command == "ui":
+            from . import ui
+
+            if a.serve:
+                ui.serve_local_settings(a.profile)
+                return 0
+            result = ui.open_local_settings(a.profile)
         elif a.command == "connections":
             if (a.project is None) != (a.runtime is None):
                 raise ClientError("Supply both --project and --runtime to check automatic routing")

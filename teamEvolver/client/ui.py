@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hmac
 import json
+import os
 import secrets
+import subprocess
 import sys
 import threading
 import time
@@ -13,15 +15,18 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
+from urllib.request import ProxyHandler, Request, build_opener
 
 from . import capture, clipboard, configure, onboarding, package_config, runtime_logos
 from .http import API, ApiError, require_ready
 from .local import (
     ClientError,
+    atomic_json,
     automatic_connection,
     capture_global_policy,
     capture_policy,
     connection_profiles,
+    home,
     profile_key,
     read_json,
     runtime_capture_policy,
@@ -29,6 +34,81 @@ from .local import (
 from .ui_html import HTML
 
 DEFAULT_RUNTIMES = ("trae", "codex", "doubao-work")
+LOCAL_HOST, LOCAL_PORT = "127.0.0.1", 17643
+
+
+def _local_url():
+    return f"http://{LOCAL_HOST}:{LOCAL_PORT}/"
+
+
+def _settings_token():
+    root = home()
+    with capture.exclusive(root / "ui-token.lock", wait=True):
+        path = root / "ui-access.json"
+        token = read_json(path)
+        if token is None:
+            token = secrets.token_urlsafe(32)
+            atomic_json(path, token)
+        if not isinstance(token, str) or len(token) != 43 or not all(c.isascii() and (c.isalnum() or c in "-_")
+                                                                    for c in token):
+            raise ClientError("无法读取本机设置的访问凭据。")
+        return token
+
+
+def _settings_running(token):
+    challenge = secrets.token_hex(16)
+    request = Request(_local_url() + "api/ping?challenge=" + challenge)
+    try:
+        with build_opener(ProxyHandler({})).open(request, timeout=.25) as response:
+            proof = json.load(response)
+            expected = hmac.digest(token.encode(), challenge.encode(), "sha256").hex()
+            return isinstance(proof, str) and hmac.compare_digest(proof, expected)
+    except (OSError, ValueError):
+        return False
+
+
+def start_local_settings(profile):
+    """Start the user-local service independently of the browser and calling terminal."""
+    profile_key(profile)
+    token = _settings_token()
+    if not _settings_running(token):
+        argv = capture.client_argv(profile, "ui", "--serve")
+        entry = Path(sys.argv[0]).resolve()
+        if entry.suffix == ".pyz":
+            # Start the running release even if the stored seed predates the UI service.
+            argv[1] = str(entry)
+        detach = ({"creationflags": subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP}
+                  if os.name == "nt" else {"start_new_session": True})
+        child = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, **detach)
+        for _ in range(20):
+            if _settings_running(token):
+                break
+            time.sleep(.1)
+        else:
+            if child.poll() is None:
+                child.terminate()
+            raise ClientError(f"本机设置未能启动，请检查端口 {LOCAL_PORT} 是否被占用。")
+    return f"{_local_url()}?profile={profile}#access={token}"
+
+
+def serve_local_settings(profile):
+    profiles = connection_profiles()
+    if profile == "default" and profiles and not any(item["profile"] == profile for item in profiles):
+        profile = profiles[0]["profile"]
+    handler = _handler_factory(profile, SimpleNamespace(persistent=True), _settings_token(),
+                               None, {}, None, persistent=True)
+    with ThreadingHTTPServer((LOCAL_HOST, LOCAL_PORT), handler) as server:
+        server.serve_forever(poll_interval=.25)
+
+
+def open_local_settings(profile):
+    profiles = connection_profiles()
+    if profile == "default" and profiles and not any(item["profile"] == profile for item in profiles):
+        profile = profiles[0]["profile"]
+    url = start_local_settings(profile)
+    webbrowser.open(url, new=2)
+    return {"url": _local_url(), "profile": profile}
 
 
 def _local_path_label(value):
@@ -81,7 +161,7 @@ def _hook_installed(runtime, profile):
     return False
 
 
-def build_state(profile, project_hint=None):
+def build_state(profile, project_hint=None, *, infer_project=True):
     """Return the redacted configuration view used by the local settings page."""
     base = profile_key(profile)
     cfg = read_json(base / "config.json", {}) or {}
@@ -90,7 +170,7 @@ def build_state(profile, project_hint=None):
     saved = _saved_runtimes(cfg)
     fresh = not cfg
     detected = configure._detect_runtimes(cfg) if cfg else configure._detect_runtimes({})
-    project = configure.current_project(project_hint)
+    project = configure.current_project(project_hint) if project_hint or infer_project else None
     team = features.get("team_skills") or {}
     dests = (team["dests"] if isinstance(team.get("dests"), dict)
              else {saved[0]: team["dest"]} if team.get("dest") and saved else {})
@@ -122,6 +202,7 @@ def build_state(profile, project_hint=None):
         "connection": {
             "url": cfg.get("url") or "",
             "tenant": cfg.get("tenant") or "",
+            "tenant_name": cfg.get("tenant_name") or cfg.get("tenant") or "",
             "user_id": cfg.get("user_id") or "",
             "has_key": credential.get("token", "").startswith(("tevt_", "tevc_")),
         },
@@ -148,7 +229,9 @@ def build_state(profile, project_hint=None):
 
 
 def _settings_state(profile, args):
-    state = build_state(profile, getattr(args, "project", None))
+    persistent = getattr(args, "persistent", False)
+    state = (build_state(profile, getattr(args, "project", None), infer_project=False)
+             if persistent else build_state(profile, getattr(args, "project", None)))
     bundle = package_config.member_package(args, state["connection"])
     if bundle:
         state["connection"].update(url=bundle["url"], tenant=bundle["tenant"])
@@ -160,7 +243,8 @@ def _project_from_payload(payload, args):
     raw = payload.get("project")
     if isinstance(raw, str) and raw.strip():
         return configure.current_project(Path(raw.strip()))
-    return configure.current_project(getattr(args, "project", None))
+    hint = getattr(args, "project", None)
+    return configure.current_project(hint) if hint or not getattr(args, "persistent", False) else None
 
 
 def apply_payload(profile, payload, args=None, *, start_worker=None):
@@ -300,11 +384,19 @@ def apply_payload(profile, payload, args=None, *, start_worker=None):
         profile, previous, url=url, tenant=tenant, user_id=user_id, certificate=certificate,
         key=key, runtimes=runtimes, features=features, project=project, api=api,
         start_worker=start_worker, tool_content=tool_content, pull_team_skills=pull, warnings=warnings,
-        registration=registration)
+        registration=registration, tenant_name=(member_package or {}).get("tenant_name"))
 
 
-def _handler_factory(profile, args, token, done, holder, start_worker):
+def _handler_factory(profile, args, token, done, holder, start_worker, *, persistent=False):
     def args_for(selected):
+        if persistent:
+            cfg = read_json(profile_key(selected) / "config.json", {}) or {}
+            # Older profiles may have only one explicitly authorized project.
+            projects = set(capture_policy(selected)) | {
+                path for paths in runtime_capture_policy(selected).values() for path in paths
+            }
+            project = cfg.get("setup_project") or (next(iter(projects)) if len(projects) == 1 else None)
+            return SimpleNamespace(project=project, persistent=True)
         # Connection defaults belong to the profile that opened the wizard.
         return args if selected == profile else SimpleNamespace(project=getattr(args, "project", None))
 
@@ -324,7 +416,7 @@ def _handler_factory(profile, args, token, done, holder, start_worker):
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("Content-Security-Policy",
                              "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
-                             "connect-src 'self'; img-src data:")
+                             "connect-src 'self'; img-src data:; frame-ancestors 'none'")
             self.end_headers()
             self.wfile.write(data)
 
@@ -338,17 +430,42 @@ def _handler_factory(profile, args, token, done, holder, start_worker):
                 return hmac.compare_digest(supplied, token)
             return False
 
+        def _local_request(self):
+            host = f"{LOCAL_HOST}:{self.server.server_port}"
+            origin = self.headers.get("Origin")
+            if self.headers.get("Host") == host and (origin is None or origin == f"http://{host}"):
+                return True
+            self._send(403, {"error": "仅允许从本机设置页面访问"})
+            return False
+
         def do_GET(self):
+            if not self._local_request():
+                return
             parsed = urlsplit(self.path)
             if parsed.path == "/":
                 query = parse_qs(parsed.query)
                 supplied = (query.get("token") or [""])[0]
-                if not hmac.compare_digest(supplied, token):
+                if not persistent and not hmac.compare_digest(supplied, token):
                     self._send(403, {"error": "Invalid setup token"})
                     return
-                page = (HTML.replace("__TE_TOKEN__", token)
+                page = (HTML.replace("__TE_TOKEN__", "" if persistent else token)
+                        .replace("__TE_PERSISTENT__", str(persistent).lower())
                         .replace("__TE_RUNTIME_LOGOS__", runtime_logos.browser_logos()).encode("utf-8"))
                 self._send(200, page, "text/html; charset=utf-8")
+                return
+            if parsed.path == "/api/ping" and persistent:
+                challenge = (parse_qs(parsed.query).get("challenge") or [""])[0]
+                if len(challenge) != 32 or any(c not in "0123456789abcdef" for c in challenge):
+                    self._send(400, {"error": "Invalid challenge"})
+                    return
+                self._send(200, hmac.digest(token.encode(), challenge.encode(), "sha256").hex())
+                return
+            if parsed.path == "/api/connection" and persistent:
+                if not self._authorized():
+                    self._send(403, {"error": "请运行 te ui 打开本机设置"})
+                    return
+                selected = (parse_qs(parsed.query).get("profile") or [profile])[0]
+                self._send(200, {"status": _connection_status(selected)})
                 return
             if parsed.path == "/api/state":
                 if not self._authorized():
@@ -363,9 +480,11 @@ def _handler_factory(profile, args, token, done, holder, start_worker):
             self._send(404, {"error": "Not found"})
 
         def do_POST(self):
+            if not self._local_request():
+                return
             parsed = urlsplit(self.path)
             if parsed.path == "/api/close":
-                if not self._authorized(allow_query=True):
+                if persistent or not self._authorized(allow_query=True):
                     self._send(403, {"error": "Invalid setup token"})
                     return
                 length = int(self.headers.get("Content-Length") or 0)
@@ -377,8 +496,8 @@ def _handler_factory(profile, args, token, done, holder, start_worker):
                         body = {}
                 if holder.get("result") is not None and not body.get("applied", True):
                     pass
-                done.set()
                 self._send(200, {"ok": True})
+                done.set()
                 return
             if not self._authorized():
                 self._send(403, {"error": "Invalid setup token"})
@@ -399,11 +518,19 @@ def _handler_factory(profile, args, token, done, holder, start_worker):
                     raise ClientError("Invalid profile name")
                 selected_args = args_for(selected)
                 result = apply_payload(selected, payload, selected_args, start_worker=start_worker)
-                holder["result"] = result
+                local_page = None
+                if not persistent:
+                    holder["result"] = result
+                    try:
+                        local_page = start_local_settings(selected)
+                    except (OSError, ClientError) as exc:
+                        result.setdefault("warnings", []).append(str(exc))
                 state_args = SimpleNamespace(project=_project_from_payload(payload, selected_args),
-                                             onboarding_bundle=getattr(selected_args, "onboarding_bundle", None))
+                                             onboarding_bundle=getattr(selected_args, "onboarding_bundle", None),
+                                             persistent=persistent)
                 public_result = {key: value for key, value in result.items() if key != "completion_setup"}
                 self._send(200, {"ok": True, "result": public_result,
+                                 "local_page": local_page,
                                  "state": _settings_state(selected, state_args)})
             except configure.AgentUserIdError as exc:
                 self._send(200, {"ok": False, "field": "user_id", "error": str(exc)})
@@ -413,6 +540,24 @@ def _handler_factory(profile, args, token, done, holder, start_worker):
                 self._send(200, {"ok": False, "error": str(exc)})
 
     return Handler
+
+
+def _connection_status(profile):
+    try:
+        base = profile_key(profile)
+        cfg = read_json(base / "config.json", {}) or {}
+        if not cfg.get("user_id"):
+            return "unconfigured"
+        token = (read_json(base / "credential.json", {}) or {}).get("token", "")
+        if not token:
+            return "unauthorized"
+        api = API(cfg["url"], cfg["tenant"], token=token, certificate=cfg.get("certificate_pem"))
+        configure._verify(api, cfg["tenant"], cfg["user_id"])
+        return "connected"
+    except ApiError as exc:
+        return "unauthorized" if exc.status in {401, 403} else "unreachable"
+    except (ClientError, OSError, KeyError):
+        return "unreachable"
 
 
 def configure_in_browser(args, *, start_worker=None):

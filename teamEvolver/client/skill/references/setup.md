@@ -74,15 +74,17 @@ configuration or loaded adapter does not mean a task has been archived.
 python3 /absolute/path/to/te-connect/scripts/te.pyz configure
 ```
 
-The client starts a **loopback-only** (`127.0.0.1`) settings page with a
-one-time token and opens it in the local browser. The page shows the current
-profile (connection, saved runtimes, Hook status, authorized projects, recent
-worker/sync state) and lets the user view and update everything in one place.
-If the browser does not open, copy the printed URL into a local browser.
-Keyboard input stays out of the Agent transcript. The page is not exposed on
-the LAN and never displays the saved tenant Key.
+`configure` opens the first-time setup window. If the browser does not open,
+copy that window's printed URL into the local browser. After saving, click
+**打开本机设置**. You can also run `te ui` to start or reopen the settings page
+at `http://127.0.0.1:17643/`. The page shows the account, selected tools and
+connection status. Reporting, Skill sync, evolution, and connection management
+are under **可选设置**.
 
-Use `te ui` (or `configure` again) to reopen and manage the same profile later.
+Closing the browser or the calling terminal does not stop the page. After a
+computer restart, run `te ui` once to start it again. A different browser also
+needs to be opened by `te ui` once. The page is only available on the local
+computer and never displays the saved tenant Key.
 
 Add `--project /absolute/path/to/repository` when you are not in the repository
 you want to scope. For a private TLS deployment, pass `--certificate PATH` or
@@ -155,7 +157,7 @@ the same team's package and choose **使用已有账号**. If a legacy account h
 password, ask the administrator to set one on that account. Both flows use the
 address supplied in the team's package, including HTTP for internal deployments.
 Choose the tools you use,
-then click **保存并连接**. Use **可选设置** for reporting, sync, and evolution options.
+then click **确认并连接**. Use **可选设置** for reporting, sync, and evolution options.
 For new browser connections, the preselected tools are Trae, Codex, and
 豆包工作. The default is to report new Sessions across local projects with
 redacted tool arguments and results, automatically sync published team Skills,

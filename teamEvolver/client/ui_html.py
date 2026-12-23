@@ -70,13 +70,13 @@ button:disabled{opacity:.55;cursor:wait}
     <div class="logo">TE</div>
     <div class="brand">TeamEvolver</div>
     <div class="spacer"></div>
-    <span class="chip" id="connectionChip">等待加载</span>
   </header>
   <div class="hero">
     <h1>连接你的 Agent</h1>
     <p id="intro">填写你的账号，选好你使用的工具，然后保存。</p>
+    <p id="startupError" role="alert" hidden></p>
   </div>
-  <div class="layout">
+  <div class="layout" id="workspace" hidden>
     <div class="main-col">
       <section class="card glass">
         <h2><span class="step" aria-hidden="true">1</span> 填写你的账号</h2>
@@ -84,13 +84,6 @@ button:disabled{opacity:.55;cursor:wait}
         <div class="seg" id="accountMode" aria-label="接入方式" hidden>
           <button type="button" data-value="existing">使用已有账号</button>
           <button type="button" data-value="signup">注册新账号</button>
-        </div>
-        <div class="grid2" id="manualConnection">
-          <label class="field">TE 地址<input type="text" id="fieldUrl" placeholder="https://te.example.com:52010"></label>
-          <label class="field">团队 ID<input type="text" id="fieldTenant" placeholder="例如 my-team"></label>
-          <label class="field" id="keyField">接入 Key<input type="password" id="fieldKey" autocomplete="off" placeholder="粘贴个人或租户 Key"></label>
-          <label class="field">TE 控制台登录密码（可选）<input type="password" id="fieldRegisterPassword" autocomplete="new-password" placeholder="8 位以上；仅首次注册该用户时设置"></label>
-          <p class="hint" id="keyHint" style="grid-column:1/-1"></p>
         </div>
         <label class="field" id="userField">
           <span>Agent 用户 ID<span class="required">必填</span></span>
@@ -119,8 +112,19 @@ button:disabled{opacity:.55;cursor:wait}
       </section>
 
       <details class="card glass" id="featureDetails">
-        <summary>可选设置 <span class="detail-note">会话上报、团队 Skill 同步和自进化</span></summary>
+        <summary>可选设置</summary>
         <div class="option-body">
+      <p class="hint" id="optionalFeedback" hidden></p>
+      <section id="manualConnection" hidden>
+        <h2>手动接入</h2>
+        <div class="grid2">
+          <label class="field">TE 地址<input type="text" id="fieldUrl" placeholder="http://te.example.com:52010"></label>
+          <label class="field">团队 ID<input type="text" id="fieldTenant" placeholder="例如 my-team"></label>
+          <label class="field">接入 Key<input type="password" id="fieldKey" autocomplete="off" placeholder="粘贴个人或租户 Key"></label>
+          <label class="field">TE 控制台登录密码（可选）<input type="password" id="fieldRegisterPassword" autocomplete="new-password" placeholder="8 位以上；仅首次注册该用户时设置"></label>
+        </div>
+        <p class="hint" id="keyHint"></p>
+      </section>
       <section>
         <h2>会话上报</h2>
         <p class="sub">自动上报只覆盖授权后产生的新会话。项目专用连接优先于全局连接；同等范围命中多个连接时暂停上报，直到范围明确。</p>
@@ -169,10 +173,8 @@ button:disabled{opacity:.55;cursor:wait}
           <button data-value="global">本机所有项目会话</button>
         </div>
       </section>
-        </div>
-      </details>
-      <details class="card glass" id="profileTools">
-        <summary>管理本机连接</summary>
+      <section id="profileTools">
+        <h2>管理本机连接</h2>
         <p class="hint">一台电脑接入多个团队时，可以在这里切换或新增连接。</p>
         <div class="connection-tools">
           <select id="profileSelect" aria-label="选择已保存的团队连接"></select>
@@ -182,30 +184,47 @@ button:disabled{opacity:.55;cursor:wait}
           <label class="field">给这条连接起个名字<input type="text" id="newProfileName" maxlength="40" placeholder="例如 design-team"></label>
           <div class="seg"><button type="button" id="openProfile">继续配置</button></div>
         </div>
+        <details class="manage" id="savedPanel" hidden>
+          <summary>已保存的连接详情</summary>
+          <div id="savedInfo"></div>
+        </details>
+        <details id="credentialEditor" hidden>
+          <summary>更新接入 Key</summary>
+          <label class="field">新接入 Key<input type="password" id="newKey" autocomplete="off"></label>
+        </details>
+      </section>
+        </div>
       </details>
     </div>
 
     <aside class="side-col">
       <div class="card glass summary">
-        <h2><span class="step" aria-hidden="true">3</span> 确认并连接</h2>
+        <h2><span class="step" aria-hidden="true">3</span> 连接状态</h2>
+        <p><span class="chip" id="connectionChip" aria-live="polite">等待加载</span></p>
         <div id="summary"></div>
-        <p class="hint" id="defaultsNote">默认配置让新任务有机会参与团队 Skill 自进化，也能自动收到团队发布的更新。有特殊需求可在「可选设置」中调整后再保存。</p>
-        <button class="primary" id="applyBtn">保存并连接</button>
+        <button class="primary" id="applyBtn">确认并连接</button>
         <button class="ghost" id="closeBtn">暂不连接</button>
         <div class="msg" id="msg" role="status"></div>
       </div>
-      <details class="card glass manage" id="savedPanel" hidden>
-        <summary>已保存的连接详情</summary>
-        <div id="savedInfo"></div>
-      </details>
     </aside>
   </div>
 </main>
 <script>
-const TOKEN = "__TE_TOKEN__";
+const PERSISTENT = __TE_PERSISTENT__;
+let TOKEN = "__TE_TOKEN__";
+let LOCAL_PAGE = null;
 let S = null;
+let CONNECTION_STATUS = "unconfigured";
+if (PERSISTENT) {
+  const access = new URLSearchParams(window.location.hash.slice(1)).get("access");
+  try {
+    if (access && /^[A-Za-z0-9_-]{43}$/.test(access)) localStorage.setItem("te-settings-access", access);
+    TOKEN = localStorage.getItem("te-settings-access") || "";
+  } catch (_) { TOKEN = access || ""; }
+  if (window.location.hash) history.replaceState(null, "", window.location.pathname + window.location.search);
+}
 let ACCOUNT_MODE = "signup";
-let FORM = {runtimes:new Set(), capture:{mode:"off",scope:"project"}, toolContent:"text", team:{mode:"off",dests:{}}, evolution:"none", applied:false};
+let FORM = {runtimes:new Set(), capture:{mode:"off",scope:"project"}, toolContent:"text", team:{mode:"off",dests:{}}, evolution:"none"};
 const $ = (id) => document.getElementById(id);
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 async function api(path, body) {
@@ -243,24 +262,29 @@ function hydrate() {
   $("fieldTenant").value = c.tenant || "";
   $("fieldUser").value = c.user_id || "";
   $("fieldKey").value = "";
+  $("newKey").value = "";
+  $("credentialEditor").open = false;
   $("fieldRegisterPassword").value = "";
   $("fieldAccountPassword").value = "";
   $("fieldConfirmPassword").value = "";
   const bundled = Boolean(S.bundled_tenant);
+  $("credentialEditor").hidden = !S.configured || bundled;
   $("accountMode").hidden = !bundled || S.configured;
   ACCOUNT_MODE = "signup";
-  $("manualConnection").hidden = bundled;
-  $("fieldUser").readOnly = bundled && S.configured;
-  $("intro").textContent = bundled ? `把你使用的 Agent 连接到「${S.bundled_tenant}」。` : "填写你的账号，选好你使用的工具，然后保存。";
-  $("connectionHint").textContent = bundled
-    ? (S.configured ? "这里显示这台电脑已连接的账号。" : "管理员已填好团队信息。有账号就用原账号，没有再注册。")
-    : "有团队接入包时，直接打开包内的向导。手动连接请填写管理员提供的信息。";
-  $("userHint").textContent = bundled ? (S.configured ? "可继续调整已连接的工具和选项。" : "可用汉字、字母和数字，词之间可用短横线、下划线或点。保存时会检查是否重名。") : "使用个人 Key 时，填写该 Key 对应的用户 ID。";
+  $("manualConnection").hidden = bundled || S.configured;
+  $("fieldUser").readOnly = S.configured;
+  const teamName = S.bundled_tenant || c.tenant_name;
+  $("intro").textContent = teamName ? `当前团队：${teamName}` : "填写你的账号，选好你使用的工具，然后保存。";
+  $("connectionHint").textContent = S.configured ? "这里显示这台电脑已连接的账号。"
+    : bundled ? "管理员已填好团队信息。有账号就用原账号，没有再注册。"
+      : "用接入包加入团队，或展开「可选设置」手动接入。";
+  $("userHint").textContent = S.configured ? "可继续调整已连接的工具和选项。" : "使用个人 Key 时，填写该 Key 对应的用户 ID。";
   renderAccountMode();
   $("keyHint").textContent = c.has_key ? "接入 Key 已保存，留空会继续使用。更换账号或地址时，需要填写新的 Key。"
     : "使用个人 Key 时，请把控制台登录密码留空。";
   $("savedPanel").hidden = !S.configured;
-  $("defaultsNote").hidden = S.configured;
+  $("closeBtn").hidden = PERSISTENT;
+  $("closeBtn").textContent = LOCAL_PAGE ? "打开本机设置" : S.configured ? "关闭窗口" : "暂不连接";
   userError("");
   $("fieldProject").value = S.project || "";
   const features = normalizeFeatures(S.features);
@@ -270,13 +294,14 @@ function hydrate() {
   FORM.evolution = features.evolution;
   let selected = Array.isArray(S.runtimes) && S.runtimes.length ? S.runtimes : S.detected;
   FORM.runtimes = new Set(selected);
-  FORM.applied = false;
   document.querySelectorAll("#captureMode button").forEach(b => b.classList.toggle("active", b.dataset.value === FORM.capture.mode));
   document.querySelectorAll("#captureScope button").forEach(b => b.classList.toggle("active", b.dataset.value === FORM.capture.scope));
   document.querySelectorAll("#toolContent button").forEach(b => b.classList.toggle("active", b.dataset.value === FORM.toolContent));
   document.querySelectorAll("#teamMode button").forEach(b => b.classList.toggle("active", b.dataset.value === FORM.team.mode));
   document.querySelectorAll("#evolutionScope button").forEach(b => b.classList.toggle("active", b.dataset.value === FORM.evolution));
   render();
+  $("workspace").hidden = false;
+  if (PERSISTENT) void refreshConnection(true);
 }
 function runtimeOption(key) { return (S.runtime_options || []).find(o => o.key === key) || {key, label:key, dest:"", hook_installed:false}; }
 const RUNTIME_BRAND = __TE_RUNTIME_LOGOS__;
@@ -329,24 +354,14 @@ function renderControls() {
   $("captureScopeWrap").style.display = FORM.capture.mode === "auto" ? "block" : "none";
   $("projectPathWrap").hidden = FORM.evolution !== "project" &&
     !(FORM.capture.mode === "auto" && FORM.capture.scope === "project");
-  $("closeBtn").textContent = FORM.applied ? "完成并关闭窗口" : "暂不连接";
   renderRuntimes(); renderDests();
 }
 function renderSummary() {
-  const selected = [...FORM.runtimes].map(k => runtimeOption(k).label);
-  const capScope = FORM.capture.scope === "project" || FORM.evolution === "project" ? "当前项目" : "本机所有项目";
-  const capture = {off:"关闭", manual:"手动上报", auto:"自动上报新会话 · " + capScope}[FORM.capture.mode];
-  const team = {off:"关闭", manual:"手动", auto:"自动"}[FORM.team.mode];
-  const evo = {none:"不参与", project:"仅当前项目会话", global:"本机所有项目会话"}[FORM.evolution] || FORM.evolution;
   $("summary").innerHTML = [
-    ["加入团队", esc(S.bundled_tenant || $("fieldTenant").value || "未填写")],
-    ["你的账号", esc($("fieldUser").value.trim() || "未填写")],
-    ["使用的工具", esc(selected.join("、") || "未选择")],
-    ["会话上报", esc(capture)], ["工具内容", FORM.toolContent === "omit" ? "仅工具名" : "完整上报（脱敏后）"],
-    ["团队 Skill 同步", esc(team)], ["参与自进化", esc(evo)]
+    ["团队", esc(S.bundled_tenant || S.connection.tenant_name || $("fieldTenant").value || "未选择")],
   ].map(([k, v]) => `<div class="sum-row"><span>${k}</span><span>${v}</span></div>`).join("");
-  $("connectionChip").className = "chip" + (S.configured ? " ok" : "");
-  $("connectionChip").textContent = S.configured ? "已连接" : "尚未连接";
+  if (!PERSISTENT) CONNECTION_STATUS = S.configured ? "connected" : "unconfigured";
+  renderConnection();
   const info = [];
   info.push(`<div class="item"><div class="k">连接</div>${esc(S.connection.url || "未保存")}${S.connection.user_id ? " · " + esc(S.connection.tenant) + " / " + esc(S.connection.user_id) : ""}</div>`);
   const reg = S.registration || {};
@@ -370,13 +385,41 @@ function renderSummary() {
     esc(`${item.name} → ${item.local_name}（${runtimeOption(item.runtime).label}）`)).join("<br>")}</div>`);
   $("savedInfo").innerHTML = info.join("");
 }
+function renderConnection() {
+  const label = {connected:"已连接", checking:"正在检查…", unauthorized:"连接凭据无效",
+                 unreachable:"暂时无法连接", unconfigured:"尚未连接"}[CONNECTION_STATUS];
+  $("connectionChip").className = "chip" + (CONNECTION_STATUS === "connected" ? " ok" :
+    ["unauthorized","unreachable"].includes(CONNECTION_STATUS) ? " warn" : "");
+  $("connectionChip").textContent = label;
+}
+let STATUS_REQUEST = null;
+async function refreshConnection(showPending = false) {
+  const state = S;
+  if (!state || STATUS_REQUEST === state) return;
+  if (showPending || !state.configured) {
+    CONNECTION_STATUS = state.configured ? "checking" : "unconfigured";
+    renderConnection();
+  }
+  if (!state.configured) return;
+  STATUS_REQUEST = state;
+  try {
+    const result = await api("connection?profile=" + encodeURIComponent(state.profile));
+    if (S === state) CONNECTION_STATUS = result.status;
+  } catch (_) {
+    if (S === state) CONNECTION_STATUS = "unreachable";
+  } finally {
+    if (STATUS_REQUEST === state) STATUS_REQUEST = null;
+  }
+  if (S === state) renderConnection();
+}
 function render() { renderControls(); renderSummary(); }
 function collect() {
   const runtimes = [...FORM.runtimes];
   const payload = {
     profile:S.profile,
     url:$("fieldUrl").value.trim(), tenant:$("fieldTenant").value.trim(), user_id:$("fieldUser").value.trim(),
-    key:$("fieldKey").value.trim(), register_password:$("fieldRegisterPassword").value, runtimes,
+    key:($("credentialEditor").open ? $("newKey").value : $("fieldKey").value).trim(),
+    register_password:$("fieldRegisterPassword").value, runtimes,
     account_mode:ACCOUNT_MODE,
     capture:{mode:FORM.capture.mode, scope:FORM.capture.mode === "auto" ? FORM.capture.scope : "project"},
     tool_content:FORM.toolContent,
@@ -449,7 +492,10 @@ async function apply() {
   }
   accountError("");
   if (!payload.runtimes.length) return showMsg("请选择至少一个工具。", "error");
-  if (!payload.url || !payload.tenant) return showMsg("请填写 TE 地址和团队 ID。", "error");
+  if (!payload.url || !payload.tenant) {
+    $("featureDetails").open = true;
+    return showMsg("请在「可选设置」中填写 TE 地址和团队 ID。", "error");
+  }
   if (payload.team_skills.mode !== "off") {
     for (const rt of payload.runtimes) {
       const val = (payload.team_skills.dests[rt] ?? runtimeOption(rt).dest ?? "").trim();
@@ -473,7 +519,8 @@ async function apply() {
       } else showMsg(res.error || "连接失败", "error");
       return;
     }
-    S = res.state; FORM.applied = true;
+    S = res.state;
+    LOCAL_PAGE = res.local_page;
     $("fieldKey").value = "";
     $("fieldRegisterPassword").value = "";
     const result = res.result || {};
@@ -485,8 +532,10 @@ async function apply() {
     else if (reg.skipped && reg.warning) regMsg = reg.warning;
     const full = ["已保存并连接到团队。", regMsg, ...(result.skill_aliases || []), warn && "提示：" + warn,
       ...(result.next_steps || [])].filter(Boolean).join(" ");
-    showMsg(full, "success");
-    hydrate(); FORM.applied = true; $("closeBtn").textContent = "完成并关闭窗口";
+    $("optionalFeedback").textContent = full;
+    $("optionalFeedback").hidden = !PERSISTENT;
+    showMsg(PERSISTENT ? (warn ? "已保存。部分设置需要查看「可选设置」。": "已保存。") : full, "success");
+    hydrate();
   } catch (e) { showMsg(e.message || "配置失败", "error"); }
   finally { profileBusy(false); renderSummary(); }
 }
@@ -498,9 +547,14 @@ async function switchProfile(name) {
   profileBusy(true);
   try {
     S = await api("state?profile=" + encodeURIComponent(name));
+    LOCAL_PAGE = null;
+    const url = new URL(window.location.href);
+    url.searchParams.set("profile", S.profile);
+    history.replaceState(null, "", url);
     $("newProfile").hidden = true;
     $("newProfileName").value = "";
     $("msg").className = "msg";
+    $("optionalFeedback").hidden = true;
     hydrate();
   } catch (e) {
     $("profileSelect").value = S.profile;
@@ -508,8 +562,12 @@ async function switchProfile(name) {
   } finally { profileBusy(false); }
 }
 async function closeWindow() {
-  try { await api("close", {applied:FORM.applied}); } catch (e) {}
-  showMsg(FORM.applied ? "配置已生效，可以关闭此窗口并开始使用 Agent。" : "未保存配置，已返回 Agent。", FORM.applied ? "success" : "");
+  try { await api("close", {}); } catch (e) {}
+  if (LOCAL_PAGE) {
+    window.location.replace(LOCAL_PAGE);
+    return;
+  }
+  showMsg(S?.configured ? "可以关闭此窗口并开始使用 Agent。" : "未保存配置，已返回 Agent。", S?.configured ? "success" : "");
   setTimeout(() => { try { window.close(); } catch (e) {} }, 180);
 }
 document.querySelectorAll("#captureMode button").forEach(b => b.addEventListener("click", () => {
@@ -553,16 +611,15 @@ $("openProfile").addEventListener("click", () => {
   } else void switchProfile(name);
 });
 $("closeBtn").addEventListener("click", closeWindow);
-window.addEventListener("beforeunload", () => {
-  if (!S) return;
-  try { navigator.sendBeacon("/api/close?token=" + encodeURIComponent(TOKEN) + "&applied=" + (FORM.applied ? "1" : "0")); } catch (e) {}
-});
+if (PERSISTENT) setInterval(() => { if (!document.hidden) void refreshConnection(); }, 30000);
 (async () => {
   try {
-    const res = await api("state");
+    const profile = new URLSearchParams(window.location.search).get("profile");
+    const res = await api(profile ? "state?profile=" + encodeURIComponent(profile) : "state");
     S = res; hydrate();
   } catch (e) {
-    $("msg").className = "msg show error"; $("msg").textContent = "无法读取本机配置：" + e.message;
+    $("startupError").hidden = false;
+    $("startupError").textContent = PERSISTENT ? "请在终端运行 te ui，以打开这台电脑的设置。" : "无法读取本机配置：" + e.message;
   }
 })();
 </script>

@@ -168,6 +168,10 @@ def test_prefilled_package_joins_separate_tenant_without_typing_key(monkeypatch,
     assert any("workflow-fde" in message for message in result["skill_aliases"])
     assert register.call_args.kwargs["new_member"] is True
     assert register.call_args.kwargs["password"] == passwords["account_password"]
+    installed_state = ui._settings_state(args.profile, SimpleNamespace())
+    assert installed_state["configured"] and "bundled_tenant" not in installed_state
+    assert installed_state["connection"]["tenant_name"] == "FDE Team"
+    assert installed_state["connection"]["user_id"] == "bob"
     ui.API.assert_called_once_with("https://te.example", "fde", token="tevt_bundled", certificate="pinned-cert")
     configure.discovery.pinned_certificate.assert_called_once_with("https://te.example", "a" * 64)
     assert read_json(profile_key("fde") / "credential.json") == {"token": "tevt_bundled"}
@@ -260,6 +264,7 @@ def test_local_settings_server_requires_token_and_returns_result(monkeypatch, tm
     monkeypatch.setattr(ui, "apply_payload", lambda profile, payload, args, start_worker=None: {
         "configured": True, "profile": profile, "runtimes": ["codex", "claude-code"],
         "completion_setup": {"instruction": "agent-only"}})
+    monkeypatch.setattr(ui, "start_local_settings", lambda profile: f"http://127.0.0.1:17643/?profile={profile}")
     opened = {}
 
     def fake_open(url, new=2):
@@ -294,6 +299,7 @@ def test_local_settings_server_requires_token_and_returns_result(monkeypatch, tm
             state = json.loads(response.read())
             assert state["ok"] is True and state["state"]["profile"] == "second"
             assert "completion_setup" not in state["result"]
+            assert state["local_page"] == "http://127.0.0.1:17643/?profile=second"
         request = urllib.request.Request(origin + "/api/close", data=b"{}", method="POST",
                                          headers={"X-TE-Token": token, "Content-Type": "application/json"})
         with opener.open(request, timeout=5) as response:
@@ -305,6 +311,37 @@ def test_local_settings_server_requires_token_and_returns_result(monkeypatch, tm
     assert result["profile"] == "second"
     assert result["completion_setup"]["instruction"] == "agent-only"
     assert "token=" in opened["url"]
+
+
+def test_persistent_settings_address_requires_pairing_and_stays_open(monkeypatch, tmp_path):
+    monkeypatch.setenv("TEAMEVOLVER_CLIENT_HOME", str(tmp_path))
+    token = ui._settings_token()
+    assert ui._settings_token() == token
+    handler = ui._handler_factory("default", SimpleNamespace(), token, None, {}, None, persistent=True)
+    with ui.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        base = f"http://127.0.0.1:{server.server_port}"
+        credentials = {"X-TE-Token": token}
+        try:
+            with opener.open(base, timeout=2) as response:
+                assert token.encode() not in response.read()
+            for request in (
+                urllib.request.Request(base + "/api/state"),
+                urllib.request.Request(base + "/api/state", headers={**credentials, "Host": "untrusted.invalid"}),
+                urllib.request.Request(base + "/api/state", headers={**credentials, "Origin": "https://other.test"}),
+                urllib.request.Request(base + "/api/close", data=b"{}", headers=credentials),
+            ):
+                with pytest.raises(urllib.error.HTTPError) as err:
+                    opener.open(request, timeout=2)
+                assert err.value.code == 403
+            monkeypatch.setattr(ui, "LOCAL_PORT", server.server_port)
+            assert ui._settings_running(token)
+            assert not ui._settings_running("incorrect-token")
+        finally:
+            server.shutdown()
+            thread.join()
 
 
 def test_local_settings_server_cancel_returns_error(monkeypatch, tmp_path):

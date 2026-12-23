@@ -453,7 +453,7 @@ def register_agent_user(api, user_id, *, password="", runtimes=None, project="",
 
 def apply_profile(profile, previous, *, url, tenant, user_id, certificate, key, runtimes, features,
                   project, api, start_worker, tool_content=None, pull_team_skills=False, warnings=None,
-                  registration=None):
+                  registration=None, tenant_name=None):
     """Persist a validated profile, apply runtime hooks/scopes, and optionally start sync."""
     if not runtimes or any(runtime not in RUNTIME_KEYS for runtime in runtimes) or len(set(runtimes)) != len(runtimes):
         raise ClientError("Select at least one valid coding Agent runtime")
@@ -468,6 +468,14 @@ def apply_profile(profile, previous, *, url, tenant, user_id, certificate, key, 
            "features": features, "configured_at": time.time()}
     if registration is not None:
         cfg["registration"] = registration
+    if tenant_name:
+        cfg["tenant_name"] = tenant_name
+    elif (url, tenant) != (previous.get("url"), previous.get("tenant")):
+        cfg.pop("tenant_name", None)
+    if project:
+        cfg["setup_project"] = str(project)
+    elif (url, tenant) != (previous.get("url"), previous.get("tenant")):
+        cfg.pop("setup_project", None)
     cfg.pop("expires_at", None)
     with capture.exclusive(base / "setup.lock", wait=True):
         current = read_json(base / "config.json", {}) or {}
@@ -827,7 +835,7 @@ def _run(args, prompts, *, start_worker):
         args.profile, previous, url=url, tenant=tenant, user_id=user_id, certificate=certificate,
         key=key, runtimes=runtimes, features=features, project=project, api=api,
         start_worker=start_worker, tool_content=tool_content, pull_team_skills=False, warnings=warnings,
-        registration=registration)
+        registration=registration, tenant_name=(package_config.member_package(args, previous) or {}).get("tenant_name"))
 
     if skill_dests:
         pulled = None

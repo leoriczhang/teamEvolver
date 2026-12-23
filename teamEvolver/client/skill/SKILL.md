@@ -40,6 +40,9 @@ running setup.
    current repository. The command opens a local browser settings window on
    `127.0.0.1` and a one-time local URL; also print the URL so the user can
    open it if the browser does not open automatically.
+   After saving, **打开本机设置** opens the fixed local page at
+   `http://127.0.0.1:17643/`. Run `te ui` to reopen it or start it again after a
+   computer restart.
 2. With a tenant package from the administrator, the window shows the team name
    and already has its connection details. Users with an account choose
    **使用已有账号** and enter their Agent user ID and password. Users without an
