@@ -11,4 +11,5 @@ Use the exact product mark from the vendor's brand resources, official product s
 | `hermes-agent.png` | [Hermes Agent homepage](https://hermes-agent.nousresearch.com/) icon, hosted by [Nous Research](https://web-assets.nousresearch.com/marketing/a64b3742d9fa6204d535686cf77b389459b4bf64/assets/hermes-agent/icon.png) |
 | `pi-agent.svg` | [Pi official logo for light backgrounds](https://pi.dev/logo-on-light.svg) |
 | `zcode.png` | [ZCode 4.2.1 Linux release](https://zcode.z.ai/en/changelog), `usr/share/icons/hicolor/64x64/apps/zcode.png` |
-| `kimi-code.png` | [Official `@moonshot-ai/kimi-code` 2.10.1 package](https://www.npmjs.com/package/@moonshot-ai/kimi-code/v/2.10.1), 64 px frame extracted from `web-dist/favicon.ico` |
+| `claude-code.svg` | Claude model mark (starburst); official icon at [claude.com/icon.png](https://claude.com/icon.png), vector path from [Simple Icons `claude`](https://cdn.jsdelivr.net/npm/simple-icons@latest/icons/claude.svg) |
+| `kimi-code.png` | Kimi model app icon from [kimi.com/pwa-192.png](https://www.kimi.com/pwa-192.png), resized to 128 px |

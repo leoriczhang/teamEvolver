@@ -29,7 +29,7 @@ const teConnectRuntimes: readonly (readonly [string, RuntimeMark])[] = [
   ["hermes-agent", { label: "Hermes Agent", logo: hermesLogo, tile: "bg-white ring-border" }],
   ["pi-agent", { label: "Pi Agent", logo: piLogo, tile: "bg-white ring-border" }],
   ["zcode", { label: "ZCode", logo: zcodeLogo }],
-  ["kimi-code", { label: "Kimi Code", logo: kimiCodeLogo }],
+  ["kimi-code", { label: "Kimi Code", logo: kimiCodeLogo, tile: "bg-white ring-border" }],
 ];
 
 export const teConnectRuntimeIds = teConnectRuntimes.map(([id]) => id);
