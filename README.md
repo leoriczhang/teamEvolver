@@ -26,7 +26,7 @@
 </p>
 
 <p align="center">
-  <img src="./docs/assets/readme/hero-en.gif" width="900" alt="Main story: multiple real interaction tasks trigger a Skill candidate, True Replay validates it, it is published, and the next session uses it right away">
+  <img src="./docs/assets/readme/hero-en-2x.gif" width="900" alt="Main story: multiple real interaction tasks trigger a Skill candidate, True Replay validates it, it is published, and the next session uses it right away">
 </p>
 
 <p align="center"><sub>Main story: one evolution loop in 12 seconds (multiple real interaction tasks → candidate → True Replay → publish &amp; feed back).</sub></p>
@@ -53,7 +53,7 @@
 </p>
 
 <p align="center">
-  <img src="./docs/assets/readme/onboarding-en.gif" width="900" alt="Deploy and connect in three sentences: ask your Agent to deploy TeamEvolver, share the te-connect Skill, and each teammate connects their Agents with one sentence">
+  <img src="./docs/assets/readme/onboarding-en-2x.gif" width="900" alt="Deploy and connect in three sentences: ask your Agent to deploy TeamEvolver, share the te-connect Skill, and each teammate connects their Agents with one sentence">
 </p>
 
 
@@ -76,7 +76,7 @@
 Most Agents start from zero every session: the same follow-up question, the same rework, again and again. TE does not train a new model or take over your Agent — it turns feedback from multiple real interaction tasks into reviewable Skill changes, validates them against past and present real tasks, and publishes by version.
 
 <p align="center">
-  <img src="./docs/assets/readme/why-en.gif" width="900" alt="Two-task comparison: without compounding every task starts from zero; with TE, feedback becomes a Skill version and the second task gets it right">
+  <img src="./docs/assets/readme/why-en-2x.gif" width="900" alt="Two-task comparison: without compounding every task starts from zero; with TE, feedback becomes a Skill version and the second task gets it right">
 </p>
 
 <p align="center"><sub>Why TE: turn a one-off correction into something the next task does by default.</sub></p>
@@ -100,7 +100,7 @@ Each round starts with session ingestion: forced analysis, grouping by reference
 Every change must answer two questions: did it fill the missing requirement, and did it keep what already passed? TE runs A/B on two sets of real cases: **candidate source cases** check improvement, **historical regression cases** check no regressions. Passing requires at least one source case improved and zero regressions across all selected cases; missing materials or undecidable results do not pass.
 
 <p align="center">
-  <img src="./docs/assets/readme/replay-en.gif" width="900" alt="True Replay A/B: baseline v41 misses the source, candidate v42 cites it while the regression case stays correct">
+  <img src="./docs/assets/readme/replay-en-2x.gif" width="900" alt="True Replay A/B: baseline v41 misses the source, candidate v42 cites it while the regression case stays correct">
 </p>
 
 <p align="center"><sub>True Replay: baseline and candidate side by side on the same case.</sub></p>
@@ -118,7 +118,7 @@ Every change must answer two questions: did it fill the missing requirement, and
 Memory stores facts, preferences and context; Skills describe reusable practices. TE stores personal and team Memory in OpenViking and records aggregation and changes; to compare the effect of a change, use **Memory Replay** to check Agent behavior under different snapshots.
 
 <p align="center">
-  <img src="./docs/assets/readme/memory-en.gif" width="900" alt="Agent Memory with OpenViking: personal and team Memory are stored, retrieved and cited by a task, and Memory Replay compares snapshots">
+  <img src="./docs/assets/readme/memory-en-2x.gif" width="900" alt="Agent Memory with OpenViking: personal and team Memory are stored, retrieved and cited by a task, and Memory Replay compares snapshots">
 </p>
 
 
@@ -140,10 +140,10 @@ One central API + Worker + PostgreSQL serves desktop CLI, cloud Managed Agents a
 The console lays out the same chain in four columns: Ingest & Analysis, Skill Evolution, Experience & Test Sets, Validation & Publishing. Click any LLM node to inspect and edit its Prompt and parameters.
 
 <p align="center">
-  <img src="./docs/assets/readme/console-en.png" width="900" alt="Console mockup: Skills evolution chain in four columns — Ingest & Analysis, Skill Evolution, Experience & Test Sets, Validation & Publishing">
+  <img src="./docs/assets/readme/console-en-real.png" width="900" alt="TeamEvolver console screenshot in English: Skills evolution chain in four columns — Ingest & Analysis, Skill evolution, Experience and test sets, Validation and publishing">
 </p>
 
-<p align="center"><sub>Console mockup · Skills evolution chain (English UI mockup; replace with a real screenshot once the console is localized). See the <a href="./docs/en/guides/03-console.md">console guide</a> for every page.</sub></p>
+<p align="center"><sub>Console screenshot · Skills evolution chain (English UI; switch 中文 / EN in the console header). See the <a href="./docs/en/guides/03-console.md">console guide</a> for every page.</sub></p>
 
 <a name="architecture"></a>
 ## Architecture: one control plane for every Agent

@@ -26,7 +26,7 @@
 </p>
 
 <p align="center">
-  <img src="./docs/assets/readme/hero-zh.gif" width="900" alt="主片：多个真实交互任务触发 Skill 候选，经真实回放验证后发布，下个会话直接用上新版本">
+  <img src="./docs/assets/readme/hero-zh-2x.gif" width="900" alt="主片：多个真实交互任务触发 Skill 候选，经真实回放验证后发布，下个会话直接用上新版本">
 </p>
 
 <p align="center"><sub>主片：12 秒看懂一轮进化闭环（多个真实交互任务 → 候选 → 真实回放 → 发布回流）。</sub></p>
@@ -53,7 +53,7 @@
 </p>
 
 <p align="center">
-  <img src="./docs/assets/readme/onboarding-zh.gif" width="900" alt="三句话完成部署与接入：一句话让 Agent 部署 TeamEvolver，下载 te-connect Skill 分享给团队成员，成员一句话接入自己的 Agent">
+  <img src="./docs/assets/readme/onboarding-zh-2x.gif" width="900" alt="三句话完成部署与接入：一句话让 Agent 部署 TeamEvolver，下载 te-connect Skill 分享给团队成员，成员一句话接入自己的 Agent">
 </p>
 
 
@@ -76,7 +76,7 @@
 多数 Agent 每次会话都从零开始：同一类追问、同一种返工，换个会话又出现。TE 不训练新模型，也不接管你的 Agent——它把多个真实交互任务里的反馈变成可审阅的 Skill 改动，再用过去和当前的真实任务验证，最后按版本发布。
 
 <p align="center">
-  <img src="./docs/assets/readme/why-zh.gif" width="900" alt="两轮任务对比：没有沉淀时每次任务都从零开始；有 TE 后反馈变成 Skill 版本，第二次直接做对">
+  <img src="./docs/assets/readme/why-zh-2x.gif" width="900" alt="两轮任务对比：没有沉淀时每次任务都从零开始；有 TE 后反馈变成 Skill 版本，第二次直接做对">
 </p>
 
 <p align="center"><sub>为什么是 TE：把一次性的纠正，变成下一次任务默认就会做的事。</sub></p>
@@ -100,7 +100,7 @@
 一次改动要同时回答两个问题：原来漏掉的要求补上了吗？过去已经合格的要求还保留吗？TE 用两组真实用例做 A/B：**候选来源用例**验改善，**历史回归用例**验不退化。至少一条来源用例改善、且所有选中用例无退化才算通过；缺材料或结果不可判定，不算通过。
 
 <p align="center">
-  <img src="./docs/assets/readme/replay-zh.gif" width="900" alt="真实回放 A/B：基线 v41 未附来源，候选 v42 补上来源，历史回归用例保持正确">
+  <img src="./docs/assets/readme/replay-zh-2x.gif" width="900" alt="真实回放 A/B：基线 v41 未附来源，候选 v42 补上来源，历史回归用例保持正确">
 </p>
 
 <p align="center"><sub>真实回放：基线与候选在同一用例上左右并排对照。</sub></p>
@@ -118,7 +118,7 @@
 Memory 保存事实、偏好与背景，Skill 描述可复用的做法。TE 通过 OpenViking 保存个人与团队 Memory，并记录聚合与变更；需要比较变更效果时，用 **Memory Replay** 检查不同快照下 Agent 的表现。
 
 <p align="center">
-  <img src="./docs/assets/readme/memory-zh.gif" width="900" alt="Agent Memory 与 OpenViking：个人与团队 Memory 存储、任务检索引用，并用 Memory Replay 对比不同快照下的表现">
+  <img src="./docs/assets/readme/memory-zh-2x.gif" width="900" alt="Agent Memory 与 OpenViking：个人与团队 Memory 存储、任务检索引用，并用 Memory Replay 对比不同快照下的表现">
 </p>
 
 
