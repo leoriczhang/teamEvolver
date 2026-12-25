@@ -12,6 +12,7 @@ import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState }
 import EvolutionBatch from "./EvolutionBatch";
 import EvolutionBlacklistControls, { BLACKLIST_STAGE } from "./EvolutionBlacklistControls";
 import "./promptStudio.css";
+import { groupLabel, kindLabel, nodeDescription, nodeLabel, scopeTexts, studioT, useStudioLang, type StudioLang } from "./promptStudioI18n";
 
 const KIND_LABEL: Record<PipelineNode["kind"], string> = {
   io: "IO",
@@ -126,6 +127,7 @@ export default function PromptStudioView({
   centralizedSettings?: boolean;
 }) {
   const isAdmin = user?.role === "admin";
+  const [lang, changeLang] = useStudioLang();
   const [graph, setGraph] = useState<PipelineGraph | null>(null);
   const [prompts, setPrompts] = useState<PromptSummary[]>([]);
   const [selectedId, setSelectedId] = useState<string>("");
@@ -161,7 +163,7 @@ export default function PromptStudioView({
   });
   const [simNode, setSimNode] = useState("");
   const [simDone, setSimDone] = useState<string[]>([]);
-  const [simStatus, setSimStatus] = useState("待运行 · 点击「模拟运行」看闭环");
+  const [simStatus, setSimStatus] = useState<{ kind: "idle" | "changed" | "running" | "done"; index?: number; total?: number; nodeId?: string }>({ kind: "idle" });
   const [simRunning, setSimRunning] = useState(false);
   const simTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const loaded = useRef(false);
@@ -233,7 +235,7 @@ export default function PromptStudioView({
       } else {
         setSessions([]);
         toastErr(
-          "加载测试 Session 失败",
+          studioT(lang, "加载测试 Session 失败"),
           sessionsResult.reason?.message || String(sessionsResult.reason),
         );
       }
@@ -245,7 +247,7 @@ export default function PromptStudioView({
         setProcessSettings(null);
         setSavedProcessSettings("");
         toastErr(
-          "加载进化过程参数失败",
+          studioT(lang, "加载进化过程参数失败"),
           processResult.reason?.message || String(processResult.reason),
         );
       }
@@ -325,14 +327,14 @@ export default function PromptStudioView({
         temperature: Number(d.temperature ?? d.default_temperature ?? 0.3),
         max_tokens: Number(d.max_tokens || d.default_max_tokens || DEFAULT_MODEL_OUTPUT_TOKENS),
       });
-      toastOk("阶段配置已保存并生效", centralizedSettings ? undefined : "Prompt、模型和过程参数已同步更新");
+      toastOk(studioT(lang, "阶段配置已保存并生效"), centralizedSettings ? undefined : "Prompt, model and process parameters updated");
       // Refresh list so the override badge updates.
       const p = await api<{ prompts: PromptSummary[] }>("/api/skill-evolution/prompts");
       setPrompts(p.prompts || []);
       const g = await api<PipelineGraph>("/api/skill-evolution/pipeline");
       setGraph(g);
     } catch (e: any) {
-      toastErr("保存 prompt 失败", e.message);
+      toastErr(studioT(lang, "保存 prompt 失败"), e.message);
     } finally {
       setSaving(false);
     }
@@ -356,9 +358,9 @@ export default function PromptStudioView({
         setSavedProcessSettings(JSON.stringify({ ...previous, revision: d.revision }));
         setProcessSettings(p => p && { ...p, revision: d.revision });
       }
-      toastOk("版本名称已保存", `v${d.active_version} · ${name}`);
+      toastOk(studioT(lang, "版本名称已保存"), `v${d.active_version} · ${name}`);
     } catch (e: any) {
-      toastErr("版本改名失败", e.message);
+      toastErr(studioT(lang, "版本改名失败"), e.message);
     } finally {
       setSaving(false);
     }
@@ -391,13 +393,13 @@ export default function PromptStudioView({
         setProcessSettings(savedProcess);
         setSavedProcessSettings(JSON.stringify(savedProcess));
       }
-      toastOk(resetSettings ? "已恢复阶段默认配置" : "已切换生效版本", detail.label);
+      toastOk(studioT(lang, resetSettings ? "已恢复阶段默认配置" : "已切换生效版本"), nodeLabel({ id: detail.id, label: detail.label }, lang));
       const p = await api<{ prompts: PromptSummary[] }>("/api/skill-evolution/prompts");
       setPrompts(p.prompts || []);
       const g = await api<PipelineGraph>("/api/skill-evolution/pipeline");
       setGraph(g);
     } catch (e: any) {
-      toastErr("切换失败，请重新载入阶段后重试", e.message);
+      toastErr(studioT(lang, "切换失败，请重新载入阶段后重试"), e.message);
     } finally {
       setSaving(false);
     }
@@ -406,7 +408,7 @@ export default function PromptStudioView({
   async function runTest() {
     if (!detail) return;
     if (!testSession) {
-      toastErr("无法测试", "请先选择一个会话作为测试输入");
+      toastErr(studioT(lang, "无法测试"), studioT(lang, "请先选择一个会话作为测试输入"));
       return;
     }
     setTesting(true);
@@ -418,9 +420,9 @@ export default function PromptStudioView({
         body: JSON.stringify({ session_id: testSession, prompt: draft }),
       });
       setTestResult(result);
-      toastOk("测试完成", "已返回真实的 system / user / 输出");
+      toastOk(studioT(lang, "测试完成"), studioT(lang, "已返回真实的 system / user / 输出"));
     } catch (e: any) {
-      toastErr("prompt 测试失败", e.message);
+      toastErr(studioT(lang, "prompt 测试失败"), e.message);
     } finally {
       setTesting(false);
     }
@@ -429,7 +431,7 @@ export default function PromptStudioView({
   function toggleBranch(scope: BranchScope) {
     setBranchFocus(prev => ({ ...prev, [scope]: !prev[scope] }));
     if (!simRunning) {
-      setSimStatus("分支视图已调整 · 点击「模拟运行」按新路径演示");
+      setSimStatus({ kind: "changed" });
     }
   }
 
@@ -451,13 +453,12 @@ export default function PromptStudioView({
       if (index >= path.length) {
         setSimNode("");
         setSimRunning(false);
-        setSimStatus("闭环完成 · 已发布并等待下一批会话回流");
+        setSimStatus({ kind: "done" });
         return;
       }
       const id = path[index];
-      const node = graph.nodes.find((n) => n.id === id);
       setSimNode(id);
-      setSimStatus(`执行中 ${index + 1}/${path.length} · ${node?.label || id}`);
+      setSimStatus({ kind: "running", index: index + 1, total: path.length, nodeId: id });
       if (index > 0) {
         setSimDone((prev) => [...prev, path[index - 1]]);
       }
@@ -487,6 +488,7 @@ export default function PromptStudioView({
   const dirty = processDirty || promptDirty;
   const detailScope = scopeOfStage(detail?.id || "");
   const detailScopeMeta = SCOPE_META[detailScope];
+  const detailScopeText = scopeTexts(detailScope, lang, detailScopeMeta);
 
   const promptGroups = useMemo(() => {
     const buckets = new Map<ScopeKey, PromptSummary[]>();
@@ -497,54 +499,74 @@ export default function PromptStudioView({
       buckets.set(scope, list);
     }
     return PROMPT_GROUP_ORDER
-      .map((scope) => ({ scope, label: PROMPT_GROUP_LABEL[scope], items: buckets.get(scope) || [] }))
+      .map((scope) => ({ scope, label: groupLabel(scope, lang, PROMPT_GROUP_LABEL[scope]), items: buckets.get(scope) || [] }))
       .filter((group) => group.items.length > 0);
-  }, [prompts]);
+  }, [prompts, lang]);
 
   const enabledBranches = BRANCH_SCOPES.filter((scope) => branchFocus[scope]).length;
+
+  const simStatusText = simStatus.kind === "idle"
+    ? studioT(lang, "待运行 · 点击「模拟运行」看闭环")
+    : simStatus.kind === "changed"
+      ? studioT(lang, "分支视图已调整 · 点击「模拟运行」按新路径演示")
+      : simStatus.kind === "done"
+        ? studioT(lang, "闭环完成 · 已发布并等待下一批会话回流")
+        : (() => {
+            const n = graph?.nodes.find(x => x.id === simStatus.nodeId);
+            const label = n ? nodeLabel(n, lang) : (simStatus.nodeId || "");
+            return lang === "en"
+              ? `Running ${simStatus.index}/${simStatus.total} · ${label}`
+              : `执行中 ${simStatus.index}/${simStatus.total} · ${label}`;
+          })();
 
   return (
     <div className="workspace-page">
       <div className="ps-stack">
-        <section className="ps-glass ps-pipeline" aria-label="Skills 自进化链路">
+        <section className="ps-glass ps-pipeline" aria-label={studioT(lang, "Skills 自进化链路")}>
           <div className="ps-panel-head">
             <div>
-              <h2>Skills 自进化链路</h2>
+              <h2>{studioT(lang, "Skills 自进化链路")}</h2>
               <div className="ps-panel-sub">
-                从会话入库到发布回流的完整闭环：每个色框代表一个作用域，可单独聚焦；点击任意 LLM 节点直接编辑该阶段的 Prompt 与参数。
+                {studioT(lang, "从会话入库到发布回流的完整闭环：每个色框代表一个作用域，可单独聚焦；点击任意 LLM 节点直接编辑该阶段的 Prompt 与参数。")}
               </div>
             </div>
             <div className="ps-panel-tools">
-              <span className="ps-sim-status">{simStatus}</span>
+              <span className="ps-sim-status">{simStatusText}</span>
+              <span className="ps-lang-toggle" role="group" aria-label="Language">
+                <button type="button" className={lang === "zh" ? "on" : ""} onClick={() => changeLang("zh")}>中文</button>
+                <button type="button" className={lang === "en" ? "on" : ""} onClick={() => changeLang("en")}>EN</button>
+              </span>
               <Button
                 variant="ghost"
                 size="sm"
                 onClick={() => { refresh(); if (selectedId) loadDetail(selectedId); setPreviewRevision(v => v + 1); }}
                 disabled={loading || saving}
               >
-                刷新
+                {studioT(lang, "刷新")}
               </Button>
               <Button size="sm" onClick={simulate} disabled={!graph?.nodes?.length || simRunning}>
-                {simRunning ? "运行中…" : "模拟运行"}
+                {simRunning ? studioT(lang, "运行中…") : studioT(lang, "模拟运行")}
               </Button>
             </div>
           </div>
 
           <div className="ps-legend">
-            <span className="ps-legend-title">作用域</span>
+            <span className="ps-legend-title">{studioT(lang, "作用域")}</span>
             {(Object.keys(SCOPE_META) as ScopeKey[]).filter((key) => key !== "other").map((key) => (
               <span key={key} className="ps-lg">
                 <span className="ps-swatch" style={{ background: SCOPE_META[key].color }} />
-                {SCOPE_META[key].name.replace(/分支$/, "")}
+                {scopeTexts(key, lang, SCOPE_META[key]).short}
               </span>
             ))}
             <span style={{ width: 1, height: 16, background: "rgba(95,124,163,.2)" }} />
-            <span className="ps-legend-title">节点类型</span>
+            <span className="ps-legend-title">{studioT(lang, "节点类型")}</span>
             {(["llm", "logic", "gate", "io"] as const).map((kind) => (
-              <span key={kind} className={`ps-kind ${kind}`}>{KIND_LABEL[kind]}</span>
+              <span key={kind} className={`ps-kind ${kind}`}>{kindLabel(kind, lang, KIND_LABEL[kind])}</span>
             ))}
             <span className="ps-chip accent" style={{ marginLeft: "auto" }}>
-              已启用分支 {enabledBranches}/3 · 仅影响链路聚焦与模拟路径
+              {lang === "en"
+                ? `${enabledBranches}/3 branches enabled · affects focus & simulation path only`
+                : `已启用分支 ${enabledBranches}/3 · 仅影响链路聚焦与模拟路径`}
             </span>
           </div>
 
@@ -565,6 +587,7 @@ export default function PromptStudioView({
             onToggleBranch={toggleBranch}
             simNode={simNode}
             simDone={simDone}
+            lang={lang}
           />
 
           <div className="ps-loopback">
@@ -573,22 +596,22 @@ export default function PromptStudioView({
               <path d="M108 4l8 4-8 4" />
             </svg>
             <div>
-              <div className="ps-loop-title">发布回流 · 闭环</div>
-              <div className="ps-loop-sub">发布后的 Skill 新版本成为下一轮基线；后续会话继续入库、分析，进入下一轮进化。</div>
+              <div className="ps-loop-title">{studioT(lang, "发布回流 · 闭环")}</div>
+              <div className="ps-loop-sub">{studioT(lang, "发布后的 Skill 新版本成为下一轮基线；后续会话继续入库、分析，进入下一轮进化。")}</div>
             </div>
             <div className="ps-loop-right">
-              <span className="ps-chip good"><span className="ps-dot" />发布即更新线上版本</span>
-              <span className="ps-chip">回放记录可追溯</span>
+              <span className="ps-chip good"><span className="ps-dot" />{studioT(lang, "发布即更新线上版本")}</span>
+              <span className="ps-chip">{studioT(lang, "回放记录可追溯")}</span>
             </div>
           </div>
         </section>
 
         <div className="ps-workspace">
           {/* ---- Prompt list ---- */}
-          <aside className="ps-glass ps-list" aria-label="可编辑 Prompt">
+          <aside className="ps-glass ps-list" aria-label={studioT(lang, "可编辑 Prompt")}>
             <div className="ps-list-head">
-              <b>可编辑 Prompt</b>
-              <span className="ps-chip accent">{prompts.length} 个</span>
+              <b>{studioT(lang, "可编辑 Prompt")}</b>
+              <span className="ps-chip accent">{lang === "en" ? `${prompts.length}` : `${prompts.length} 个`}</span>
             </div>
             <div className="ps-list-body">
               {promptGroups.map((group) => (
@@ -602,22 +625,22 @@ export default function PromptStudioView({
                       className={cn("ps-item", selectedId === p.id && "active")}
                     >
                       <span className="ps-item-dot" style={{ background: SCOPE_META[group.scope].color }} />
-                      <span className="name">{p.label}</span>
-                      {(p.overridden || p.settings_overridden) && <span className="tag">已改</span>}
+                      <span className="name">{nodeLabel({ id: p.id, label: p.label }, lang)}</span>
+                      {(p.overridden || p.settings_overridden) && <span className="tag">{studioT(lang, "已改")}</span>}
                     </button>
                   ))}
                 </div>
               ))}
-              {!prompts.length && <Empty>暂无 prompt。</Empty>}
+              {!prompts.length && <Empty>{studioT(lang, "暂无 prompt。")}</Empty>}
             </div>
             <div className="ps-list-foot">
-              <div className="font-bold text-muted-foreground">测试数据源</div>
+              <div className="font-bold text-muted-foreground">{studioT(lang, "测试数据源")}</div>
               <select
-                aria-label="测试数据源"
+                aria-label={studioT(lang, "测试数据源")}
                 value={testSession}
                 onChange={(event) => setTestSession(event.target.value)}
               >
-                <option value="">选择真实 Session</option>
+                <option value="">{studioT(lang, "选择真实 Session")}</option>
                 {sessions.map((session) => (
                   <option key={session.session_id} value={session.session_id}>
                     {(session.title || session.session_id).slice(0, 32)}
@@ -625,7 +648,7 @@ export default function PromptStudioView({
                 ))}
               </select>
               {testSession && (
-                <div style={{ marginTop: 6 }}>当前阶段测试会使用该 Session 构造真实 User Message。</div>
+                <div style={{ marginTop: 6 }}>{studioT(lang, "当前阶段测试会使用该 Session 构造真实 User Message。")}</div>
               )}
             </div>
           </aside>
@@ -634,8 +657,8 @@ export default function PromptStudioView({
           <div className="ps-stack">
             {!detail ? (
               <section className="ps-glass">
-                <div className="ps-list-head"><b>Prompt 编辑器</b></div>
-                <div className="ps-empty">选择左侧一个 prompt 开始查看与编辑。</div>
+                <div className="ps-list-head"><b>{studioT(lang, "Prompt 编辑器")}</b></div>
+                <div className="ps-empty">{studioT(lang, "选择左侧一个 prompt 开始查看与编辑。")}</div>
               </section>
             ) : (
               <>
@@ -643,33 +666,33 @@ export default function PromptStudioView({
                   <div className="ps-editor-head">
                     <div>
                       <div className="ps-title-row">
-                        <h2>{detail.label}</h2>
+                        <h2>{nodeLabel({ id: detail.id, label: detail.label }, lang)}</h2>
                         {detail.overridden || detail.settings_overridden
-                          ? <span className="ps-chip warn">自定义</span>
-                          : <span className="ps-chip gray">默认</span>}
-                        {dirty && <span className="ps-chip blue">未保存</span>}
+                          ? <span className="ps-chip warn">{studioT(lang, "自定义")}</span>
+                          : <span className="ps-chip gray">{studioT(lang, "默认")}</span>}
+                        {dirty && <span className="ps-chip blue">{studioT(lang, "未保存")}</span>}
                         <span className="ps-scope-chip" style={{ "--c": detailScopeMeta.color } as CSSProperties}>
                           <span className="ps-scope-dot" />
-                          {detailScopeMeta.name}
+                          {detailScopeText.name}
                         </span>
                       </div>
-                      <div className="ps-editor-desc">{detail.description}</div>
+                      <div className="ps-editor-desc">{nodeDescription({ id: detail.id, label: detail.label, description: detail.description }, lang)}</div>
                     </div>
                     <div className="ps-editor-actions">
                       <Button variant="ghost" size="sm" onClick={() => setTab((v) => (v === "diff" ? "text" : "diff"))}>
-                        {tab === "diff" ? "返回编辑" : "对照默认"}
+                        {tab === "diff" ? studioT(lang, "返回编辑") : studioT(lang, "对照默认")}
                       </Button>
                       {!centralizedSettings && detail.settings_overridden && (
                         <Button variant="outline" size="sm" onClick={() => switchVersion(true)} disabled={!isAdmin || saving || dirty || inlineName !== null}>
-                          恢复该阶段默认文本和模型设置
+                          {studioT(lang, "恢复该阶段默认文本和模型设置")}
                         </Button>
                       )}
                       <div className="grid gap-1">
                         <div className="flex flex-wrap items-center gap-2">
                           {isAdmin && (
-                            <label className="flex items-center gap-2 text-xs">版本名称
+                            <label className="flex items-center gap-2 text-xs">{studioT(lang, "版本名称")}
                               <input
-                                aria-label="版本名称"
+                                aria-label={studioT(lang, "版本名称")}
                                 maxLength={100}
                                 value={versionName ?? defaultName}
                                 placeholder={defaultName}
@@ -680,14 +703,16 @@ export default function PromptStudioView({
                             </label>
                           )}
                           <Button size="sm" onClick={save} disabled={!isAdmin || saving || !dirty || inlineName !== null}>
-                            {saving ? "保存中…" : detail.id === BLACKLIST_STAGE ? "保存并选用版本" : "保存并生效"}
+                            {saving ? studioT(lang, "保存中…") : studioT(lang, detail.id === BLACKLIST_STAGE ? "保存并选用版本" : "保存并生效")}
                           </Button>
                         </div>
                         {isAdmin && (
                           <span className="text-xs text-muted-foreground">
-                            {bodyChanged ? `将创建 v${nextVersion} · ${resolvedName}`
-                              : renaming ? `仅重命名 v${detail.active_version}，不创建新版`
-                                : `修改正文将创建 v${nextVersion}，默认名称：${today}`}
+                            {bodyChanged
+                              ? (lang === "en" ? `Creates v${nextVersion} · ${resolvedName}` : `将创建 v${nextVersion} · ${resolvedName}`)
+                              : renaming
+                                ? (lang === "en" ? `Renames v${detail.active_version} only; no new version` : `仅重命名 v${detail.active_version}，不创建新版`)
+                                : (lang === "en" ? `Editing text creates v${nextVersion}; default name: ${today}` : `修改正文将创建 v${nextVersion}，默认名称：${today}`)}
                           </span>
                         )}
                       </div>
@@ -696,36 +721,36 @@ export default function PromptStudioView({
 
                   <div className="ps-versionbar">
                     <div className="ps-version-row">
-                      <span>{detail.id === BLACKLIST_STAGE ? "当前选用版本：" : "当前生效版本："}</span>
+                      <span>{studioT(lang, detail.id === BLACKLIST_STAGE ? "当前选用版本：" : "当前生效版本：")}</span>
                       {detail.active_version ? <>
                         <strong>v{detail.active_version} ·</strong>
                         {!isAdmin ? <strong>{activeName}</strong> : inlineName === null ?
-                          <button type="button" title="修改当前版本名称" disabled={saving}
+                          <button type="button" title={studioT(lang, "修改当前版本名称")} disabled={saving}
                             className="ps-linkbtn"
                             onClick={() => setInlineName(activeName ?? "")}>{activeName}</button> :
                           <form className="flex flex-wrap items-center gap-2"
                             onSubmit={e => { e.preventDefault(); void renameActive(); }}>
-                            <input aria-label="当前生效版本名称" autoFocus maxLength={100} disabled={saving}
+                            <input aria-label={studioT(lang, "当前生效版本名称")} autoFocus maxLength={100} disabled={saving}
                               className="h-8 w-40 rounded-md border bg-background px-2"
                               value={inlineName} onFocus={e => e.target.select()} onChange={e => setInlineName(e.target.value)}
                               onKeyDown={e => { if (e.key === "Escape" && !e.nativeEvent.isComposing) setInlineName(null); }} />
-                            <Button type="submit" size="sm" disabled={saving || !inlineName.trim() || inlineName.trim() === activeName}>保存名称</Button>
-                            <Button type="button" size="sm" variant="ghost" disabled={saving} onClick={() => setInlineName(null)}>取消</Button>
+                            <Button type="submit" size="sm" disabled={saving || !inlineName.trim() || inlineName.trim() === activeName}>{studioT(lang, "保存名称")}</Button>
+                            <Button type="button" size="sm" variant="ghost" disabled={saving} onClick={() => setInlineName(null)}>{studioT(lang, "取消")}</Button>
                           </form>}
-                      </> : <strong>内置默认</strong>}
+                      </> : <strong>{studioT(lang, "内置默认")}</strong>}
                     </div>
                     <div className="ps-version-row">
-                      <label className="flex items-center gap-1.5">查看版本
-                        <select aria-label="查看版本" value={previewVersion}
+                      <label className="flex items-center gap-1.5">{studioT(lang, "查看版本")}
+                        <select aria-label={studioT(lang, "查看版本")} value={previewVersion}
                           onChange={e => setPreviewVersion(Number(e.target.value))}>
-                          <option value={0}>内置默认（随系统升级更新）</option>
+                          <option value={0}>{studioT(lang, "内置默认（随系统升级更新）")}</option>
                           {detail.versions?.map(v => <option key={v.version} value={v.version}>v{v.version} · {v.name}</option>)}
                         </select>
                       </label>
                       <Button size="sm" variant="outline" disabled={!isAdmin || saving || dirty || inlineName !== null || previewVersion === detail.active_version}
-                        onClick={() => switchVersion()}>{previewVersion ? "使用此版本" : "使用内置默认"}</Button>
+                        onClick={() => switchVersion()}>{studioT(lang, previewVersion ? "使用此版本" : "使用内置默认")}</Button>
                       {previewVersion !== detail.active_version && (
-                        <span className="ps-preview-note">仅预览。切换只影响新任务；编辑区仍是当前生效版本。</span>
+                        <span className="ps-preview-note">{studioT(lang, "仅预览。切换只影响新任务；编辑区仍是当前生效版本。")}</span>
                       )}
                     </div>
                     {previewVersion !== detail.active_version && (
@@ -743,7 +768,7 @@ export default function PromptStudioView({
                     ] as const).map(([key, label]) => (
                       <button key={key} type="button" role="tab" aria-selected={tab === key}
                         className="ps-tab" onClick={() => setTab(key)}>
-                        {label}
+                        {studioT(lang, label)}
                       </button>
                     ))}
                   </div>
@@ -767,18 +792,18 @@ export default function PromptStudioView({
                           />
                         )}
                         {!isAdmin && (
-                          <div className="ps-note">当前账号不是管理员，只能查看 prompt，无法保存或测试。</div>
+                          <div className="ps-note">{studioT(lang, "当前账号不是管理员，只能查看 prompt，无法保存或测试。")}</div>
                         )}
                         {detail.entity_reference_addendum && (
-                          <section aria-label="实体引用规则" className="ps-entity">
-                            <h3>实体引用规则（运行时自动附加）</h3>
+                          <section aria-label={studioT(lang, "实体引用规则")} className="ps-entity">
+                            <h3>{studioT(lang, "实体引用规则（运行时自动附加）")}</h3>
                             <pre>{detail.entity_reference_addendum}</pre>
                           </section>
                         )}
                         <div>
                           <div className="ps-field-label">
-                            <span>{detail.id === BLACKLIST_STAGE ? "共享提示词（可编辑）" : "当前 System Prompt（可编辑）"}</span>
-                            <span className="hint">支持 Markdown 结构；变量用 <span className="mono">{"{}"}</span> 占位</span>
+                            <span>{studioT(lang, detail.id === BLACKLIST_STAGE ? "共享提示词（可编辑）" : "当前 System Prompt（可编辑）")}</span>
+                            <span className="hint">{studioT(lang, "支持 Markdown 结构；变量用")} <span className="mono">{"{}"}</span> {studioT(lang, "占位")}</span>
                           </div>
                           <textarea
                             aria-label="System Prompt"
@@ -790,8 +815,8 @@ export default function PromptStudioView({
                             className="ps-textarea"
                           />
                           <div className="ps-var-row">
-                            <span className="ps-var-label">{draft.length} 字符</span>
-                            {!!detail.variables?.length && <span className="ps-var-label">· 输入变量</span>}
+                            <span className="ps-var-label">{lang === "en" ? `${draft.length} chars` : `${draft.length} 字符`}</span>
+                            {!!detail.variables?.length && <span className="ps-var-label">{studioT(lang, "· 输入变量")}</span>}
                             {detail.variables?.map((v) => (
                               <span key={v} className="ps-var">{v}</span>
                             ))}
@@ -802,20 +827,20 @@ export default function PromptStudioView({
                             <Pill tone="gray">temperature {detail.temperature}</Pill>
                             <Pill tone="gray">max tokens {detail.max_tokens}</Pill>
                             <Pill tone={detail.model ? "blue" : "gray"}>
-                              {detail.model || "继承租户默认模型"}
+                              {detail.model || studioT(lang, "继承租户默认模型")}
                             </Pill>
                             <Pill tone={detail.api_key_present ? "green" : "gray"}>
-                              {detail.api_key_present ? "独立 Key" : "继承租户 Key"}
+                              {detail.api_key_present ? studioT(lang, "独立 Key") : studioT(lang, "继承租户 Key")}
                             </Pill>
                             <Pill tone="gray">
                               {detail.module}.{detail.symbol}
                             </Pill>
-                            {detail.injects_shared_blocks && <Pill tone="purple">支持共享块 __…__</Pill>}
+                            {detail.injects_shared_blocks && <Pill tone="purple">{studioT(lang, "支持共享块 __…__")}</Pill>}
                           </div>
                         )}
                         {["evolve_skill", "create_skill", "experience_auto", "experience_manual"].includes(detail.id) && detail.expanded_prompt && (
                           <details className="ps-details">
-                            <summary>查看拼装后的提示词</summary>
+                            <summary>{studioT(lang, "查看拼装后的提示词")}</summary>
                             <pre className="mono">{detail.expanded_prompt}</pre>
                           </details>
                         )}
@@ -826,17 +851,17 @@ export default function PromptStudioView({
                       <div className="ps-editor-block">
                         {centralizedSettings || detail.text_only ? (
                           <div className="ps-note">
-                            该阶段使用集中配置：模型与采样参数由租户统一管理，此处仅可查看与编辑 Prompt 正文。
+                            {studioT(lang, "该阶段使用集中配置：模型与采样参数由租户统一管理，此处仅可查看与编辑 Prompt 正文。")}
                           </div>
                         ) : (
                           <>
                             <div className="ps-grid2">
                               <label className="ps-field md:col-span-2">
-                                <span>阶段模型</span>
+                                <span>{studioT(lang, "阶段模型")}</span>
                                 <input
                                   value={runtimeDraft.model}
                                   disabled={!isAdmin}
-                                  placeholder="留空继承全局模型"
+                                  placeholder={studioT(lang, "留空继承全局模型")}
                                   onChange={(event) => setRuntimeDraft({ ...runtimeDraft, model: event.target.value })}
                                 />
                               </label>
@@ -845,17 +870,17 @@ export default function PromptStudioView({
                                 <input
                                   value={runtimeDraft.base_url}
                                   disabled={!isAdmin}
-                                  placeholder="留空继承租户默认 Base URL"
+                                  placeholder={studioT(lang, "留空继承租户默认 Base URL")}
                                   onChange={(event) => setRuntimeDraft({ ...runtimeDraft, base_url: event.target.value })}
                                 />
                               </label>
                               <div className="ps-field md:col-span-2">
-                                <span>API Key{detail.api_key_present ? "（已配置，留空保留）" : ""}</span>
+                                <span>API Key{detail.api_key_present ? studioT(lang, "（已配置，留空保留）") : ""}</span>
                                 <input
                                   type="password"
                                   value={runtimeDraft.api_key}
                                   disabled={!isAdmin || runtimeDraft.clear_api_key}
-                                  placeholder={detail.api_key_present ? "输入新值替换阶段 Key" : "留空继承租户默认 Key"}
+                                  placeholder={detail.api_key_present ? studioT(lang, "输入新值替换阶段 Key") : studioT(lang, "留空继承租户默认 Key")}
                                   onChange={(event) => setRuntimeDraft({ ...runtimeDraft, api_key: event.target.value })}
                                 />
                                 {isAdmin && detail.api_key_present && (
@@ -869,7 +894,7 @@ export default function PromptStudioView({
                                         clear_api_key: event.target.checked,
                                       })}
                                     />
-                                    清除阶段 Key，改为继承租户默认 Key
+                                    {studioT(lang, "清除阶段 Key，改为继承租户默认 Key")}
                                   </label>
                                 )}
                               </div>
@@ -886,7 +911,7 @@ export default function PromptStudioView({
                                 />
                               </label>
                               <label className="ps-field">
-                                <span>最大输出 Token</span>
+                                <span>{studioT(lang, "最大输出 Token")}</span>
                                 <input
                                   type="number"
                                   min="1"
@@ -897,7 +922,9 @@ export default function PromptStudioView({
                               </label>
                             </div>
                             <div className="ps-note">
-                              当前采样默认：{detail.default_temperature} temperature · {detail.default_max_tokens} max tokens。连接配置留空时逐项继承当前租户的默认模型。
+                              {lang === "en"
+                                ? `Current sampling defaults: ${detail.default_temperature} temperature · ${detail.default_max_tokens} max tokens. Empty connection fields inherit the tenant's default model per field.`
+                                : `当前采样默认：${detail.default_temperature} temperature · ${detail.default_max_tokens} max tokens。连接配置留空时逐项继承当前租户的默认模型。`}
                             </div>
                           </>
                         )}
@@ -913,13 +940,14 @@ export default function PromptStudioView({
                               settings={processSettings}
                               disabled={!isAdmin}
                               onChange={setProcessSettings}
+                              lang={lang}
                             />
                             <div className="ps-note">
-                              这些参数与当前 Prompt 属于同一阶段，点击「保存并生效」时一起持久化。链路图上的分支开关只控制视图聚焦与模拟路径；实际执行由触发方式与过程参数决定。
+                              {studioT(lang, "这些参数与当前 Prompt 属于同一阶段，点击「保存并生效」时一起持久化。链路图上的分支开关只控制视图聚焦与模拟路径；实际执行由触发方式与过程参数决定。")}
                             </div>
                           </>
                         ) : (
-                          <div className="ps-note">当前配置模式下没有可编辑的过程参数。</div>
+                          <div className="ps-note">{studioT(lang, "当前配置模式下没有可编辑的过程参数。")}</div>
                         )}
                       </div>
                     )}
@@ -928,23 +956,25 @@ export default function PromptStudioView({
                       <div className="ps-editor-block">
                         <div className="ps-diff-grid">
                           <div className="ps-diff-col">
-                            <h4>默认 Prompt</h4>
+                            <h4>{studioT(lang, "默认 Prompt")}</h4>
                             <pre>{detail.default_prompt}</pre>
                           </div>
                           <div className="ps-diff-col added">
-                            <h4>当前 Prompt（编辑区）</h4>
+                            <h4>{studioT(lang, "当前 Prompt（编辑区）")}</h4>
                             <pre>{draft}</pre>
                           </div>
                         </div>
                         <div className="ps-var-row">
-                          <span className="ps-var-label">默认 {detail.default_prompt.length} 字符 · 当前 {draft.length} 字符</span>
+                          <span className="ps-var-label">{lang === "en"
+                            ? `Default ${detail.default_prompt.length} chars · Current ${draft.length} chars`
+                            : `默认 ${detail.default_prompt.length} 字符 · 当前 ${draft.length} 字符`}</span>
                           <button
                             type="button"
                             className="ps-linkbtn"
                             onClick={() => setDraft(detail.default_prompt)}
                             disabled={!isAdmin}
                           >
-                            用默认覆盖编辑区
+                            {studioT(lang, "用默认覆盖编辑区")}
                           </button>
                         </div>
                       </div>
@@ -953,41 +983,41 @@ export default function PromptStudioView({
 
                   <div className="ps-editor-foot">
                     <div>
-                      {draft.length} 字符 · 阶段 ID：<span className="mono">{detail.id}</span> · 当前作用域：<b>{detailScopeMeta.name}</b>
+                      {lang === "en" ? `${draft.length} chars · Stage ID: ` : `${draft.length} 字符 · 阶段 ID：`}<span className="mono">{detail.id}</span>{lang === "en" ? " · Current scope: " : " · 当前作用域："}<b>{detailScopeText.name}</b>
                     </div>
                     <div className="ps-foot-right">
                       {detail.module && <span className="mono">{detail.module}.{detail.symbol}</span>}
-                      <span className="ps-chip">版本 v{detail.active_version || "默认"} · {activeName || "内置"}</span>
+                      <span className="ps-chip">{lang === "en" ? `Version v${detail.active_version || "default"} · ${activeName || "built-in"}` : `版本 v${detail.active_version || "默认"} · ${activeName || "内置"}`}</span>
                     </div>
                   </div>
                 </section>
 
                 {/* ---- Test panel ---- */}
                 {!detail.text_only && (
-                  <Panel title="测试运行（真实输入/输出，非黑盒）">
+                  <Panel title={studioT(lang, "测试运行（真实输入/输出，非黑盒）")}>
                     <div className="space-y-3 p-4">
                       <div className="flex flex-wrap items-center gap-2">
                         <Pill tone={testSession ? "blue" : "gray"}>
-                          {testSession ? "已从左侧选择测试数据" : "请在左侧选择测试数据"}
+                          {testSession ? studioT(lang, "已从左侧选择测试数据") : studioT(lang, "请在左侧选择测试数据")}
                         </Pill>
                         <Button size="sm" onClick={runTest} disabled={!isAdmin || testing || !testSession}>
-                          {testing ? "运行中…" : "用当前编辑内容测试"}
+                          {testing ? studioT(lang, "运行中…") : studioT(lang, "用当前编辑内容测试")}
                         </Button>
                         <span className="ml-auto text-[11px] text-muted-foreground">
-                          使用编辑区的 prompt（不必先保存）+ 所选会话，调用进化模型返回真实结果。
+                          {studioT(lang, "使用编辑区的 prompt（不必先保存）+ 所选会话，调用进化模型返回真实结果。")}
                         </span>
                       </div>
 
                       {testResult ? (
                         <div className="grid gap-3">
                           <div className="grid gap-3 lg:grid-cols-3">
-                            <IoBlock title="① System Prompt（实际下发）" body={testResult.system_prompt} />
-                            <IoBlock title="② User 消息（由会话构造）" body={testResult.user_message} />
-                            <IoBlock title="③ 模型输出" body={testResult.output} highlight />
+                            <IoBlock title={studioT(lang, "① System Prompt（实际下发）")} body={testResult.system_prompt} lang={lang} />
+                            <IoBlock title={studioT(lang, "② User 消息（由会话构造）")} body={testResult.user_message} lang={lang} />
+                            <IoBlock title={studioT(lang, "③ 模型输出")} body={testResult.output} highlight lang={lang} />
                           </div>
                           {testResult.rounds && testResult.rounds.length > 0 ? (
                             <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
-                              <span>循环轮次：</span>
+                              <span>{studioT(lang, "循环轮次：")}</span>
                               {testResult.rounds.map((r) => (
                                 <span
                                   key={r.round}
@@ -1001,7 +1031,7 @@ export default function PromptStudioView({
                           ) : null}
                         </div>
                       ) : (
-                        <Empty>选择会话后点击「测试」，即可看到该阶段实际的 system prompt、user 输入和模型输出。</Empty>
+                        <Empty>{studioT(lang, "选择会话后点击「测试」，即可看到该阶段实际的 system prompt、user 输入和模型输出。")}</Empty>
                       )}
                     </div>
                   </Panel>
@@ -1026,6 +1056,7 @@ function EvolutionPipeline({
   onToggleBranch,
   simNode,
   simDone,
+  lang,
 }: {
   graph: PipelineGraph | null;
   selectedPrompt: string;
@@ -1037,15 +1068,16 @@ function EvolutionPipeline({
   onToggleBranch: (scope: BranchScope) => void;
   simNode: string;
   simDone: string[];
+  lang: StudioLang;
 }) {
   if (loading && !graph) {
-    return <div className="ps-empty">链路加载中…</div>;
+    return <div className="ps-empty">{studioT(lang, "链路加载中…")}</div>;
   }
   if (error && !graph) {
-    return <div className="ps-empty">链路加载失败：{error}</div>;
+    return <div className="ps-empty">{lang === "en" ? `Failed to load pipeline: ${error}` : `链路加载失败：${error}`}</div>;
   }
   if (!graph?.nodes?.length) {
-    return <div className="ps-empty">暂无链路节点。</div>;
+    return <div className="ps-empty">{studioT(lang, "暂无链路节点。")}</div>;
   }
 
   const nodesByScope = new Map<ScopeKey, PipelineNode[]>();
@@ -1065,7 +1097,7 @@ function EvolutionPipeline({
     return nodes && (
       <ScopeBox scope={scope} nodes={nodes} selectedPrompt={selectedPrompt} onPick={onPick}
         processSettings={processSettings} branchFocus={branchFocus} onToggleBranch={onToggleBranch}
-        simNode={simNode} simDone={simDone} />
+        simNode={simNode} simDone={simDone} lang={lang} />
     );
   };
   return (
@@ -1074,17 +1106,17 @@ function EvolutionPipeline({
         <div className="ps-col">
           {renderScope("intake")}
           {nodesByScope.has("intake") && nodesByScope.has("group") && (
-            <FlowConnector label="分析完成" vertical />
+            <FlowConnector label={studioT(lang, "分析完成")} vertical />
           )}
           {renderScope("group")}
         </div>
       )}
-      {hasEntry && hasBranches && <FlowConnector label="按条件分流" />}
+      {hasEntry && hasBranches && <FlowConnector label={studioT(lang, "按条件分流")} />}
       {hasBranches && (
         <div
           className={cn("ps-branch-columns", hasSupporting && nodesByScope.has("skill") && "is-split")}
           role={hasParallel ? "group" : undefined}
-          aria-label={hasParallel ? "技能进化与测试集并行" : undefined}
+          aria-label={hasParallel ? studioT(lang, "技能进化与测试集并行") : undefined}
         >
           {renderScope("skill")}
           {hasSupporting && (
@@ -1098,7 +1130,7 @@ function EvolutionPipeline({
       )}
       {nodesByScope.has("publish") && (
         <>
-          {(hasEntry || hasBranches) && <FlowConnector label="验证或发布" />}
+          {(hasEntry || hasBranches) && <FlowConnector label={studioT(lang, "验证或发布")} />}
           <div className="ps-col">{renderScope("publish")}</div>
         </>
       )}
@@ -1127,6 +1159,7 @@ function ScopeBox({
   onToggleBranch,
   simNode,
   simDone,
+  lang,
 }: {
   scope: ScopeKey;
   nodes: PipelineNode[];
@@ -1137,28 +1170,30 @@ function ScopeBox({
   onToggleBranch: (scope: BranchScope) => void;
   simNode: string;
   simDone: string[];
+  lang: StudioLang;
 }) {
   const meta = SCOPE_META[scope];
+  const texts = scopeTexts(scope, lang, meta);
   const isBranch = !!meta.branch;
   const branchScope = isBranch ? (scope as BranchScope) : null;
   const enabled = branchScope ? branchFocus[branchScope] : true;
-  const status = scopeStatus(scope, processSettings);
+  const status = scopeStatus(scope, processSettings, lang);
 
   return (
     <div className={cn("ps-scope", !enabled && "off")} style={{ "--c": meta.color } as CSSProperties} data-scope={scope}>
       <div className={cn("ps-scope-head", isBranch && "is-branch")}>
-        <div className="ps-scope-name"><span className="ps-scope-dot" />{meta.name}</div>
-        <div className="ps-scope-text">{meta.text}</div>
+        <div className="ps-scope-name"><span className="ps-scope-dot" />{texts.name}</div>
+        <div className="ps-scope-text">{texts.text}</div>
         <div className="ps-scope-actions">
           {status && <span className="ps-scope-tag">{status}</span>}
-          <span className="ps-scope-tag">{meta.tag}</span>
+          <span className="ps-scope-tag">{texts.tag}</span>
         </div>
         {branchScope && (
           <button
             type="button"
             role="switch"
             aria-checked={enabled}
-            aria-label={`启用${meta.name}`}
+            aria-label={lang === "en" ? `Enable ${texts.name}` : `启用${meta.name}`}
             className="ps-switch"
             onClick={() => onToggleBranch(branchScope)}
           />
@@ -1170,7 +1205,9 @@ function ScopeBox({
           const clickable = isLlm && !!node.prompt_id;
           const selected = clickable && node.prompt_id === selectedPrompt;
           const conditional = node.conditional === true;
-          const glossaryEntry = GLOSSARY[NODE_TERMS[node.id]];
+          const glossaryEntry = lang === "zh" ? GLOSSARY[NODE_TERMS[node.id]] : undefined;
+          const label = nodeLabel(node, lang);
+          const desc = nodeDescription(node, lang);
           const running = simNode === node.id;
           const done = simDone.includes(node.id);
           return (
@@ -1181,70 +1218,80 @@ function ScopeBox({
               onClick={() => clickable && node.prompt_id && onPick(node.prompt_id)}
               title={[
                 conditional
-                  ? `${node.description || node.label}（条件触发：仅在满足前置条件时执行）`
-                  : node.description,
+                  ? (lang === "en" ? `${desc} (Conditional: runs only when prerequisites are met)` : `${node.description || node.label}（条件触发：仅在满足前置条件时执行）`)
+                  : desc,
                 glossaryEntry ? `${glossaryEntry.label}：${glossaryEntry.desc}` : "",
               ].filter(Boolean).join("\n")}
               className={cn("ps-node", clickable && "clickable", selected && "selected", running && "running", done && "done")}
             >
               <span className="ps-node-top">
-                <span className={`ps-kind ${node.kind}`}>{KIND_LABEL[node.kind]}</span>
+                <span className={`ps-kind ${node.kind}`}>{kindLabel(node.kind, lang, KIND_LABEL[node.kind])}</span>
                 <span className="ps-node-chips">
-                  {conditional && <span className="ps-mini cond">条件</span>}
-                  {node.join === "all" && <span className="ps-mini join">汇合</span>}
-                  {node.overridden && <span className="ps-mini ov">已改</span>}
+                  {conditional && <span className="ps-mini cond">{studioT(lang, "条件")}</span>}
+                  {node.join === "all" && <span className="ps-mini join">{studioT(lang, "汇合")}</span>}
+                  {node.overridden && <span className="ps-mini ov">{studioT(lang, "已改")}</span>}
                 </span>
               </span>
-              <span className="ps-node-title">{node.label}</span>
-              <span className="ps-node-desc">{node.description}</span>
+              <span className="ps-node-title">{label}</span>
+              <span className="ps-node-desc">{desc}</span>
               <span className="ps-node-foot">
                 <span className="ps-node-prompt">
                   {clickable
                     ? `prompt_id: ${node.prompt_id}`
-                    : node.kind === "logic" ? "路由 · 不调模型"
-                      : node.kind === "gate" ? "门禁 · 等待/校验"
-                        : node.kind === "llm" ? "模型处理" : "IO · 接入/写出"}
+                    : node.kind === "logic" ? studioT(lang, "路由 · 不调模型")
+                      : node.kind === "gate" ? studioT(lang, "门禁 · 等待/校验")
+                        : node.kind === "llm" ? studioT(lang, "模型处理") : studioT(lang, "IO · 接入/写出")}
                 </span>
-                {clickable && <span className="ps-node-edit">编辑 Prompt →</span>}
+                {clickable && <span className="ps-node-edit">{studioT(lang, "编辑 Prompt →")}</span>}
               </span>
             </button>
           );
         })}
       </div>
       {scope === "group" && (
-        <div className="ps-branch-note">无技能会话进入 <b>no-skill 桶</b> → 走「新建技能 Create」</div>
+        <div className="ps-branch-note">{lang === "en"
+          ? <>Sessions without a Skill go to the <b>no-skill bucket</b> → Create Skill</>
+          : <>无技能会话进入 <b>no-skill 桶</b> → 走「新建技能 Create」</>}</div>
       )}
       {scope === "experience" && (
-        <div className="ps-branch-note">经验分支通过后直接进入发布，不必等技能回放；与技能分支写入同一 Skill 候选时合批发布</div>
+        <div className="ps-branch-note">{lang === "en"
+          ? "Passing the experience branch goes straight to publish without waiting for skill replay; batches into the same Skill candidate when combined with the skill branch"
+          : "经验分支通过后直接进入发布，不必等技能回放；与技能分支写入同一 Skill 候选时合批发布"}</div>
       )}
       {scope === "skill" && (
-        <div className="ps-branch-note">同名技能的两个进化版本冲突时才触发 Merge；未冲突直接进入验证</div>
+        <div className="ps-branch-note">{lang === "en"
+          ? "Merge runs only when two evolution versions of the same Skill conflict; otherwise goes straight to validation"
+          : "同名技能的两个进化版本冲突时才触发 Merge；未冲突直接进入验证"}</div>
       )}
       {scope === "dataset" && (
-        <div className="ps-branch-note">与技能进化并行启动，使用同一批 Session 与跨周期 Evidence</div>
+        <div className="ps-branch-note">{lang === "en"
+          ? "Starts in parallel with skill evolution, using the same Sessions and cross-cycle Evidence"
+          : "与技能进化并行启动，使用同一批 Session 与跨周期 Evidence"}</div>
       )}
       {scope === "publish" && (
-        <div className="ps-fail-branch">校验未通过 / 证据不足 → <b>人工复核</b>（不写入线上，保留候选与回放记录）</div>
+        <div className="ps-fail-branch">{lang === "en"
+          ? <>Validation failed / insufficient evidence → <b>Manual review</b> (not written live; candidate and replay records kept)</>
+          : <>校验未通过 / 证据不足 → <b>人工复核</b>（不写入线上，保留候选与回放记录）</>}</div>
       )}
     </div>
   );
 }
 
-function scopeStatus(scope: ScopeKey, settings: EvolveProcessSettings | null): string {
+function scopeStatus(scope: ScopeKey, settings: EvolveProcessSettings | null, lang: StudioLang): string {
   const evolve = (settings?.evolve || {}) as Record<string, unknown>;
   if (scope === "experience") {
     const mode = String(evolve.experience_trigger_mode ?? "inherit");
-    return mode === "automatic" ? "自动提炼" : mode === "manual" ? "手动提炼" : "沿用进化开关";
+    return studioT(lang, mode === "automatic" ? "自动提炼" : mode === "manual" ? "手动提炼" : "沿用进化开关");
   }
   if (scope === "skill") {
     const mode = String(evolve.evolution_trigger_mode ?? "");
-    return mode === "automatic" ? "自动触发" : mode === "manual" ? "手动触发" : "按租户配置";
+    return studioT(lang, mode === "automatic" ? "自动触发" : mode === "manual" ? "手动触发" : "按租户配置");
   }
-  if (scope === "dataset") return "随技能进化并行";
+  if (scope === "dataset") return studioT(lang, "随技能进化并行");
   return "";
 }
 
-function IoBlock({ title, body, highlight }: { title: string; body: string; highlight?: boolean }) {
+function IoBlock({ title, body, highlight, lang }: { title: string; body: string; highlight?: boolean; lang: StudioLang }) {
   return (
     <div>
       <div className="mb-1.5 text-xs font-semibold text-muted-foreground">{title}</div>
@@ -1254,9 +1301,9 @@ function IoBlock({ title, body, highlight }: { title: string; body: string; high
           highlight ? "border-sidebar-primary bg-accent-soft" : "border-border bg-background"
         )}
       >
-        {body || "（空）"}
+        {body || studioT(lang, "（空）")}
       </pre>
-      <div className="mt-1 text-[11px] text-muted-soft">{(body || "").length} 字符</div>
+      <div className="mt-1 text-[11px] text-muted-soft">{lang === "en" ? `${(body || "").length} chars` : `${(body || "").length} 字符`}</div>
     </div>
   );
 }
@@ -1321,11 +1368,13 @@ function StageProcessSettings({
   settings,
   disabled,
   onChange,
+  lang,
 }: {
   stageId: string;
   settings: EvolveProcessSettings;
   disabled: boolean;
   onChange: (settings: EvolveProcessSettings) => void;
+  lang: StudioLang;
 }) {
   const params = STAGE_PROCESS_PARAMS[stageId] || [];
   function update(param: StageParam, value: boolean | number | string) {
@@ -1334,26 +1383,26 @@ function StageProcessSettings({
   }
   return (
     <div className="rounded-lg border border-border bg-background/60 p-3">
-      <div className="mb-1 text-xs font-bold">该阶段过程参数</div>
+      <div className="mb-1 text-xs font-bold">{studioT(lang, "该阶段过程参数")}</div>
       <div className="mb-3 text-[11px] text-muted-foreground">
-        这些参数与当前 Prompt 属于同一阶段，点击“保存并生效”时一起持久化。
+        {studioT(lang, "这些参数与当前 Prompt 属于同一阶段，点击“保存并生效”时一起持久化。")}
       </div>
       {!params.length ? (
-        <div className="text-xs text-muted-foreground">该阶段没有独立过程参数，只使用上方模型采样参数。</div>
+        <div className="text-xs text-muted-foreground">{studioT(lang, "该阶段没有独立过程参数，只使用上方模型采样参数。")}</div>
       ) : (
         <div className="ps-grid2">
           {params.map((param) => {
             const value = ((settings[param.group] || {}) as unknown as Record<string, unknown>)[param.key];
             if (param.kind === "boolean") {
-              return <label key={`${param.group}.${param.key}`} className="ps-toggle-row"><Term term={param.tip || ""}>{param.label}</Term><input type="checkbox" disabled={disabled} checked={Boolean(value)} onChange={(event) => update(param, event.target.checked)} /></label>;
+              return <label key={`${param.group}.${param.key}`} className="ps-toggle-row"><Term term={param.tip || ""}>{studioT(lang, param.label)}</Term><input type="checkbox" disabled={disabled} checked={Boolean(value)} onChange={(event) => update(param, event.target.checked)} /></label>;
             }
             if (param.kind === "select") {
-              return <label key={`${param.group}.${param.key}`} className="ps-field"><span><Term term={param.tip || ""}>{param.label}</Term></span><select disabled={disabled} value={String(value ?? "")} onChange={(event) => update(param, event.target.value)}>{param.options?.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>;
+              return <label key={`${param.group}.${param.key}`} className="ps-field"><span><Term term={param.tip || ""}>{studioT(lang, param.label)}</Term></span><select disabled={disabled} value={String(value ?? "")} onChange={(event) => update(param, event.target.value)}>{param.options?.map((option) => <option key={option.value} value={option.value}>{studioT(lang, option.label)}</option>)}</select></label>;
             }
             if (param.kind === "text") {
-              return <label key={`${param.group}.${param.key}`} className="ps-field"><span><Term term={param.tip || ""}>{param.label}</Term></span><input type="text" disabled={disabled} value={Array.isArray(value) ? value.join(", ") : String(value ?? "")} onChange={(event) => update(param, event.target.value)} /></label>;
+              return <label key={`${param.group}.${param.key}`} className="ps-field"><span><Term term={param.tip || ""}>{studioT(lang, param.label)}</Term></span><input type="text" disabled={disabled} value={Array.isArray(value) ? value.join(", ") : String(value ?? "")} onChange={(event) => update(param, event.target.value)} /></label>;
             }
-            return <label key={`${param.group}.${param.key}`} className="ps-field"><span><Term term={param.tip || ""}>{param.label}</Term></span><input type="number" min={param.min ?? 0} max={param.max} step={1} disabled={disabled} value={Number(value ?? 0)} onChange={(event) => update(param, Number(event.target.value))} /></label>;
+            return <label key={`${param.group}.${param.key}`} className="ps-field"><span><Term term={param.tip || ""}>{studioT(lang, param.label)}</Term></span><input type="number" min={param.min ?? 0} max={param.max} step={1} disabled={disabled} value={Number(value ?? 0)} onChange={(event) => update(param, Number(event.target.value))} /></label>;
           })}
         </div>
       )}

@@ -11,6 +11,7 @@ vi.mock("@/lib/toast", () => ({ toastErr: vi.fn(), toastOk: vi.fn() }));
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  window.localStorage.clear();
 });
 
 it("confirms enabling the blacklist feature without changing the selected prompt version", async () => {
@@ -323,4 +324,39 @@ it("shows concurrent evidence branches and a required validation join", async ()
   expect(screen.queryByText("并行分支")).not.toBeInTheDocument();
   fireEvent.click(dataset);
   expect(await screen.findByDisplayValue("Evidence only")).toBeVisible();
+});
+
+it("switches the Prompt Studio page to English and back", async () => {
+  vi.mocked(api).mockImplementation(async (path) => {
+    if (path === "/api/skill-evolution/pipeline") {
+      return {
+        nodes: [
+          { id: "ingest", label: "会话入队 Ingest", kind: "io", description: "会话经 /ingest_session 进入合并分析。" },
+          { id: "evolve_skill", label: "改进技能 Evolve", kind: "llm", prompt_id: "evolve_skill", conditional: true, description: "基于会话证据改进已有技能。" },
+        ],
+        edges: [{ from: "ingest", to: "evolve_skill" }],
+      };
+    }
+    if (path === "/api/skill-evolution/prompts") return { prompts: [{ id: "evolve_skill", label: "改进技能 Evolve" }] };
+    if (path === "/api/skill-evolution/session-samples?limit=50") return { sessions: [] };
+    if (path === "/api/skill-evolution/settings") return { revision: 1, evolve: {}, validation: {} };
+    if (path === "/api/skill-evolution/prompts/evolve_skill") {
+      return {
+        id: "evolve_skill", label: "改进技能 Evolve", default_prompt: "prompt", effective_prompt: "prompt",
+        temperature: 0.3, max_tokens: 16384, active_version: 1, versions: [{ version: 1, name: "v1", body: "prompt" }],
+      };
+    }
+    throw new Error(`unexpected request: ${path}`);
+  });
+
+  render(<PromptStudioView active centralizedSettings user={{ id: "admin", role: "admin" }} />);
+  expect(await screen.findByRole("heading", { name: "Skills 自进化链路" })).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "EN" }));
+  expect(await screen.findByRole("heading", { name: "Skills evolution chain" })).toBeVisible();
+  expect(screen.getByText("Evolve Skill", { selector: ".ps-node-title" })).toBeVisible();
+  expect(screen.getByText("Ingest", { selector: ".ps-node-title" })).toBeVisible();
+  expect(screen.getByText("Conditional", { selector: ".ps-mini" })).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "中文" }));
+  expect(await screen.findByRole("heading", { name: "Skills 自进化链路" })).toBeVisible();
+  expect(screen.getByText("改进技能 Evolve", { selector: ".ps-node-title" })).toBeVisible();
 });
