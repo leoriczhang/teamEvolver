@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 332" width="1040" height="332" role="img" aria-label="Evolution loop diagram: ingest, analyze, group by Skill into three parallel branches (experience, skill evolution, test sets), merging into True Replay and review/publish, with the new version feeding the next round">
+  <style>
+    .ftitle{fill:#1f2328;font:700 14px -apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans SC','PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif}
+    .ftitle-s{fill:#1f2328;font:700 13px -apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans SC','PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif}
+    .fsub{fill:#59636e;font:500 10.5px -apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans SC','PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif}
+    .flabel{fill:#0b5f58;font:700 11.5px -apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans SC','PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif}
+    .fbox{fill:#ffffff;stroke:#d1d9e0;stroke-width:1.5}
+    .fbr{stroke-width:1.8}
+    .fbr.teal{fill:#e8f7f3;stroke:#7bbfb6}
+    .fbr.purple{fill:#f1ecff;stroke:#a996e8}
+    .fbr.amber{fill:#fff4e0;stroke:#d9a45f}
+    .fgate{fill:#ffffff;stroke:#0f766e;stroke-width:1.7}
+    .fedge{fill:none;stroke:#59636e;stroke-width:1.6;stroke-dasharray:5 6}
+    .fback{fill:none;stroke:#0f766e;stroke-width:1.6;stroke-dasharray:6 6}
+    .ft-teal{fill:#0f766e} .ft-purple{fill:#6d4fd6} .ft-amber{fill:#b45309}
+  </style>
+  <defs>
+    <marker id="arrMuted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#59636e"/>
+    </marker>
+    <marker id="arrAccent" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#0f766e"/>
+    </marker>
+  </defs>
+  <rect x="1" y="1" width="1038" height="330" rx="14" fill="#ffffff" stroke="#e6eaef"/>
+
+  <rect class="fbox" x="14" y="36" width="140" height="56" rx="10"/>
+  <text class="ftitle" x="84" y="61" text-anchor="middle">Ingest</text>
+  <text class="fsub" x="84" y="78" text-anchor="middle">New sessions</text>
+  <path class="fedge" d="M84 92 L84 120" marker-end="url(#arrMuted)"/>
+
+  <rect class="fbox" x="14" y="124" width="140" height="56" rx="10"/>
+  <text class="ftitle" x="84" y="149" text-anchor="middle">Analyze</text>
+  <text class="fsub" x="84" y="166" text-anchor="middle">Classify · summarize</text>
+  <path class="fedge" d="M84 180 L84 208" marker-end="url(#arrMuted)"/>
+
+  <rect class="fbox" x="14" y="212" width="140" height="56" rx="10"/>
+  <text class="ftitle" x="84" y="237" text-anchor="middle">Group by Skill</text>
+  <text class="fsub" x="84" y="254" text-anchor="middle">No skill → no-skill</text>
+
+  <path class="fedge" d="M154 240 C 192 240, 190 54, 228 54" marker-end="url(#arrMuted)"/>
+  <path class="fedge" d="M154 240 C 192 240, 190 152, 228 152" marker-end="url(#arrMuted)"/>
+  <path class="fedge" d="M154 240 C 192 240, 190 250, 228 250" marker-end="url(#arrMuted)"/>
+
+  <rect class="fbr teal" x="228" y="22" width="176" height="64" rx="10"/>
+  <text class="ftitle ft-teal" x="316" y="49" text-anchor="middle">Experience branch</text>
+  <text class="fsub" x="316" y="67" text-anchor="middle">references/experience/</text>
+
+  <rect class="fbr purple" x="228" y="120" width="176" height="64" rx="10"/>
+  <text class="ftitle ft-purple" x="316" y="147" text-anchor="middle">Skill evolution</text>
+  <text class="fsub" x="316" y="165" text-anchor="middle">SKILL.md · scripts · refs</text>
+
+  <rect class="fbr amber" x="228" y="218" width="176" height="64" rx="10"/>
+  <text class="ftitle ft-amber" x="316" y="245" text-anchor="middle">Test-set branch</text>
+  <text class="fsub" x="316" y="263" text-anchor="middle">True Replay cases + Checklist</text>
+
+  <path class="fedge" d="M404 54 C 440 54, 440 156, 470 156" marker-end="url(#arrMuted)"/>
+  <path class="fedge" d="M404 152 C 440 152, 440 156, 470 156" marker-end="url(#arrMuted)"/>
+  <path class="fedge" d="M404 250 C 440 250, 440 156, 470 156" marker-end="url(#arrMuted)"/>
+
+  <rect class="fgate" x="470" y="104" width="160" height="104" rx="10"/>
+  <text class="ftitle" x="550" y="142" text-anchor="middle">True Replay check</text>
+  <text class="fsub" x="550" y="161" text-anchor="middle">Source + regression cases</text>
+  <text class="fsub" x="550" y="178" text-anchor="middle">No evidence, no pass</text>
+  <path class="fedge" d="M630 156 L684 156" marker-end="url(#arrMuted)"/>
+
+  <rect class="fbox" x="686" y="104" width="150" height="104" rx="10"/>
+  <text class="ftitle" x="761" y="142" text-anchor="middle">Review &amp; publish</text>
+  <text class="fsub" x="761" y="161" text-anchor="middle">Manual / auto publish</text>
+  <text class="fsub" x="761" y="178" text-anchor="middle">Write &amp; sync Skills</text>
+  <path class="fedge" d="M836 156 L882 156" marker-end="url(#arrMuted)"/>
+
+  <rect class="fbox" x="884" y="104" width="142" height="104" rx="10"/>
+  <text class="ftitle-s" x="955" y="142" text-anchor="middle">Next session</text>
+  <text class="fsub" x="955" y="161" text-anchor="middle">New version = baseline</text>
+  <text class="fsub" x="955" y="178" text-anchor="middle">New real sessions</text>
+
+  <path class="fback" d="M955 208 V 292 Q 955 306 941 306 H 98 Q 84 306 84 292 V 274" marker-end="url(#arrAccent)"/>
+  <text class="flabel" x="520" y="295" text-anchor="middle">Feedback loop · new version becomes the next baseline</text>
+</svg>
