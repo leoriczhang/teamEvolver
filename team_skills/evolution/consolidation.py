@@ -216,12 +216,13 @@ async def ask(llm, prompt, data, cfg, stage):
     return result
 
 
-async def review_catalog(llm, contexts, history, cfg):
+async def review_catalog(llm, contexts, history, cfg, *, allow_new=True):
     from team_skills.prompt_studio.catalog import stage_call_options
     # Compact large inputs per route so a large library does not silently lose its tail or invent route IDs.
     overview = {"skills": {name: await bounded_evidence(llm, evidence, call_options=stage_call_options("merge"),
                                                         trace_name="team_skills.routing.evidence")
-                           for name, evidence in contexts.items()}, "confirmed": history}
+                           for name, evidence in contexts.items()}, "confirmed": history,
+                "allow_new_name": bool(allow_new)}
     selection = await ask(llm, routing.REVIEW, overview, cfg, "review")
     covered = {selection.get("target"), *(selection.get("sources") or [])}
     if contexts.keys() - covered and len(contexts) > 2:
@@ -311,8 +312,10 @@ async def run(task, services, p):
         bundles, contexts = await read_inputs(conn, tx, usable)
         history = await SkillLibraryRepository(tx).routing_history(conn)
     llm = await model_for(services, tenant, p["config"].get("model"))
+    cloud = snapshot(tx)
+    allow_new = not (cloud and cloud.connections and not connection_id)
     if not selection:
-        selection = await review_catalog(llm, contexts, history, p["config"])
+        selection = await review_catalog(llm, contexts, history, p["config"], allow_new=allow_new)
         if selection.get("sources") == []:
             async with tx.tenant_tx(tenant) as conn:
                 return await finish(conn, services, task, {"status": "no_merge", "reason": selection.get("reason")})
@@ -322,8 +325,7 @@ async def run(task, services, p):
     names = [i["name"] for i in picked]
     target = names[0]
     new_target = target not in contexts
-    cloud = snapshot(tx)
-    if new_target and cloud and cloud.connections and not connection_id:
+    if new_target and not allow_new:
         raise CandidateStateError("新入口会被发布到 MA，请选择现有团队入口")
     output, written, audit = await project_build(llm, names, bundles, contexts, selection, p["config"])
     excluded = written.get("excluded", [])
@@ -388,20 +390,24 @@ async def lock_inputs(conn, tx, tenant, rows):
 
 
 async def rename_candidate(conn, tx, tenant, connection, candidate_id, revision, target, actor, limits):
-    """Move reviewed merge bytes to a new proposal, preserving every live MA resource."""
+    """Move reviewed merge bytes to a new proposal, preserving every live resource."""
     validate_skill_name(target)
+    connection = connection or ""
     repo, cloud = CandidateRepository(tx), snapshot(tx)
     original = await repo.require(conn, candidate_id)
     plan = original["detail"].get("routing_merge") or {}
-    if (not connection or plan.get("connection_id") != connection or not cloud or cloud.selected != connection
+    if (plan.get("connection_id", "") != connection
+            or (connection and (not cloud or cloud.selected != connection))
             or target in [original["skill_name"], *(r["name"] for r in plan.get("sources", []))]):
-        raise CandidateStateError("请选择当前连接中的归并候选，并使用尚未占用的新名称")
-    await lock_inputs(conn, tx, tenant, [plan["target_ref"], *plan["sources"], {"name": target}])
+        raise CandidateStateError("请选择当前归并候选，并使用尚未占用的新名称")
+    rows = await catalog(conn, tx, connection)
+    anchor = next((r for r in rows if r["name"] == original["skill_name"]), None) or plan.get("target_ref")
+    await lock_inputs(conn, tx, tenant, [*([anchor] if anchor else []), *plan["sources"], {"name": target}])
     original = await repo.require(conn, candidate_id, for_update=True)
     if original["revision"] != revision or original["status"] != "open":
         raise CandidateStateError("候选已变化，请重新打开后更名")
     await check_sources(conn, tx, original)
-    if (cloud.managed(target) or await repo.live_for_skill(conn, target)
+    if ((connection and cloud and cloud.managed(target)) or await repo.live_for_skill(conn, target)
             or await SkillLibraryRepository(tx).get_skill(conn, target, include_deleted=True)):
         raise CandidateStateError("新名称已被占用，请使用其他名称")
     bundle = await repo.read_bundle(conn, candidate_id)
@@ -410,21 +416,25 @@ async def rename_candidate(conn, tx, tenant, connection, candidate_id, revision,
     await repo.transition(conn, tenant_id=tenant, candidate_id=candidate_id, to_status="archived", actor=actor,
                           expected_revision=revision, reason=f"归并候选更名为 {target}，未发布")
     names = [r["name"] for r in plan["sources"]]
-    if plan["target_ref"]["version"]:
+    if anchor and anchor.get("version"):
         names.insert(0, original["skill_name"])
-    picked = select(await catalog(conn, tx, connection), target, names)
-    updated = {**plan, "target": target, "target_ref": picked[0], "sources": picked[1:], "route_checks": [],
+    current = await catalog(conn, tx, connection)
+    if target not in {r["name"] for r in current} and len(names) < 2:
+        raise CandidateStateError("使用新名称至少需要两个归并来源")
+    picked = select(current, target, names)
+    updated = {**plan, "target": target, "sources": picked[1:], "route_checks": [],
                "renamed_from": original["skill_name"], "previous_candidate_id": candidate_id}
     updated.pop("dependencies", None)
     detail = original["detail"]
+    payload = {"routing_merge": updated, "execution_provenance": detail.get("execution_provenance", []),
+               "session_ids": detail.get("session_ids", []), "rationale": plan["reason"],
+               "bundle_diff": diff_skill_bundles({}, bundle), "generation": detail.get("generation", {})}
+    if connection:
+        updated["target_ref"] = picked[0]
+        payload.update({"publication_target": {"connection_id": connection}, "change_selection": {},
+                        "file_changes": [], "replay_cases": [], "selected_methodology_ids": []})
     return await repo.create(conn, tenant_id=tenant, skill_name=target, bundle=bundle, limits=limits,
-                             proposed_action="create", base_version=0, actor=actor, detail={
-                                 "routing_merge": updated, "publication_target": {"connection_id": connection},
-                                 "execution_provenance": detail.get("execution_provenance", []),
-                                 "session_ids": detail.get("session_ids", []), "rationale": plan["reason"],
-                                 "bundle_diff": diff_skill_bundles({}, bundle),
-                                 "generation": detail.get("generation", {}), "change_selection": {},
-                                 "file_changes": [], "replay_cases": [], "selected_methodology_ids": []})
+                             proposed_action="create", base_version=0, actor=actor, detail=payload)
 
 
 async def finish(conn, services, task, result):

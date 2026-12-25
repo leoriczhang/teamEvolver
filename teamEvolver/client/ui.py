@@ -191,7 +191,8 @@ def build_state(profile, project_hint=None, *, infer_project=True):
             "hook_installed": _hook_installed(key, profile),
             "skill_installed": None if manual_import else bool(root and (root / "te-connect" / "SKILL.md").is_file()),
             "manual_import": manual_import,
-            "reporting": "skill" if key in configure.NO_HOOK_RUNTIMES else "hook",
+            "reporting": ("skill" if key in configure.NO_HOOK_RUNTIMES
+                          else "auto" if key in configure.WATCH_RUNTIMES else "hook"),
         })
     return {
         "profile": profile,

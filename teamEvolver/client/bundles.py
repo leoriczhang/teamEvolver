@@ -27,6 +27,12 @@ def default_skill_dir(runtime):
         return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "skills"
     if runtime == "workbuddy":
         return Path.home() / ".codebuddy" / "skills"
+    if runtime == "doubao-work":
+        from . import doubao_work
+
+        root = doubao_work.default_skill_dir()
+        if root is not None:
+            return root
     if runtime in {"opencode", "cursor", "qoder", "hermes-agent", "pi-agent", "zcode", "kimi-code"}:
         from . import native_hooks
 
@@ -375,25 +381,82 @@ def _read_path(name, args):
     if not isinstance(args, dict):
         return None
     tool = name.rsplit(".", 1)[-1].casefold()
-    if tool in {"read", "read_file", "file_read"}:
+    if tool in {"read", "read_file", "file_read", "view_file", "readfile", "open_file"}:
         return args.get("file_path") or args.get("path") or args.get("filePath")
-    if tool in {"exec_command", "bash", "shell"}:
+    if tool in {"exec_command", "bash", "shell", "run_command", "terminal"}:
+        command = args.get("cmd") or args.get("command") or ""
         try:
-            parts = shlex.split(args.get("cmd") or args.get("command") or "")
+            parts = shlex.split(command)
         except ValueError:
-            return None
+            parts = []
         if len(parts) == 2 and parts[0] == "cat" and re.fullmatch(r"[\w .@+~/-]+", parts[1]):
             path = Path(parts[1])
             if not path.is_absolute() and isinstance(args.get("workdir"), str):
                 path = Path(args["workdir"]) / path
             return str(path)
+        # Trae Shell calls often read SKILL.md via sed/head/rg or chained commands.
+        for segment in re.split(r"\s*(?:&&|\|\||[;|])\s*", command):
+            try:
+                tokens = shlex.split(segment)
+            except ValueError:
+                continue
+            if not tokens or tokens[0] not in _READER_COMMANDS:
+                continue
+            for token in tokens[1:]:
+                if token == "SKILL.md" or token.endswith("/SKILL.md"):
+                    path = Path(token)
+                    if not path.is_absolute() and isinstance(args.get("workdir"), str):
+                        path = Path(args["workdir"]) / path
+                    return str(path)
     return None
+
+
+_READER_COMMANDS = {"cat", "sed", "head", "tail", "less", "more", "awk", "grep", "rg", "nl", "bat"}
+
+
+def _skill_tool_evidence(turn, args, index):
+    """Recognize a Skill-loading tool call (Claude/Trae/OpenCode/Pi/Hermes naming)."""
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except ValueError:
+            return None
+    if not isinstance(args, dict):
+        return None
+    name = str(args.get("name") or args.get("skill") or args.get("skill_name")
+               or args.get("skillName") or "").strip()
+    if not name:
+        return None
+    for path, ref in index.items() if isinstance(index, dict) else ():
+        if not isinstance(ref, dict) or ref.get("name") != name:
+            continue
+        target = Path(path)
+        if not target.is_dir() or target.is_symlink() or not (target / "SKILL.md").is_file():
+            continue
+        if ref.get("installed_at", 0) > turn.start:
+            continue
+        try:
+            if local_hash(target) != _local_digest(ref):
+                continue
+        except (OSError, ClientError):
+            continue
+        return {"name": ref["name"], "skill_id": ref.get("skill_id", ""), "version": ref.get("version")}
+    return None
+
+
+def _is_skill_tool(name):
+    tool = name.rsplit(".", 1)[-1].casefold()
+    return tool == "skill" or "skill" in tool
 
 
 def skill_observer(profile):
     index = read_json(index_path(profile), {})
 
     def evidence(turn, name, args, result):
+        if _is_skill_tool(name):
+            ref = _skill_tool_evidence(turn, args, index)
+            if ref is not None:
+                return ref
         if not isinstance(path := _read_path(name, args), str) or Path(path).name != "SKILL.md":
             return None
         path = Path(path).expanduser()
@@ -424,6 +487,50 @@ def skill_observer(profile):
         return entry
 
     return evidence
+
+
+def skill_dest(profile, runtime):
+    """Resolve the Skills directory a runtime reads (profile override, then default)."""
+    try:
+        cfg = read_json(profile_key(profile) / "config.json", {})
+        dests = obj(obj(cfg.get("features")).get("team_skills")).get("dests")
+        dest = obj(dests).get(runtime) if isinstance(dests, dict) else None
+        if isinstance(dest, str) and dest.strip():
+            return Path(dest).expanduser()
+    except (OSError, ClientError):
+        pass
+    try:
+        return default_skill_dir(runtime)
+    except ClientError:
+        return None
+
+
+def injected_skills(profile, runtime="trae", *, skill_root=None):
+    """Resolve team Skills exposed in the runtime's prompt catalog for a turn."""
+    index = read_json(index_path(profile), {})
+    root = Path(skill_root) if skill_root else skill_dest(profile, runtime)
+    if root is None:
+        return lambda _turn: []
+    try:
+        root = root.expanduser().resolve()
+    except OSError:
+        pass
+    entries = []
+    for path, ref in index.items() if isinstance(index, dict) else ():
+        if not isinstance(ref, dict) or ref.get("name") == "te-connect":
+            continue
+        try:
+            target = Path(path).resolve()
+        except OSError:
+            continue
+        if target.parent != root:
+            continue
+        entries.append((float(ref.get("installed_at") or 0), str(ref.get("name") or target.name)))
+
+    def lookup(turn):
+        return sorted({name for installed_at, name in entries if installed_at <= turn.start})
+
+    return lookup
 
 
 def fetch(api, profile, skill_root=None, *, names=None, preview=False):

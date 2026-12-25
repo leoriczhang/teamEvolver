@@ -226,15 +226,14 @@ def test_desktop_channels_configure_and_report_without_hooks(monkeypatch, tmp_pa
         "pull_skills": False,
     }, SimpleNamespace(project=project), start_worker=Mock())
     assert register.call_args.kwargs["runtimes"] == runtimes
-    assert result["hooks"] == [] and result["skill_reporting"] == runtimes
+    assert result["hooks"] == [] and result["skill_reporting"] == []
     hook.assert_not_called()
     workbuddy_dir = tmp_path / "home" / ".codebuddy" / "skills"
     assert (workbuddy_dir / "te-connect" / "SKILL.md").is_file()
     assert set(result["skill_entrypoints"]) == {"workbuddy"}
     setup = result["completion_setup"]["tools"]
-    assert setup["workbuddy"]["state"] == "rule_written"
-    assert setup["doubao-work"]["state"] == "agent_setup"
-    assert setup["doubao-work"]["skill_import"] == "verify_in_app"
+    assert setup["workbuddy"]["state"] == "auto_capture"
+    assert setup["doubao-work"]["state"] == "auto_capture"
     state = ui.build_state("default", project)
     assert state["features"]["team_skills"]["dests"] == {"workbuddy": "~/.codebuddy/skills"}
     assert read_json(profile_key("default") / "config.json")["features"]["team_skills"]["dests"] == {

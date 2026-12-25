@@ -12,7 +12,7 @@ from pathlib import Path
 from .local import ClientError, fingerprint
 
 RUNTIMES = ("codex", "claude-code", "deepseek-harness", "opencode", "cursor", "qoder", "hermes-agent", "pi-agent",
-            "kimi-code")
+            "kimi-code", "workbuddy", "doubao-work")
 MAX_SOURCE = 64 * 1024 * 1024
 MAX_PAYLOAD = 8 * 1024 * 1024
 LIMIT_TEXT = 48_000
@@ -266,6 +266,16 @@ def parse(path, runtime, native_id):
     if runtime not in RUNTIMES:
         raise ClientError("Unknown runtime")
     records = source_records(path)
+    if runtime == "doubao-work":
+        from . import doubao_work
+
+        return doubao_work.parse(path, native_id)
+    if runtime == "workbuddy":
+        try:
+            modified = path.stat().st_mtime
+        except OSError:
+            modified = 0
+        return workbuddy(records, native_id, fallback_cwd=workbuddy_cwd(path), fallback_start=modified)
     parser = {"codex": codex, "claude-code": claude, "deepseek-harness": deepseek}.get(runtime)
     if parser:
         return parser(records, native_id)
@@ -429,13 +439,121 @@ def deepseek(rows, ident):
     return turns
 
 
+_WORKBUDDY_USER_QUERY = re.compile(r"<user_query>(.*?)</user_query>", re.DOTALL)
+
+
+def _workbuddy_text(content):
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for block in content:
+            if not isinstance(block, dict):
+                continue
+            text = block.get("text")
+            if not isinstance(text, str) and isinstance(block.get("data"), dict):
+                text = block["data"].get("text")
+            if isinstance(text, str) and text:
+                parts.append(text)
+        return "\n".join(parts)
+    if isinstance(content, dict):
+        text = content.get("text")
+        return text if isinstance(text, str) else ""
+    return ""
+
+
+def workbuddy_cwd(path):
+    """Recover the working directory from transcript rows or the Claude-style project slug."""
+    try:
+        with Path(path).open("rb") as stream:
+            for _ in range(20):
+                line = stream.readline(64 * 1024)
+                if not line:
+                    break
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(row, dict):
+                    continue
+                for item in (row, obj(row.get("item")), obj(row.get("payload"))):
+                    cwd = item.get("cwd")
+                    if isinstance(cwd, str) and cwd:
+                        return cwd
+    except OSError:
+        pass
+    slug = Path(path).parent.name
+    if slug:
+        candidate = "/" + slug.lstrip("-").replace("-", "/")
+        if Path(candidate).exists():
+            return candidate
+    return ""
+
+
+def _workbuddy_complete(turn):
+    return bool(turn and turn.response and turn.completed and set(turn.calls) <= set(turn.results))
+
+
+def workbuddy(rows, ident, *, fallback_cwd="", fallback_start=0):
+    """Parse WorkBuddy/CodeBuddy JSONL items (OpenAI Agents SDK style, one file per session)."""
+    items = []
+    for row in rows or []:
+        row = obj(row)
+        if not row:
+            continue
+        if row.get("sessionId") not in (None, ident) or row.get("session_id") not in (None, ident):
+            return []
+        items.append(obj(row.get("item")) or obj(row.get("payload")) or row)
+    turns, turn = [], None
+    for item in items:
+        kind = str(item.get("type") or "").strip().lower()
+        if kind in {"reasoning", "file-history-snapshot", "compaction"}:
+            continue
+        at = timestamp(item.get("timestamp") or item.get("createdAt") or item.get("time") or item.get("ts"))
+        cwd = str(item.get("cwd") or fallback_cwd or "")
+        role = str(item.get("role") or "").strip().lower()
+        if kind in {"message", "user", "assistant"}:
+            text = _workbuddy_text(item.get("content") if "content" in item else item.get("text"))
+            if role == "user" or kind == "user":
+                if text.strip():
+                    match = _WORKBUDDY_USER_QUERY.search(text)
+                    if match:
+                        text = match.group(1)
+                    if _workbuddy_complete(turn):
+                        turns.append(turn)
+                    key = item.get("id") or item.get("uuid")
+                    turn = Turn(str(key) if isinstance(key, (str, int)) else str(len(turns) + 1),
+                                at or fallback_start, cwd, [text.strip()])
+            elif turn and (role == "assistant" or kind == "assistant"):
+                if text.strip():
+                    turn.response, turn.completed = text.strip(), at or fallback_start
+        elif kind in {"function_call", "tool_call", "tool_use"}:
+            if turn:
+                turn.call(item.get("call_id") or item.get("tool_call_id") or item.get("id"),
+                          item.get("name") or item.get("tool_name"),
+                          item.get("arguments") if item.get("arguments") is not None else item.get("input"))
+                turn.completed = 0
+        elif kind in {"function_call_result", "tool_result", "tool_call_result"}:
+            if turn:
+                output = item.get("output")
+                if output is None:
+                    output = item.get("content")
+                if output is None:
+                    output = item.get("result")
+                turn.result(item.get("call_id") or item.get("tool_call_id") or item.get("id"),
+                            output, bool(item.get("is_error") or item.get("error")))
+        if turn and cwd and not turn.cwd:
+            turn.cwd = cwd
+    return [*turns, turn] if _workbuddy_complete(turn) else turns
+
+
 def project_turns(turns, root, since):
     return [t for t in turns if t.start >= since and t.completed >= t.start and any(t.prompts) and t.response
             and t.cwd and all(Path(p).is_absolute() and Path(p).resolve().is_relative_to(root)
                               for p in {t.cwd, *t.paths})]
 
 
-def adapt_turn(turn, num, mode, known):
+def adapt_turn(turn, num, mode, known, *, injected=None):
     calls, results, refs = [], [], {}
     for call_id, (name, args) in turn.calls.items():
         calls.append({"id": clean(call_id), "type": "function", "function": {
@@ -454,10 +572,15 @@ def adapt_turn(turn, num, mode, known):
         result["models"] = turn.models
     if refs:
         result.update(skill_refs=list(refs.values()), used_skills=list(refs))
+    if injected:
+        names = list(dict.fromkeys(str(name).strip() for name in injected if str(name or "").strip()))
+        if names:
+            result["injected_skills"] = names
     return result
 
 
-def envelope(runtime, ident, user, turns, *, known=lambda *args: None, tool_content="text", legacy=False):
+def envelope(runtime, ident, user, turns, *, known=lambda *args: None, tool_content="text", legacy=False,
+             injected=None):
     if not turns:
         raise ClientError("No completed user/assistant turns in the selected range")
     refs = {}
@@ -470,12 +593,17 @@ def envelope(runtime, ident, user, turns, *, known=lambda *args: None, tool_cont
         return ref
 
     source = fingerprint(runtime, ident)
+    rows = []
+    for n, turn in enumerate(turns, 1):
+        extra = (injected(turn) if callable(injected)
+                 else injected[n - 1] if isinstance(injected, (list, tuple)) and n - 1 < len(injected) else None)
+        rows.append(adapt_turn(turn, n, tool_content, lookup, injected=extra))
     doc = {
         "schema_version": "teamevolver.agent-session.v2", "protocol_version": "2.0",
         "session_id": "te-client-" + fingerprint(user, source, turns[0].key),
         "business_time": iso(turns[0].start), "runtime": {"type": runtime},
         "runtime_context": {"user_id": user, "client_source_id": source},
-        "turns": [adapt_turn(t, n, tool_content, lookup) for n, t in enumerate(turns, 1)],
+        "turns": rows,
     }
     if refs:
         doc["runtime"]["agent_graph"] = {"entry_agent_id": "main", "agents": {
@@ -493,7 +621,7 @@ def check_size(doc):
     return doc
 
 
-def import_envelope(raw, user, tool_content, *, known=None, project=None):
+def import_envelope(raw, user, tool_content, *, known=None, project=None, injected=None):
     """Accept the portable v2 format with an explicit projection, never opaque raw attachments."""
     raw = obj(raw)
     runtime = obj(raw.get("runtime")).get("type")
@@ -532,4 +660,5 @@ def import_envelope(raw, user, tool_content, *, known=None, project=None):
                 turn.result(result.get("tool_call_id"), result.get("content"),
                             result.get("has_error", result.get("is_error")))
         turns.append(turn)
-    return envelope(runtime, ident, user, turns, known=known or (lambda *args: None), tool_content=tool_content)
+    return envelope(runtime, ident, user, turns, known=known or (lambda *args: None), tool_content=tool_content,
+                    injected=injected)

@@ -79,7 +79,7 @@ def _turns(raw, since, now):
     return normalized
 
 
-def build_report(raw, *, runtime, project, user, since, known, tool_content, now=None):
+def build_report(raw, *, runtime, project, user, since, known, tool_content, now=None, profile=None):
     now = time.time() if now is None else now
     rows = _turns(raw, since, now)
     first = rows[0]
@@ -98,6 +98,18 @@ def build_report(raw, *, runtime, project, user, since, known, tool_content, now
         raise ClientError("Report session_id must use letters, digits, dot, underscore, colon or dash")
     for row in rows:
         row.pop("_started", None)
+    if runtime == "trae" and profile:
+        from . import trae_harness
+
+        try:
+            trae_harness.scan(profile, now)
+        except (OSError, ValueError):
+            pass
+        trae_harness.merge_report_turns(profile, ident, rows, tool_content=tool_content)
+    if runtime == "doubao-work" and profile:
+        from . import doubao_work
+
+        doubao_work.merge_report_turns(profile, ident, rows, project=str(project), tool_content=tool_content)
     doc = {
         "schema_version": "teamevolver.agent-session.v2",
         "protocol_version": "2.0",
@@ -106,8 +118,9 @@ def build_report(raw, *, runtime, project, user, since, known, tool_content, now
         "runtime": {"type": runtime},
         "turns": rows,
     }
+    injected = bundles.injected_skills(profile, runtime=runtime) if profile else None
     return transcripts.import_envelope(
-        doc, user, tool_content, known=known, project=str(project))
+        doc, user, tool_content, known=known, project=str(project), injected=injected)
 
 
 def report_session(api, profile, cfg, *, runtime, project, source, now=None):
@@ -118,6 +131,20 @@ def report_session(api, profile, cfg, *, runtime, project, source, now=None):
     mode = ((cfg.get("features") or {}).get("capture") or {}).get("mode")
     if mode != "auto":
         raise ClientError("Skill reporting requires automatic Session reporting; run configure and choose auto")
+    if runtime in {"workbuddy", "doubao-work"}:
+        from . import capture as capture_module
+        from . import doubao_work
+
+        if any(Path(root).expanduser().is_dir() for root in capture_module.runtime_roots(runtime)):
+            try:
+                if runtime == "doubao-work":
+                    doubao_work.discover(profile, now or time.time())
+                else:
+                    capture_module.discover_workbuddy(profile, now or time.time())
+            except (OSError, ValueError):
+                pass
+            raise ClientError(
+                f"{runtime} Sessions are captured automatically from local transcripts; skip session report")
     project = project_path(Path(project).expanduser())
     routing = automatic_connection(str(project), runtime=runtime, include=profile)
     if routing["conflicts"]:
@@ -131,7 +158,8 @@ def report_session(api, profile, cfg, *, runtime, project, source, now=None):
     raw = _read_report(source)
     payload = build_report(
         raw, runtime=runtime, project=project, user=cfg["user_id"], since=since,
-        known=bundles.skill_observer(profile), tool_content=cfg.get("tool_content", "text"), now=now)
+        known=bundles.skill_observer(profile), tool_content=cfg.get("tool_content", "text"), now=now,
+        profile=profile)
     from .capture import exclusive
 
     base = profile_key(profile)

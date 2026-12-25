@@ -71,7 +71,7 @@ def client_session_envelope(body: dict[str, Any]) -> dict[str, Any]:
         raise AgentProtocolError("CLIENT_RUNTIME_NOT_ALLOWED")
     fields = ("schema_version", "protocol_version", "session_id", "business_time", "turns", "metrics")
     turn_fields = {"turn_num", "client_turn_id", "timestamp", "prompt_text", "response_text", "tool_calls",
-                   "tool_results", "used_skills", "skill_refs", "context_usage", "models"}
+                   "tool_results", "used_skills", "injected_skills", "skill_refs", "context_usage", "models"}
     context = body["runtime_context"]
     return {
         **{key: body[key] for key in fields if key in body},

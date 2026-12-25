@@ -25,8 +25,8 @@ python3 scripts/te_client_zipapp.py te.pyz --skill-zip te-connect.zip
 
 在运行 Codex 的机器上解压 ZIP，得到 `~/.agents/skills/te-connect/SKILL.md`；Claude Code 可使用 `~/.claude/skills/`，Trae 使用 `~/.trae-cn/skills/te-connect/SKILL.md`（`TRAE_SKILLS_DIR` 可覆盖目录）。如果已安装过 `te-connect`，更新原来的安装位置。
 
-- **WorkBuddy**：在桌面端「[专家·技能·连接器 → 技能 → 添加技能 → 上传技能](https://www.workbuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Skills-Market)」导入 ZIP，或将解压后的 `te-connect` 放入代码项目的 `.codebuddy/skills/`。TE 的用户级安装和同步目录默认为 `~/.codebuddy/skills`。
-- **豆包工作**：在「[插件·技能·伙伴 → 技能 → 添加 → 上传技能](https://www.doubao.com/work/docs/zh-cn/articles/081010973544-skills)」导入解压后的整个 `te-connect` 文件夹，选择「本地电脑」，在新任务里用 `/` 或 `@` 调用。团队 Skill 同步目录可留空；同步到普通本地目录后，需要在客户端手动导入团队 Skill。
+- **WorkBuddy**：在桌面端「[专家·技能·连接器 → 技能 → 添加技能 → 上传技能](https://www.workbuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Skills-Market)」导入 ZIP，或将解压后的 `te-connect` 放入代码项目的 `.codebuddy/skills/`。TE 的用户级安装和同步目录默认为 `~/.codebuddy/skills`。会话由本地会话 JSONL 自动采集（`~/.workbuddy/projects`、`~/.workbuddy-ai/projects`、`~/.codebuddy/projects`），无需 Skill 上报；可用 `te capture source-root --runtime workbuddy DIR` 覆盖默认根目录。
+- **豆包工作**：在「[插件·技能·伙伴 → 技能 → 添加 → 上传技能](https://www.doubao.com/work/docs/zh-cn/articles/081010973544-skills)」导入解压后的整个 `te-connect` 文件夹，选择「本地电脑」，在新任务里用 `/` 或 `@` 调用。团队 Skill 同步目录可留空；同步到普通本地目录后，需要在客户端手动导入团队 Skill。会话由本机 LarkShell workspace 下的 `.sessions` 轨迹自动采集（工具调用与 used/injected skills 自动补齐），无需 Skill 上报；项目级授权需覆盖 `~/.doubao/lark-chats`（或使用全局范围），可用 `te capture source-root --runtime doubao-work DIR` 覆盖默认根目录。
 
 **管理员分发**：在当前租户的「设置 → 接入中心 → Runtime 主动上报 → 链接智能体」点「下载租户接入包」，发给成员。包里已带入 TE 地址、租户名称和 ID、现有租户 Key、以及部署已配置的证书指纹。「查看 Agent 接入信息」仍提供手工复制方式。成员安装收到的包后，新开 Agent 会话说：
 
@@ -86,7 +86,7 @@ te session reconcile --source-id 原会话指纹
 
 ### 无 Hook 的工具：任务结束后自动上报
 
-Trae、WorkBuddy、DeepSeek Harness、豆包工作和千问办公共用 `te-connect` 的任务收尾检查。开启自动上报并保存后，客户端为 Trae 和 WorkBuddy 本地代码项目写入规则；其余工具由 Agent 通过可用的工具设置导入 Skill、添加并核对收尾规则。向导不要求用户复制指令。如果工具没有可用的规则入口或无法运行本机客户端，Agent 会指出哪一步无法完成。
+Trae、DeepSeek Harness 和千问办公共用 `te-connect` 的任务收尾检查；WorkBuddy 与豆包工作由本地轨迹自动采集，无需规则或 Skill 上报。开启自动上报并保存后，客户端为 Trae 写入规则；其余工具由 Agent 通过可用的工具设置导入 Skill、添加并核对收尾规则。向导不要求用户复制指令。如果工具没有可用的规则入口或无法运行本机客户端，Agent 会指出哪一步无法完成。
 
 新开本地会话后，Agent 在实质任务收尾时按实际工具和项目确认授权，只把尚未上报的已完成交互写入私有临时 JSON，并按选定连接执行：
 
@@ -118,7 +118,7 @@ WorkBuddy 使用 `--runtime workbuddy`，豆包工作使用 `--runtime doubao-wo
 
 ### DeepSeek Harness
 
-选择 DeepSeek Harness 并启用 `auto` 时同样使用上面的 Skill 自主上报，无需先配置专用 JSONL 根目录。如果你希望由 Harness 持久化文件自动扫描，同一个 Skill 包用 `te skills install-entrypoint --runtime deepseek-harness --dest PATH` 装到 Harness 的 Skill provider 所使用目录；自动扫描需要显式给 Harness 配置**新的**独立 JSONL 持久化根目录，使用 `@deepseek-ai/dsh-session-persistence-jsonl` 且 `compression: none`；保留既有配置和 Zstandard/SQLite 会话，不在原目录切编码。然后执行：
+选择 DeepSeek Harness 并启用 `auto` 时同样使用上面的 Skill 自主上报，无需先配置专用 JSONL 根目录。客户端也会自动发现默认存储 `$DSH_HOME/sessions`（未设置时 `~/.dsh/sessions`）下的明文 `session*.jsonl`，跳过 `.zstd` 压缩与 SQLite 会话。如果你希望由 Harness 持久化文件自动扫描，同一个 Skill 包用 `te skills install-entrypoint --runtime deepseek-harness --dest PATH` 装到 Harness 的 Skill provider 所使用目录；自动扫描需要显式给 Harness 配置**新的**独立 JSONL 持久化根目录，使用 `@deepseek-ai/dsh-session-persistence-jsonl` 且 `compression: none`；保留既有配置和 Zstandard/SQLite 会话，不在原目录切编码。然后执行：
 
 ```bash
 te capture source-root --runtime deepseek-harness /absolute/path/to/plain-session-root

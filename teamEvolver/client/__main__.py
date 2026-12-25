@@ -303,7 +303,7 @@ def project_capture(a):
             raise ClientError("Choose a dedicated transcript directory")
         acknowledge(f"Allow {a.runtime} capture to read transcript files from {root}?")
         cfg.setdefault("transcript_roots", {})[a.runtime] = str(root)
-        if a.runtime == "deepseek-harness":
+        if a.runtime in {"deepseek-harness", "workbuddy", "doubao-work"}:
             cfg["harness_watch_since"] = time.time()
         atomic_json(profile_key(a.profile) / "config.json", cfg)
         return {"runtime": a.runtime, "source_root": str(root)}

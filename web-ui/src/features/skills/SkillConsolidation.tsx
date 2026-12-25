@@ -104,7 +104,8 @@ function MergeWorkspace({tenant,onReady}:{tenant:string;onReady:(id:string)=>voi
     if(!renaming || busy)return;
     setBusy(true);setRenameError("");
     try {
-      const r=await api<{candidate_id:string}>(`/api/skill-consolidation/rename?connection_id=${encodeURIComponent(renaming.connection_id!)}`,
+      const scopeQuery=renaming.connection_id?`?connection_id=${encodeURIComponent(renaming.connection_id)}`:"";
+      const r=await api<{candidate_id:string}>(`/api/skill-consolidation/rename${scopeQuery}`,
         {method:"POST",body:JSON.stringify({candidate_id:renaming.candidate_id, revision:renaming.candidate_revision,target:rename.trim()})});
       setRenaming(undefined);setTick(n=>n+1);onReady(r.candidate_id);
     }catch(e){setRenameError(e instanceof Error?e.message:"更名失败");}finally{setBusy(false);}

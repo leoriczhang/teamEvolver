@@ -45,6 +45,10 @@ produces a Session receipt under the correct runtime. For 豆包工作, team Ski
 sync is optional: leave the directory blank to skip it, or set a verified
 local Skills directory (or download to a local directory and import the Skills
 in the app). Local sync does not update the app's imported copy automatically.
+WorkBuddy and 豆包工作 sessions are captured automatically from their local
+transcripts (`.workbuddy`/`.codebuddy` projects and the LarkShell `.sessions`
+tree); no Skill-triggered report is needed. `te capture source-root --runtime
+workbuddy|doubao-work DIR` overrides the default transcript root.
 
 ## Additional runtimes
 
@@ -107,7 +111,7 @@ pass the Key as an argument.
 | Agent user ID | Required. With a team onboarding ZIP, choose a new ID. Saving registers it and joins the team; if the ID is taken, choose another one. With a personal Key, use its existing account ID. |
 | Connection Key | A `tevc_` personal Key from My Agents (use the console user ID), or a `tevt_` tenant Key. Leave empty to reuse the saved Key when the identity and TE address are unchanged. |
 | TE console password (manual connection only) | 8–128 characters; sets the console login password only when the user is newly self-registered |
-| Runtimes | Multi-select. Codex and Claude Code use native Hooks. DeepSeek Harness, Trae, WorkBuddy, 豆包工作, and 千问办公 can report at task completion through the Skill. |
+| Runtimes | Multi-select. Codex and Claude Code use native Hooks. WorkBuddy and 豆包工作 use local transcript watchers. DeepSeek Harness, Trae, and 千问办公 can report at task completion through the Skill. |
 | Session reporting | `off` (manual reporting only), `manual`, or `auto` |
 | Automatic reporting scope | When `auto`: current project only, or all projects on this machine |
 | Team Skill sync | `off`, `manual` (`te skills sync`), or `auto` (background refresh of published team Skills) |
@@ -173,9 +177,10 @@ tenant, project and reporting scope; skip the rule if the task cannot use
 the local TE profile.
 
 - **`rule_written`**: the client found the local `te-connect` Skill and
-  its managed user rule. Trae and WorkBuddy code projects use that rule.
-  For an ordinary WorkBuddy project, check that project's instructions
-  instead; its local code rule does not configure other project types.
+  its managed user rule. Trae uses that rule.
+- **`auto_capture`**: WorkBuddy and 豆包工作 sessions are read automatically
+  from their local transcript roots; no rule or Skill report is needed. Verify
+  the runtime is listed and the authorized scope covers the session directory.
 - **`agent_setup`**: use the tool's supported settings UI or API. If
   `skill_import` is `verify_in_app`, verify the Skill is available in the app
   and import the package if missing. Append `completion_setup.instruction`
@@ -215,13 +220,18 @@ states. Use `te doctor` for the worker's last poll and `te capture gaps` for
 recorded issues; neither proves an event actually fired.
 
 - Codex, Claude Code, Cursor, Qoder, ZCode and Kimi Code: use the native hooks.
-  OpenCode, Hermes and Pi: use the plugin/extension described above. The
-  worker retries captured events; it cannot recreate a plugin event never emitted.
-- DeepSeek Harness: for unattended delivery, explicitly select its dedicated
+  OpenCode, Hermes and Pi: use the plugin/extension described above. WorkBuddy
+  and 豆包工作: the client scans their local transcript roots automatically
+  (`~/.workbuddy`/`~/.codebuddy` projects and the LarkShell `.sessions` tree);
+  authorize a scope that covers those directories. The worker retries captured
+  events; it cannot recreate a plugin event never emitted.
+- DeepSeek Harness: the client also scans plain `session*.jsonl` under
+  `$DSH_HOME/sessions` (default `~/.dsh/sessions`) and skips `.zstd`/SQLite
+  stores. For unattended delivery of compressed stores, explicitly select its dedicated
   plain JSONL export directory with `te capture source-root --runtime deepseek-harness DIR`.
   Both project and global authorization are supported. Without an export root
   the adapter relies on Skill reporting.
-- Trae, WorkBuddy and 豆包工作: follow [Agent-owned completion setup](#agent-owned-completion-setup).
+- Trae: follow [Agent-owned completion setup](#agent-owned-completion-setup).
 - 千问办公: TE's personal integration uses the imported Skill. [Enterprise HTTP hooks](https://help.aliyun.com/zh/qwenwork/hooks)
   require administrator configuration and a receiving service; installing TE
   does not connect them. For guaranteed end events, a separate enterprise

@@ -236,3 +236,74 @@ def test_worker_stages_mixed_merge_and_publication_is_atomic(pg_env, monkeypatch
             (name, "merged", "delivery") for name in names[:2]}
         original = _run(pg_env, tenant, lambda c: lib.read_version_bundle(c, "design", 1))
         assert original["SKILL.md"] == _skill_md("design")
+
+
+@pytest.mark.postgres
+def test_team_library_merge_candidate_can_be_renamed_and_retires_former_destination(pg_env):
+    tx, tenant = pg_env.tx, "alpha"
+    lib, repo = SkillLibraryRepository(tx), CandidateRepository(tx)
+    services = SimpleNamespace(tx=tx, extras={"config_repo": ConfigRepository(tx)}, tasks=SimpleNamespace(
+        enqueue=WorkerTaskRepository(tx).enqueue, require_current=AsyncMock()))
+
+    async def prepare(conn):
+        cfg = await load_skills_config(services.extras["config_repo"], conn)
+        for name in ("design", "verify"):
+            await lib.commit_bundle(conn, tenant_id=tenant, name=name, bundle={"SKILL.md": _skill_md(name)},
+                                    limits=BundleLimits(), mutation_id=name)
+        rows = {r["name"]: r for r in await merge.catalog(conn, tx)}
+        plan = {"target": "design", "sources": [rows["verify"]], "reason": "one completed delivery",
+                "excluded": [], "remaining": {}, "requested_by": "admin", "route_checks": [],
+                "file_plan": [], "external_conflicts": []}
+        item = await repo.create(conn, tenant_id=tenant, skill_name="design", base_version=rows["design"]["version"],
+            proposed_action="update", limits=cfg.bundle_limits,
+            bundle={"SKILL.md": _skill_md("design", body="Merged delivery")},
+            detail={"routing_merge": plan, "rationale": plan["reason"], "session_ids": []})
+        renamed = await merge.rename_candidate(conn, tx, tenant, "", item["candidate_id"], item["revision"],
+                                               "delivery", "admin", cfg.bundle_limits)
+        old = await repo.require(conn, item["candidate_id"])
+        plan_after = renamed["detail"]["routing_merge"]
+        bundle = await repo.read_bundle(conn, renamed["candidate_id"])
+        task = SimpleNamespace(task_id="rename-publish", tenant_id=tenant)
+        await publish_candidate(conn, task, services, {
+            "mode": "confirm", "actor": "operator", "operator_decision": "reviewed renamed package",
+            "candidate_id": renamed["candidate_id"], "skill_name": "delivery", "revision": renamed["revision"],
+            "base_version": 0, "baseline": {}, "config_revision": cfg.revision, "config": cfg.config,
+        }, renamed, bundle, "not_run")
+        return renamed, old, plan_after, bundle
+
+    renamed, old, plan_after, bundle = _run(pg_env, tenant, prepare)
+    assert renamed["skill_name"] == "delivery" and renamed["base_version"] == 0
+    assert old["status"] == "archived"
+    assert plan_after["target"] == "delivery" and plan_after["renamed_from"] == "design"
+    assert [r["name"] for r in plan_after["sources"]] == ["design", "verify"]
+    assert bundle["SKILL.md"].decode().splitlines()[1].startswith("name: delivery")
+    assert [r["name"] for r in _run(pg_env, tenant, lib.list_skills)] == ["delivery"]
+    assert {(r["name"], r["reason"], r["target"]) for r in _run(pg_env, tenant, lib.current_tombstones)} == {
+        ("design", "merged", "delivery"), ("verify", "merged", "delivery")}
+
+
+@pytest.mark.postgres
+def test_team_library_rename_of_new_name_merge_keeps_sources(pg_env):
+    tx, tenant = pg_env.tx, "alpha"
+    lib, repo = SkillLibraryRepository(tx), CandidateRepository(tx)
+
+    async def run(conn):
+        cfg = await load_skills_config(ConfigRepository(tx), conn)
+        for name in ("design", "verify"):
+            await lib.commit_bundle(conn, tenant_id=tenant, name=name, bundle={"SKILL.md": _skill_md(name)},
+                                    limits=BundleLimits(), mutation_id=name)
+        rows = {r["name"]: r for r in await merge.catalog(conn, tx)}
+        plan = {"target": "delivery", "sources": [rows["design"], rows["verify"]], "reason": "one delivery",
+                "excluded": [], "remaining": {}, "requested_by": "admin", "route_checks": [],
+                "file_plan": [], "external_conflicts": []}
+        item = await repo.create(conn, tenant_id=tenant, skill_name="delivery", base_version=0,
+            proposed_action="create", limits=cfg.bundle_limits,
+            bundle={"SKILL.md": _skill_md("delivery")},
+            detail={"routing_merge": plan, "rationale": plan["reason"], "session_ids": []})
+        renamed = await merge.rename_candidate(conn, tx, tenant, "", item["candidate_id"], item["revision"],
+                                               "delivery-v2", "admin", cfg.bundle_limits)
+        return renamed, [r["name"] for r in renamed["detail"]["routing_merge"]["sources"]]
+
+    renamed, sources = _run(pg_env, tenant, run)
+    assert renamed["skill_name"] == "delivery-v2"
+    assert sources == ["design", "verify"]

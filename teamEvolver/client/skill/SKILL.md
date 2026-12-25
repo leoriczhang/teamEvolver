@@ -93,10 +93,11 @@ transport error.
 In a Harness without Hooks, run this check before the final reply to a
 substantive task or when the user later confirms the result, even if the task
 did not use any team Skill. The same check applies to Trae, DeepSeek Harness,
-WorkBuddy, 豆包工作, and 千问办公.
+and 千问办公. WorkBuddy and 豆包工作 sessions are captured automatically from
+their local transcripts and do not need Skill-triggered reporting.
 
 1. Identify the runtime actually running the task and the real project directory:
-   use `trae`, `deepseek-harness`, `workbuddy`, `doubao-work`, or `qwenwork`.
+   use `trae`, `deepseek-harness`, or `qwenwork`.
    The task must be able to run `te` with its local configuration.
 2. Resolve the target with `te connections --project /absolute/project --runtime RUNTIME`.
    Skip when there is no target or there are conflicting matches. Run `te --profile PROFILE status`
@@ -150,7 +151,8 @@ project is not authorized, continue the user's task without interruption.
 
 - **Session reporting**: automatic capture is enabled only by the configured
   scope. Codex, Claude Code, Cursor, Qoder, ZCode, and Kimi Code use local hooks; OpenCode, Hermes,
-  and Pi use local plugins; the desktop channels in `skill_reporting`
+  and Pi use local plugins; WorkBuddy and 豆包工作 use local transcript watchers;
+  the desktop channels in `skill_reporting`
   and DeepSeek Harness use Skill-triggered reporting. Manual reporting requires a local preview and
   explicit user confirmation. Never silently enable capture, backfill history,
   or submit a preview. See [agent.md](references/agent.md).

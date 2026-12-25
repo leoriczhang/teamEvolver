@@ -42,7 +42,8 @@ RUNTIMES = (
 )
 RUNTIME_KEYS = tuple(key for key, _ in RUNTIMES)
 RUNTIME_LABELS = dict(RUNTIMES)
-NO_HOOK_RUNTIMES = {"deepseek-harness", "trae", "workbuddy", DOUBAO_WORK, QWENWORK}
+NO_HOOK_RUNTIMES = {"deepseek-harness", "trae", QWENWORK}
+WATCH_RUNTIMES = {"workbuddy", DOUBAO_WORK}
 DESKTOP_IMPORT_RUNTIMES = {DOUBAO_WORK, QWENWORK}
 LOCAL_RULE_RUNTIMES = ("trae", "workbuddy")
 TASK_COMPLETION_RULE = (
@@ -296,8 +297,6 @@ def has_desktop_reporting_rule(runtime, profile, skill_root):
 
 def completion_setup(profile, cfg, skill_reporting):
     """Give the configuring Agent the local handoff for each Skill runtime."""
-    if not skill_reporting:
-        return {}
     features = cfg.get("features") or {}
     runtimes = cfg.get("runtimes") or [cfg.get("runtime")]
     tools = {}
@@ -318,6 +317,14 @@ def completion_setup(profile, cfg, skill_reporting):
             if isinstance(watch_root, str) and watch_root and Path(watch_root).is_dir():
                 setup.update(state="watch_configured", source_root=watch_root)
         tools[runtime] = setup
+    for runtime in runtimes:
+        if runtime not in WATCH_RUNTIMES:
+            continue
+        roots = [str(path) for path in capture.runtime_roots(runtime) if Path(path).expanduser().is_dir()]
+        tools[runtime] = {"state": "auto_capture", "settings": TASK_COMPLETION_LOCATIONS.get(runtime, ""),
+                          "source_roots": roots}
+    if not tools:
+        return {}
     return {"instruction": TASK_COMPLETION_RULE, "tools": tools}
 
 
@@ -512,7 +519,7 @@ def apply_profile(profile, previous, *, url, tenant, user_id, certificate, key, 
         for runtime in runtimes:
             set_runtime_capture_scope(profile, runtime, scope=effective_scope, project=project,
                                       preserve_existing=continuing and runtime in previous_runtimes)
-            if runtime not in NO_HOOK_RUNTIMES:
+            if runtime not in NO_HOOK_RUNTIMES and runtime not in WATCH_RUNTIMES:
                 try:
                     hooks.append(capture.install_hooks(runtime, profile))
                 except (ClientError, OSError) as exc:

@@ -43,7 +43,7 @@ export default function MergeActivity({ onReady, tick, onRename }: {onReady:(id:
         {r.candidate_status==="open" && <small>待审 · r{r.candidate_revision}</small>}
         {r.candidate_id && <button onClick={()=>onReady(r.candidate_id!)}>查看候选 <ArrowUpRight size={13}/></button>}
         {related && <button onClick={()=>onReady(related.candidate_id!)}>查看同组已有候选 <ArrowUpRight size={13}/></button>}
-        {r.connection_id && r.candidate_status==="open" && r.candidate_id && <button onClick={()=>onRename(r)}>更改主 Skill 名称</button>}
+        {r.candidate_status==="open" && r.candidate_id && <button onClick={()=>onRename(r)}>更改主 Skill 名称</button>}
       </div>
     </article>;})}
     {(page>0 || more) && <div className="merge-heading"><button disabled={!page} onClick={()=>setPage(n=>n-1)}>上一页</button>

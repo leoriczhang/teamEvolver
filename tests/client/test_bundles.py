@@ -198,3 +198,25 @@ def test_installed_skills_lists_verified_team_skills_except_entrypoint(tmp_path,
     }]
     (root / "workflow" / "SKILL.md").write_text("locally edited", encoding="utf-8")
     assert bundles.installed_skills("default") == []
+
+
+def test_trae_skill_tool_and_shell_reads_count_as_used_and_injected(tmp_path, monkeypatch):
+    monkeypatch.setenv("TEAMEVOLVER_CLIENT_HOME", str(tmp_path / "client"))
+    root = tmp_path / "trae-skills"
+    bundles.install("default", root, [bundle({"SKILL.md": b"version 1\n"})])
+    path = root / "workflow" / "SKILL.md"
+    lookup = bundles.skill_observer("default")
+    turn = Turn("t1", time.time() + 1, str(tmp_path))
+    assert lookup(turn, "Skill", {"name": "workflow", "args": "run"}, "loaded") == {
+        "name": "workflow", "skill_id": "skill-01", "version": 1,
+    }
+    assert lookup(turn, "functions.Skill", {"name": "workflow"}, "") == {
+        "name": "workflow", "skill_id": "skill-01", "version": 1,
+    }
+    assert lookup(turn, "Skill", {"name": "unknown"}, "loaded") is None
+    assert lookup(turn, "Shell", {"command": f"sed -n '1,40p' {path}"}, "version 1")["name"] == "workflow"
+    assert lookup(turn, "Shell", {"command": f"cat {path}; ls"}, "version 1")["name"] == "workflow"
+    assert lookup(turn, "Shell", {"command": f"echo {path}"}, "version 1") is None
+    assert bundles.injected_skills("default", "trae", skill_root=root)(turn) == ["workflow"]
+    before = Turn("t0", time.time() - 10_000, str(tmp_path))
+    assert bundles.injected_skills("default", "trae", skill_root=root)(before) == []

@@ -28,8 +28,8 @@ get a distinct local name such as `workflow-my-team`.
 
 On the Codex execution host, extract the ZIP so `~/.agents/skills/te-connect/SKILL.md` exists. For Claude Code, use `~/.claude/skills/`; for Trae, `~/.trae-cn/skills/te-connect/SKILL.md` (override the directory with `TRAE_SKILLS_DIR`). If already installed, update the existing installation.
 
-- **WorkBuddy:** In the desktop app, use [Experts · Skills · Connectors → Skills → Add Skill → Upload Skill](https://www.workbuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Skills-Market) to import the ZIP, or put the unpacked `te-connect` under `.codebuddy/skills/` in a code project. TE defaults to `~/.codebuddy/skills` for user-level installation and sync.
-- **Doubao Work:** Under [插件·技能·伙伴 → 技能 → 添加 → 上传技能](https://www.doubao.com/work/docs/zh-cn/articles/081010973544-skills), import the entire unpacked `te-connect` folder. Select **本地电脑** (local computer) and invoke the Skill with `/` or `@` in a new task. The team Skill sync directory is optional; files downloaded to an ordinary local folder must be imported in the app.
+- **WorkBuddy:** In the desktop app, use [Experts · Skills · Connectors → Skills → Add Skill → Upload Skill](https://www.workbuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Skills-Market) to import the ZIP, or put the unpacked `te-connect` under `.codebuddy/skills/` in a code project. TE defaults to `~/.codebuddy/skills` for user-level installation and sync. Sessions are captured automatically from local session JSONL (`~/.workbuddy/projects`, `~/.workbuddy-ai/projects`, `~/.codebuddy/projects`) with no Skill report needed; override the default root with `te capture source-root --runtime workbuddy DIR`.
+- **Doubao Work:** Under [插件·技能·伙伴 → 技能 → 添加 → 上传技能](https://www.doubao.com/work/docs/zh-cn/articles/081010973544-skills), import the entire unpacked `te-connect` folder. Select **本地电脑** (local computer) and invoke the Skill with `/` or `@` in a new task. The team Skill sync directory is optional; files downloaded to an ordinary local folder must be imported in the app. Sessions are captured automatically from the LarkShell workspace `.sessions` trajectory (tool calls and used/injected skills filled in) with no Skill report needed; project scope must cover `~/.doubao/lark-chats` (or use global scope), and `te capture source-root --runtime doubao-work DIR` overrides the default root.
 
 **Administrator distribution:** Under **Settings → Integration Center → Runtime push → Connect Agents**, choose **Download tenant package** and share it with members. It includes the TE address, tenant name and ID, the current tenant Key, and the configured certificate fingerprint, if any. The manual copy option remains available. After installing the received package, members open a new Agent Session and say:
 
@@ -79,7 +79,7 @@ The Codex and Claude Code worker rechecks idle transcripts previously observed b
 
 ### Task completion reporting for tools without Hooks
 
-Trae, WorkBuddy, DeepSeek Harness, Doubao Work, and QwenWork use the same task completion check in `te-connect`. After you enable automatic reporting and save, the client writes the rule for Trae and local WorkBuddy code projects. For other environments, the Agent uses the tool's supported settings to import the Skill if needed, add the instruction, and check that it was saved. If the tool cannot load the instruction or run the local client, the Agent reports the specific blocker.
+Trae, DeepSeek Harness, and QwenWork use the same task completion check in `te-connect`; WorkBuddy and Doubao Work sessions are captured automatically from local transcripts with no rule or Skill report. After you enable automatic reporting and save, the client writes the rule for Trae. For other environments, the Agent uses the tool's supported settings to import the Skill if needed, add the instruction, and check that it was saved. If the tool cannot load the instruction or run the local client, the Agent reports the specific blocker.
 
 In a new local Session, the Agent checks authorization for the actual tool and project at task completion, and sends only completed, previously unreported turns from a private temporary JSON file:
 
@@ -111,7 +111,7 @@ Use `te capture recent` to find a background receipt, then `te session status EX
 
 ### DeepSeek Harness
 
-Selecting DeepSeek Harness with `auto` also uses Skill-triggered reporting without requiring a dedicated JSONL root. For file-based scanning, use `te skills install-entrypoint --runtime deepseek-harness --dest PATH` with the directory used by your Harness Skill provider and configure a **new** dedicated root using `@deepseek-ai/dsh-session-persistence-jsonl` with `compression: none`. Leave existing Zstandard/SQLite stores intact; don't change the encoding of an existing directory. Then run:
+Selecting DeepSeek Harness with `auto` also uses Skill-triggered reporting without requiring a dedicated JSONL root. The client also discovers plain `session*.jsonl` files under the default store `$DSH_HOME/sessions` (or `~/.dsh/sessions`), skipping `.zstd` compressed and SQLite sessions. For file-based scanning, use `te skills install-entrypoint --runtime deepseek-harness --dest PATH` with the directory used by your Harness Skill provider and configure a **new** dedicated root using `@deepseek-ai/dsh-session-persistence-jsonl` with `compression: none`. Leave existing Zstandard/SQLite stores intact; don't change the encoding of an existing directory. Then run:
 
 ```bash
 te capture source-root --runtime deepseek-harness /absolute/path/to/plain-session-root

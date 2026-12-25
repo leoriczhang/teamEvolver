@@ -77,7 +77,32 @@ def runtime_root(runtime):
         from .native_hooks import kimi_home
 
         return kimi_home() / "sessions"
+    if runtime == "deepseek-harness":
+        return Path(os.environ.get("DSH_HOME") or Path.home() / ".dsh").expanduser() / "sessions"
+    if runtime == "workbuddy":
+        return runtime_roots("workbuddy")[0]
+    if runtime == "doubao-work":
+        from . import doubao_work
+
+        roots = doubao_work.workspaces()
+        return roots[0] if roots else None
     return None
+
+
+def runtime_roots(runtime):
+    if runtime == "doubao-work":
+        from . import doubao_work
+
+        return doubao_work.workspaces()
+    if runtime == "workbuddy":
+        roots = []
+        for base in (os.environ.get("WORKBUDDY_HOME"), os.environ.get("CODEBUDDY_HOME")):
+            if base:
+                roots.append(Path(base).expanduser() / "projects")
+        roots.extend(Path.home() / name / "projects" for name in (".workbuddy", ".workbuddy-ai", ".codebuddy"))
+        return roots
+    root = runtime_root(runtime)
+    return [root] if root else []
 
 
 def allowed_source(path, runtime, cfg, profile=None, *, generation_event=False):
@@ -96,8 +121,10 @@ def allowed_source(path, runtime, cfg, profile=None, *, generation_event=False):
     if generation_event:
         root = (profile_key(profile) / f"{runtime}-generations").resolve()
         return path if runtime in GENERATION_RUNTIMES and path.parent == root and path.suffix == ".json" else None
-    root = (cfg.get("transcript_roots") or {}).get(runtime) or runtime_root(runtime)
-    if root and path.suffix == ".jsonl" and path.is_relative_to(Path(root).expanduser().resolve()):
+    configured = (cfg.get("transcript_roots") or {}).get(runtime)
+    roots = [configured] if configured else runtime_roots(runtime)
+    resolved = [Path(root).expanduser().resolve() for root in roots if root]
+    if resolved and path.suffix == ".jsonl" and any(path.is_relative_to(root) for root in resolved):
         return path
     return None
 
@@ -353,7 +380,8 @@ def _process(profile, item, api, *, quiet, now):
         return "disabled"
     payload = transcripts.envelope(item["runtime"], item["id"], cfg["user_id"], turns,
                                    known=bundles.skill_observer(profile), tool_content=cfg.get("tool_content", "text"),
-                                   legacy=bool(pending and not pending.get("range_version")))
+                                   legacy=bool(pending and not pending.get("range_version")),
+                                   injected=bundles.injected_skills(profile, runtime=item["runtime"]))
     if project_rule(profile, root, runtime=runtime) != (root, since):
         return "disabled"
     payload_hash = fingerprint(json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":")))
@@ -388,8 +416,24 @@ def drain(profile, api, *, quiet=QUIET_SECONDS, now=None):
     base = profile_key(profile)
     counts = retry_reports(profile, api)
     with exclusive(base / "capture.lock"):
+        try:
+            from . import trae_harness
+
+            for state, count in trae_harness.scan(profile, now).items():
+                counts[state] = count
+        except (OSError, ValueError):
+            pass
         for state, count in discover_harness(profile, now).items():
             counts[state] = count
+        for state, count in discover_workbuddy(profile, now).items():
+            counts[state] = count
+        try:
+            from . import doubao_work
+
+            for state, count in doubao_work.discover(profile, now).items():
+                counts[state] = count
+        except (OSError, ValueError):
+            pass
         files = sorted((base / "capture-inbox").glob("*.json"))
         for path in files:
             item = None
@@ -584,7 +628,7 @@ HARNESS_ARTIFACT = re.compile(r"session(?:\.v\d+)?\.jsonl")
 
 
 def discover_harness(profile, now):
-    """Watch only an explicitly configured plain JSONL root; never scan the default Harness store."""
+    """Watch a configured plain JSONL root, or the default DSH plain store when present."""
     cfg = config(profile)
     watch_root = (cfg.get("transcript_roots") or {}).get("deepseek-harness")
     rules = capture_policy(profile, runtime="deepseek-harness")
@@ -592,8 +636,12 @@ def discover_harness(profile, now):
     global_since = capture_global_policy(profile).get("deepseek-harness")
     if global_since is not None:
         cutoffs.append(global_since)
-    if not watch_root or not cutoffs:
+    if not cutoffs:
         return {}
+    if not watch_root:
+        watch_root = runtime_root("deepseek-harness")
+        if watch_root is None or not watch_root.is_dir():
+            return {}
     watch_root = Path(watch_root).resolve()
     state_path = profile_key(profile) / "harness-watch.json"
     prior = read_json(state_path, {})
@@ -654,3 +702,64 @@ def discover_harness(profile, now):
     if touched != prior:
         atomic_json(state_path, touched)
     return {"harness_scan_limited": 1} if visited > 2000 else {"harness_headers_skipped": skipped} if skipped else {}
+
+
+def discover_workbuddy(profile, now):
+    """Watch the default WorkBuddy/CodeBuddy JSONL roots (or an explicit transcript root)."""
+    cfg = config(profile)
+    configured = (cfg.get("transcript_roots") or {}).get("workbuddy")
+    rules = capture_policy(profile, runtime="workbuddy")
+    cutoffs = list(rules.values())
+    global_since = capture_global_policy(profile).get("workbuddy")
+    if global_since is not None:
+        cutoffs.append(global_since)
+    if not cutoffs:
+        return {}
+    candidates = [Path(configured).expanduser()] if configured else runtime_roots("workbuddy")
+    roots = [Path(root).expanduser().resolve() for root in candidates if Path(root).expanduser().is_dir()]
+    if not roots:
+        return {}
+    state_path = profile_key(profile) / "workbuddy-watch.json"
+    prior = read_json(state_path, {})
+    touched, scanned = {}, 0
+    since = max(min(cutoffs), cfg.get("harness_watch_since", 0), now - MAX_WAIT_SECONDS)
+    from itertools import islice
+
+    for watch_root in roots:
+        for slug in islice(watch_root.iterdir(), 1000):
+            if not slug.is_dir() or slug.is_symlink():
+                continue
+            try:
+                files = [p for p in islice(slug.iterdir(), 2001)
+                         if p.is_file() and not p.is_symlink() and p.suffix == ".jsonl"]
+            except OSError:
+                continue
+            for path in files:
+                scanned += 1
+                if scanned > 4000:
+                    break
+                ident = path.stem
+                if not SESSION_ID.fullmatch(ident):
+                    continue
+                try:
+                    observed = path.stat()
+                except OSError:
+                    continue
+                if observed.st_mtime < since or not observed.st_size:
+                    continue
+                key = str(path)
+                signature = [observed.st_mtime_ns, observed.st_size]
+                if prior.get(key) == signature:
+                    touched[key] = signature
+                    continue
+                cwd = transcripts.workbuddy_cwd(path)
+                rule = project_rule(profile, cwd, runtime="workbuddy") if cwd else None
+                if not rule or observed.st_mtime < rule[1]:
+                    touched[key] = signature
+                    continue
+                if enqueue(profile, "workbuddy", {"session_id": ident, "hook_event_name": "Stop",
+                                                  "cwd": cwd, "transcript_path": key}):
+                    touched[key] = signature
+    if touched != prior:
+        atomic_json(state_path, touched)
+    return {"workbuddy_scan_limited": 1} if scanned > 4000 else {}
