@@ -203,6 +203,14 @@ async def read_inputs(conn, tx, rows):
     return bundles, contexts
 
 
+def rejected_direction(rejected, target, sources, *, target_exists):
+    """Return the previously rejected direction a new automatic selection repeats."""
+    proposed = set(sources) | ({target} if target_exists else set())
+    return next((item for item in rejected
+                 if ({item["target"], *item["sources"]} if item.get("proposed_action") == "update"
+                     else set(item["sources"])) <= proposed), None)
+
+
 async def ask(llm, prompt, data, cfg, stage):
     from team_skills.prompt_studio.catalog import stage_call_options
     from teamEvolver.observability.langfuse import private_trace_content
@@ -216,13 +224,13 @@ async def ask(llm, prompt, data, cfg, stage):
     return result
 
 
-async def review_catalog(llm, contexts, history, cfg, *, allow_new=True):
+async def review_catalog(llm, contexts, history, cfg, *, allow_new=True, rejected=None):
     from team_skills.prompt_studio.catalog import stage_call_options
     # Compact large inputs per route so a large library does not silently lose its tail or invent route IDs.
     overview = {"skills": {name: await bounded_evidence(llm, evidence, call_options=stage_call_options("merge"),
                                                         trace_name="team_skills.routing.evidence")
                            for name, evidence in contexts.items()}, "confirmed": history,
-                "allow_new_name": bool(allow_new)}
+                "rejected": rejected or [], "allow_new_name": bool(allow_new)}
     selection = await ask(llm, routing.REVIEW, overview, cfg, "review")
     covered = {selection.get("target"), *(selection.get("sources") or [])}
     if contexts.keys() - covered and len(contexts) > 2:
@@ -311,17 +319,33 @@ async def run(task, services, p):
         # Compare with other active routes as counterexamples even for a manual selection.
         bundles, contexts = await read_inputs(conn, tx, usable)
         history = await SkillLibraryRepository(tx).routing_history(conn)
+        rejected = await CandidateRepository(tx).rejected_routing_directions(conn)
     llm = await model_for(services, tenant, p["config"].get("model"))
     cloud = snapshot(tx)
     allow_new = not (cloud and cloud.connections and not connection_id)
-    if not selection:
-        selection = await review_catalog(llm, contexts, history, p["config"], allow_new=allow_new)
+    auto_selection = not selection
+    if auto_selection:
+        selection = await review_catalog(llm, contexts, history, p["config"], allow_new=allow_new,
+                                         rejected=rejected)
         if selection.get("sources") == []:
             async with tx.tenant_tx(tenant) as conn:
                 return await finish(conn, services, task, {"status": "no_merge", "reason": selection.get("reason")})
     picked = select(rows, selection.get("target"), selection.get("sources"))
     if not isinstance(selection.get("reason"), str) or not selection["reason"].strip():
         raise CandidateStateError("归并需要说明共同任务及理由")
+    if auto_selection:
+        blocked = rejected_direction(rejected, picked[0]["name"], [item["name"] for item in picked[1:]],
+                                     target_exists=picked[0]["name"] in contexts)
+        if blocked:
+            feedback = blocked.get("rejection") or {}
+            reason = feedback.get("reason") if isinstance(feedback, dict) else str(feedback)
+            async with tx.tenant_tx(tenant) as conn:
+                return await finish(conn, services, task, {
+                    "status": "no_merge",
+                    "reason": f"团队已驳回该归并方向（{blocked['target']} ← "
+                              f"{', '.join(blocked['sources'])}），未生成新候选"
+                              + (f"：{reason}" if reason else ""),
+                })
     names = [i["name"] for i in picked]
     target = names[0]
     new_target = target not in contexts

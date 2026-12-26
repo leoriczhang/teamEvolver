@@ -295,6 +295,37 @@ class CandidateRepository:
         )
         return [{**dict(row), "feedback": _loads(row["feedback"])} for row in rows]
 
+    async def rejected_routing_directions(self, conn: Any, limit: int = 30) -> list[dict[str, Any]]:
+        """Team-rejected consolidation directions, newest first, for routing review."""
+        rows = await conn.fetch(
+            f"SELECT candidate_id, skill_name, proposed_action, decided_at, "
+            f"decision->'rejection' AS rejection, "
+            f"coalesce(detail #>> '{{routing_merge,target}}', skill_name) AS target, "
+            f"detail #> '{{routing_merge,sources}}' AS sources "
+            f"FROM {self._schema}.skill_candidates "
+            "WHERE status='rejected' AND detail ? 'routing_merge' "
+            "ORDER BY decided_at DESC NULLS LAST, candidate_id DESC LIMIT $1",
+            limit,
+        )
+        out = []
+        for row in rows:
+            item = dict(row)
+            sources = [
+                str(source["name"]) for source in _loads(item.get("sources"))
+                if isinstance(source, dict) and source.get("name")
+            ]
+            if not item.get("target") or not sources:
+                continue
+            out.append({
+                "candidate_id": item["candidate_id"],
+                "target": str(item["target"]),
+                "sources": sources,
+                "proposed_action": str(item.get("proposed_action") or ""),
+                "rejection": _loads(item.get("rejection")),
+                "decided_at": item["decided_at"].isoformat() if item.get("decided_at") else "",
+            })
+        return out
+
     # -- write helpers ----------------------------------------------------- #
 
     async def _event(

@@ -78,6 +78,68 @@ async def test_second_pass_must_account_for_every_unselected_route_and_keeps_ten
     assert all("TEAM EXCLUSION" in call.args[0][0]["content"] for call in llm.chat.await_args_list)
 
 
+@pytest.mark.asyncio
+async def test_routing_review_receives_rejected_directions():
+    rows = {name: {"name": name} for name in ["one", "two"]}
+    rejected = [{
+        "candidate_id": "c1", "target": "merged", "sources": ["one", "two"],
+        "proposed_action": "create", "rejection": {"reason": "keep separate"}, "decided_at": "",
+    }]
+    llm = SimpleNamespace(chat=AsyncMock(return_value=json.dumps({"sources": [], "reason": "already rejected"})))
+    config = {"evolution_blacklist_enabled": True, "prompt_overrides": {"evolution_blacklist": "NO MERGE"}}
+    assert await merge.review_catalog(llm, rows, [], config, rejected=rejected) == {
+        "sources": [], "reason": "already rejected"}
+    call = llm.chat.await_args_list[0]
+    assert json.loads(call.args[0][1]["content"])["rejected"] == rejected
+    assert "NO MERGE" in call.args[0][0]["content"]
+
+
+def test_auto_merge_guard_blocks_rejected_directions_even_under_new_names():
+    update_rejected = {"target": "call-high", "sources": ["byteplus", "volcano"], "proposed_action": "update"}
+    create_rejected = {"target": "model-deck", "sources": ["onepage", "miaoda"], "proposed_action": "create"}
+    rejected = [update_rejected, create_rejected]
+    assert merge.rejected_direction(rejected, "html-deck", ["byteplus", "call-high", "volcano"],
+                                    target_exists=False) is update_rejected
+    assert merge.rejected_direction(rejected, "call-high", ["byteplus", "volcano"],
+                                    target_exists=True) is update_rejected
+    assert merge.rejected_direction(rejected, "another-name", ["onepage", "miaoda"],
+                                    target_exists=False) is create_rejected
+    assert merge.rejected_direction(rejected, "new-skill", ["other-a", "other-b"], target_exists=False) is None
+
+
+@pytest.mark.postgres
+def test_rejected_routing_directions_reads_merge_target_sources_and_feedback(pg_env):
+    tx, tenant = pg_env.tx, "alpha"
+    repo = CandidateRepository(tx)
+
+    async def prepare(conn):
+        cfg = await load_skills_config(ConfigRepository(tx), conn)
+        plan = {
+            "target": "delivery", "sources": [{"name": "design"}, {"name": "verify"}],
+            "reason": "one delivery", "excluded": [], "remaining": {}, "requested_by": "evolution",
+            "route_checks": [], "file_plan": [], "external_conflicts": [],
+        }
+        item = await repo.create(
+            conn, tenant_id=tenant, skill_name="delivery", base_version=0, proposed_action="create",
+            limits=cfg.bundle_limits, bundle={"SKILL.md": _skill_md("delivery")},
+            detail={"routing_merge": plan, "rationale": plan["reason"], "session_ids": []},
+        )
+        await repo.transition(
+            conn, tenant_id=tenant, candidate_id=item["candidate_id"], to_status="rejected",
+            actor="admin", expected_revision=item["revision"], reason="manual review",
+            decision={"status": "rejected", "mode": "manual", "accepted": False,
+                      "rejection": {"category": "team_policy", "reason": "keep separate"}},
+        )
+
+    _run(pg_env, tenant, prepare)
+    rows = _run(pg_env, tenant, lambda c: repo.rejected_routing_directions(c))
+    assert len(rows) == 1
+    assert rows[0]["target"] == "delivery"
+    assert rows[0]["sources"] == ["design", "verify"]
+    assert rows[0]["proposed_action"] == "create"
+    assert rows[0]["rejection"] == {"category": "team_policy", "reason": "keep separate"}
+
+
 @pytest.mark.postgres
 def test_admin_selects_published_and_candidate_and_stale_form_cannot_enqueue(pg_env, tmp_path, monkeypatch):
     with _pod(pg_env, tmp_path, monkeypatch, pod="route") as client:
